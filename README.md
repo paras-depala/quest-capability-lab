@@ -1,4 +1,4 @@
-# Quest 3 Capability Lab · v0.2
+# Quest 3 Capability Lab · v0.3 Focus
 
 An engineering diagnostic for the proposed Quest assistant, **not a finished AI assistant**. The 164-test catalogue separates real native/browser observations, local simulations, and manually recorded tests. Do not equate a simulation PASS with device feasibility.
 
@@ -36,3 +36,9 @@ Device/OS; microphone permission and signal; official ChatGPT launch and return;
 Install the **Quest Capability Lab Auto** APK beside v0.1 (distinct package ID `dev.quest.capabilitylab.autorun`). This avoids replacing the existing diagnostic data when GitHub's ephemeral debug signing keys differ. v0.1 results remain in the original app; export both evidence files separately. Existing A01 observations are not presumed to pass or automatically copied.
 
 Choose a session policy, then tap **Run automatic tests**. The native queue contains 50 eligible local diagnostics, the secure browser queue 51. The allowlist excludes consent-dependent sensor capture, external launches, XR sessions, paid actions and real account operations. Results are saved after every attempt; Stop pauses after the current test, and reopening or restarting a batch skips completed or previously attempted rows. Partial probes are retained as UNTESTED rather than incorrectly claiming success. **Next guided test** cycles through supported interactive checks; unsupported native immersive and provider integration tasks remain in the catalogue. The operator must confirm observed playback, permissions and other physical behavior; the assistant cannot remotely operate the headset. New builds still use CI debug signing: preserve evidence before replacing packages.
+
+## v0.3 Focus follow-up
+
+The separate package `dev.quest.capabilitylab.focus` leaves v0.1/v0.2 and their results intact despite changing CI debug signing keys. Only three actionable native-panel tests are displayed: Z06 (accessibility during another immersive app), I02 and I03 (actual interaction with both simulated approval policy UIs). The HTTPS browser build offers E02/E03/E08/E09, grouped around one XR session. A recorded PASS, FAIL or RESTRICTED disappears from the active queue; UNTESTED stays visible. XR prerequisites can defer dependent checks without marking them failed. The 164-case source catalogue is retained. This build deliberately does not repeat earlier completed tests or pretend to run native SDK/provider features that have not been implemented. Earlier evidence remains in the previous app/export; the new export is separate. No prior personal diagnostic evidence is included in the repository or bundled APK.
+
+The native panel does not prove cross-app 3D overlay coexistence, actual room geometry/camera capture or subscription/Work API integration. Browser XR requires an HTTPS origin (serve the web artifact on an HTTPS host; GitHub Pages must be configured before use). Real native immersive SDK and provider integration remain separate engineering gates.
