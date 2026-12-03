@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical" android:padding="16dp" android:background="#EF142338"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="QUEST ASSISTANT" android:textSize="24sp" android:textStyle="bold" android:textColor="#FFFFFF"/>
+    <TextView android:id="@+id/room_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Select an avatar" android:textSize="14sp" android:textColor="#FFFFFF" android:maxLines="6"/>
+    <Button android:id="@+id/overlay" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open assistant / settings"/>
+    <Button android:id="@+id/recenter" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Bring avatars into view"/>
+    <Button android:id="@+id/load_scene" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Load room geometry"/>
+    <Button android:id="@+id/capture_scene" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open room setup"/>
+    <Button android:id="@+id/stop_motion" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Stop avatar movement"/>
+    <Button android:id="@+id/return_panel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Switch to windowed mode"/>
+</LinearLayout>
