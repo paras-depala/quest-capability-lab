@@ -1,0 +1,47 @@
+name: Build Immersive Capability Lab
+on:
+  push:
+    branches: [main]
+    paths: ['immersive/**', '.github/workflows/build-immersive.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  immersive-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Verify SDK
+        run: |
+          sdkmanager --version
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+      - name: Compile native Kotlin and package immersive APK
+        run: gradle -p immersive --no-daemon :app:assembleDebug --stacktrace
+      - name: Android lint
+        run: gradle -p immersive --no-daemon :app:lintDebug --stacktrace
+      - name: Upload lint diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immersive-lint-report
+          path: immersive/app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+      - name: Upload verified debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-capability-lab-immersive-apk
+          path: immersive/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
