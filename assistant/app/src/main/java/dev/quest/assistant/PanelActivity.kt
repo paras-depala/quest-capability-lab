@@ -164,7 +164,7 @@ class PanelActivity : Activity() {
             accounts();return
         }
         val submit={tts?.stop();stopVoice();if(session.send(text))composer.setText("")}
-        if(session.policy=="always"||force.isChecked)
+        if(SubmissionPolicy.requiresApproval(session.policy,force.isChecked))
             AlertDialog.Builder(this).setTitle("Approve AI request?")
                 .setMessage("Send this message and recent local conversation context to OpenAI using the selected plan connection? No purchase or paid API fallback is available.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Send"){_,_->submit()}.show()
@@ -334,7 +334,7 @@ class PanelActivity : Activity() {
             val local=engine.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language==Locale.getDefault().language}
                 ?:engine.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language=="en"}
             if(local==null){session.report("No installed offline speech voice; the text response is available.");return}
-            engine.voice=local
+            engine.setVoice(local)
             val limit=minOf(TextToSpeech.getMaxSpeechInputLength()-1,3800)
             text.chunked(limit).take(30).forEachIndexed{i,chunk->engine.speak(chunk,if(i==0)TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,null,"reply-"+session.replySerial+"-"+i)}
             stopButton.isEnabled=true
