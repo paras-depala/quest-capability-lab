@@ -84,6 +84,7 @@ class RoomActivity : AppSystemActivity() {
     }
     private fun updateStatus(){
         runOnUiThread{
+            if(!session.roomAllowed&&roomLoaded){roomLoaded=false;movementRoom=null;runCatching{mruk.clearRooms()};roomDescription="Room access disabled"}
             statusView?.text="Selected: "+session.mode+"\nMotion: "+session.movement+
                 (if(session.movement!="Stationary"&&(!roomLoaded||!session.roomAllowed))" (waiting for room permission/data)" else "")+
                 "\n"+roomDescription+"\n"+(if(session.account?.enabled==true)"ChatGPT account connected" else "Open assistant to connect ChatGPT")
