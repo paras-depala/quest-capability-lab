@@ -1,0 +1,45 @@
+name: Build Quest Assistant
+on:
+  push:
+    branches: [main]
+    paths: ['assistant/**', '.github/workflows/build-assistant.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  assistant-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Compile, unit test and package
+        run: gradle -p assistant --no-daemon :app:testDebugUnitTest :app:assembleDebug --stacktrace
+      - name: Android lint
+        run: gradle -p assistant --no-daemon :app:lintDebug --stacktrace
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-assistant-build-reports
+          path: |
+            assistant/app/build/reports/lint-results-debug.*
+            assistant/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+      - name: Upload Quest Assistant APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-assistant-apk
+          path: assistant/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
