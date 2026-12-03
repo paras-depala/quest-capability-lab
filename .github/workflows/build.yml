@@ -1,0 +1,46 @@
+name: Build Capability Lab
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare Android SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Generate catalogue and test local logic
+        run: |
+          python3 make_catalog.py
+          node --check web/app.js
+          node --check web/xr.js
+          node tests/regression.cjs
+      - name: Build APK and lint
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Upload installable debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-capability-lab-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Upload browser diagnostic
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-capability-lab-web
+          path: web/
+          if-no-files-found: error
