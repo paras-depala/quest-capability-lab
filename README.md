@@ -1,4 +1,4 @@
-# Quest 3 Capability Lab · v0.1
+# Quest 3 Capability Lab · v0.2
 
 An engineering diagnostic for the proposed Quest assistant, **not a finished AI assistant**. The 164-test catalogue separates real native/browser observations, local simulations, and manually recorded tests. Do not equate a simulation PASS with device feasibility.
 
@@ -30,3 +30,9 @@ To run on a development machine: `python3 make_catalog.py`, `python3 -m http.ser
 ## First run priorities
 
 Device/OS; microphone permission and signal; official ChatGPT launch and return; app switching; scene/camera permission; WebXR immersive AR, controller and hand tracking; two-avatar selection; approval sandbox and evidence export. Record actual OS limitations rather than bypassing them. Native immersive, account integration and background operation are go/no-go questions for the full assistant.
+
+## v0.2 automatic runner
+
+Install the **Quest Capability Lab Auto** APK beside v0.1 (distinct package ID `dev.quest.capabilitylab.autorun`). This avoids replacing the existing diagnostic data when GitHub's ephemeral debug signing keys differ. v0.1 results remain in the original app; export both evidence files separately. Existing A01 observations are not presumed to pass or automatically copied.
+
+Choose a session policy, then tap **Run automatic tests**. The native queue contains 50 eligible local diagnostics, the secure browser queue 51. The allowlist excludes consent-dependent sensor capture, external launches, XR sessions, paid actions and real account operations. Results are saved after every attempt; Stop pauses after the current test, and reopening or restarting a batch skips completed or previously attempted rows. Partial probes are retained as UNTESTED rather than incorrectly claiming success. **Next guided test** cycles through supported interactive checks; unsupported native immersive and provider integration tasks remain in the catalogue. The operator must confirm observed playback, permissions and other physical behavior; the assistant cannot remotely operate the headset. New builds still use CI debug signing: preserve evidence before replacing packages.
