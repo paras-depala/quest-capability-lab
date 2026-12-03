@@ -26,7 +26,16 @@ class PanelActivity : Activity() {
     private lateinit var accountLine:TextView
     private lateinit var statusLine:TextView
     private lateinit var titleLine:TextView
-    private lateinit var transcript:TextView
+    private lateinit var messages:LinearLayout
+    private lateinit var connectionButton:Button
+    private var sidebar:LinearLayout?=null
+    private var navDialog:AlertDialog?=null
+    private var navList:LinearLayout?=null
+    private var navSearch=""
+    private var renderedMessages:List<AssistantSession.ChatMessage> = emptyList()
+    private var renderedThread=""
+    private var renderedNav=""
+    private var lastSubmittedPrompt=""
     private lateinit var scroll:ScrollView
     private lateinit var composer:EditText
     private lateinit var sendButton:Button
@@ -45,18 +54,20 @@ class PanelActivity : Activity() {
     private var sessionDialog:AlertDialog?=null
     private val watcher:()->Unit={render()}
 
-    private val bg=Color.rgb(13,20,32)
-    private val surface=Color.rgb(29,43,61)
-    private val soft=Color.rgb(169,190,212)
-    private val blue=Color.rgb(38,127,205)
-    private val orange=Color.rgb(190,95,31)
+    private val bg=Color.rgb(24,24,24)
+    private val surface=Color.rgb(43,43,43)
+    private val soft=Color.rgb(183,183,183)
+    private val blue=Color.rgb(45,100,160)
+    private val orange=Color.rgb(156,80,28)
+    private val side=Color.rgb(17,17,17)
+    private val accent=Color.rgb(234,234,234)
     private fun dp(value:Int)=(value*resources.displayMetrics.density).toInt()
     private fun shape(color:Int,radius:Int=12)=GradientDrawable().apply{setColor(color);cornerRadius=dp(radius).toFloat()}
     private fun label(value:String,size:Float=15f,color:Int=Color.WHITE)=TextView(this).apply{
         text=value;textSize=size;setTextColor(color);setPadding(dp(6),dp(4),dp(6),dp(4))
     }
     private fun action(value:String,handler:()->Unit)=Button(this).apply{
-        text=value;isAllCaps=false;minHeight=dp(42);setOnClickListener{handler()}
+        text=value;isAllCaps=false;minHeight=dp(44);minimumHeight=dp(44);textSize=14f;setTextColor(Color.WHITE);backgroundTintList=android.content.res.ColorStateList.valueOf(surface);setOnClickListener{handler()}
     }
     private fun row(parent:LinearLayout,vararg children:View):LinearLayout {
         val r=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
@@ -68,48 +79,156 @@ class PanelActivity : Activity() {
         try{startActivity(Intent(Intent.ACTION_VIEW,uri))}
         catch(_:Exception){session.report("The system browser could not be opened.")}
     }
-    private fun official(){
-        AlertDialog.Builder(this).setTitle("Open official ChatGPT")
-            .setMessage("Use your existing account in the browser. Choose Chat or Work there, including its available voice and model features. This app cannot read your ChatGPT history, memory or Work tasks. Check your account's usage/credit controls before starting any Work task.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Open"){_,_->openBrowser(Uri.parse("https://chatgpt.com/"))}.show()
+    private fun official(){openBrowser(Uri.parse("https://chatgpt.com/"))}
+    private fun launchAuth(uri:Uri){startActivity(Intent(Intent.ACTION_VIEW,uri))}
+    private fun navButton(title:String,handler:()->Unit)=action(title,handler).apply{
+        gravity=Gravity.CENTER_VERTICAL or Gravity.START
+        setPadding(dp(12),dp(6),dp(8),dp(6))
+        maxLines=2
     }
-
+    private fun buildNavigation():LinearLayout{
+        val layout=column().apply{setBackgroundColor(side);setPadding(dp(10),dp(10),dp(10),dp(10))}
+        layout.addView(label("QUEST ASSISTANT",13f,soft).apply{typeface=Typeface.DEFAULT_BOLD})
+        layout.addView(navButton("+  New local chat"){session.newConversation();navDialog?.dismiss()})
+        layout.addView(navButton("Open official ChatGPT ↗"){official()})
+        layout.addView(label("CHATGPT ACCOUNT  ·  BROWSER",11f,soft))
+        layout.addView(navButton("Projects, recents, maps & sites ↗"){official()})
+        layout.addView(navButton("GPTs ↗"){openBrowser(Uri.parse("https://chatgpt.com/gpts"))})
+        layout.addView(navButton("Images ↗"){openBrowser(Uri.parse("https://chatgpt.com/images"))})
+        layout.addView(navButton("Codex ↗"){openBrowser(Uri.parse("https://chatgpt.com/codex"))})
+        layout.addView(label("Official features open in the system browser. They are not synced to local avatar chats.",11f,soft))
+        layout.addView(label("LOCAL RECENTS",12f,soft).apply{typeface=Typeface.DEFAULT_BOLD})
+        val search=EditText(this).apply{
+            hint="Search local chats";setSingleLine(true);textSize=14f;setTextColor(Color.WHITE);setHintTextColor(soft)
+            setBackground(shape(surface));setPadding(dp(10),dp(6),dp(10),dp(6))
+            addTextChangedListener(object:android.text.TextWatcher{
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){navSearch=s?.toString() ?: "";renderNav(true)}
+                override fun afterTextChanged(s:android.text.Editable?){}
+            })
+        }
+        layout.addView(search)
+        navList=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        layout.addView(navList,LinearLayout.LayoutParams(-1,-2))
+        return layout
+    }
+    private fun navigationDialog(){
+        if(sidebar!=null)return
+        val panel=buildNavigation()
+        val d=AlertDialog.Builder(this).setTitle("Navigation").setView(ScrollView(this).apply{addView(panel)})
+            .setNegativeButton("Close",null).create()
+        navDialog=d
+        d.setOnDismissListener{navDialog=null;navList=null;navSearch="";renderedNav=""}
+        d.show();renderNav(true)
+    }
+    private fun conversationMenu(id:String,title:String){
+        if(session.busy)return
+        AlertDialog.Builder(this).setTitle(title).setItems(arrayOf("Rename","Delete local chat")){_,which->
+            if(which==0){
+                val input=EditText(this).apply{setText(title);setSingleLine(true)}
+                AlertDialog.Builder(this).setTitle("Rename local chat").setView(input).setNegativeButton("Cancel",null)
+                    .setPositiveButton("Save"){_,_->session.renameConversation(id,input.text.toString())}.show()
+            }else AlertDialog.Builder(this).setTitle("Delete local chat?").setMessage("Only this headset's local conversation is affected.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->session.deleteConversation(id)}.show()
+        }.show()
+    }
+    private fun renderNav(forceUpdate:Boolean=false){
+        val list=navList ?: return
+        val recent=session.recentThreads()
+        val key=session.activeThreadId()+"|"+session.busy+"|"+navSearch+"|"+recent.toString()
+        if(!forceUpdate&&key==renderedNav)return
+        renderedNav=key;list.removeAllViews()
+        val filtered=recent.filter{it.title.contains(navSearch,true)}
+        if(filtered.isEmpty())list.addView(label("No matching local chats",13f,soft))
+        filtered.forEach{item->
+            val b=navButton((if(item.id==session.activeThreadId())"●  " else "     ")+item.title){
+                session.openConversation(item.id);navDialog?.dismiss()
+            }
+            b.isEnabled=!session.busy
+            b.setOnLongClickListener{conversationMenu(item.id,item.title);true}
+            if(item.id==session.activeThreadId())b.backgroundTintList=android.content.res.ColorStateList.valueOf(Color.rgb(61,61,61))
+            list.addView(b)
+        }
+        list.addView(label("Long press a local chat to rename or delete.",11f,soft))
+    }
+    private fun renderMessages(){
+        val data=session.messages()
+        val thread=session.activeThreadId()
+        if(data==renderedMessages&&thread==renderedThread&&messages.childCount>0)return
+        val previous=renderedMessages
+        val sameThread=thread==renderedThread
+        renderedMessages=data;renderedThread=thread
+        val incremental=sameThread&&data.isNotEmpty()&&previous.size==data.size&&data.dropLast(1)==previous.dropLast(1)&&messages.childCount==data.size
+        if(incremental)messages.removeViewAt(messages.childCount-1) else messages.removeAllViews()
+        if(data.isEmpty()){
+            messages.addView(label("How can I help?",28f).apply{gravity=Gravity.CENTER;setPadding(dp(12),dp(65),dp(12),dp(12));typeface=Typeface.DEFAULT_BOLD})
+            messages.addView(label("Start a local avatar conversation, or open official ChatGPT for your account history and tools.",15f,soft).apply{gravity=Gravity.CENTER})
+        }else (if(incremental)data.takeLast(1) else data).forEach{message->
+            val user=message.role=="user"
+            val container=LinearLayout(this).apply{
+                orientation=LinearLayout.VERTICAL
+                gravity=if(user)Gravity.END else Gravity.START
+                setPadding(dp(8),dp(8),dp(8),dp(8))
+            }
+            container.addView(label(message.name,12f,soft).apply{typeface=Typeface.DEFAULT_BOLD})
+            val bubble=label(message.content,17f).apply{
+                setTextIsSelectable(true)
+                setPadding(dp(14),dp(10),dp(14),dp(10))
+                setLineSpacing(dp(3).toFloat(),1f)
+                if(user)background=shape(surface,18)
+            }
+            val bubbleWidth=if(user)ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
+            container.addView(bubble,LinearLayout.LayoutParams(bubbleWidth,-2))
+            messages.addView(container,LinearLayout.LayoutParams(-1,-2))
+        }
+        if(!sameThread||!incremental||scroll.scrollY+scroll.height>=messages.height-dp(120))scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
+    }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState);session.init(this);observedReply=session.replySerial
-        val root=column().apply{setBackgroundColor(bg)}
+        val shell=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(bg)}
+        if(resources.configuration.screenWidthDp>=720){
+            val nav=buildNavigation();sidebar=nav
+            shell.addView(ScrollView(this).apply{setBackgroundColor(side);addView(nav)},LinearLayout.LayoutParams(dp(232),-1))
+        }
+        val root=column().apply{setBackgroundColor(bg);setPadding(dp(18),dp(10),dp(18),dp(10))}
+        shell.addView(root,LinearLayout.LayoutParams(0,-1,1f))
         val top=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
-        titleLine=label("Quest Assistant",24f).apply{typeface=Typeface.DEFAULT_BOLD}
+        if(sidebar==null)top.addView(action("Menu"){navigationDialog()})
+        titleLine=label("Quest Assistant",21f).apply{typeface=Typeface.DEFAULT_BOLD;maxLines=2}
         top.addView(titleLine,LinearLayout.LayoutParams(0,-2,1f))
+        top.addView(action("Room"){enterRoom()})
         top.addView(action("Settings"){settings()})
         root.addView(top)
-        accountLine=label("",13f,soft);root.addView(accountLine)
-        row(root,action("Account / models"){accounts()},action("Enter room"){enterRoom()},action("Open ChatGPT"){official()})
-        chatButton=action("●  Chat"){session.selectMode("Chat")}
-        workButton=action("●  Work specialist"){session.selectMode("Work")}
-        row(root,chatButton,workButton)
-        statusLine=label("",14f,soft);root.addView(statusLine)
-        scroll=ScrollView(this).apply{background=shape(surface);isFillViewport=true}
-        transcript=label("",17f).apply{setTextIsSelectable(true);setPadding(dp(12),dp(12),dp(12),dp(12))}
-        scroll.addView(transcript,ViewGroup.LayoutParams(-1,-2))
+        val accountRow=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        accountLine=label("",13f,soft);accountRow.addView(accountLine,LinearLayout.LayoutParams(0,-2,1f))
+        connectionButton=action("Connect account"){accounts()}
+        accountRow.addView(connectionButton)
+        root.addView(accountRow)
+        chatButton=action("Chat avatar"){session.selectMode("Chat")}
+        workButton=action("Work specialist"){session.selectMode("Work")}
+        row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
+        statusLine=label("",13f,soft);root.addView(statusLine)
+        scroll=ScrollView(this).apply{isFillViewport=true}
+        messages=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(8),dp(4),dp(8),dp(8))}
+        scroll.addView(messages,ViewGroup.LayoutParams(-1,-2))
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        val box=column().apply{background=shape(surface,22);setPadding(dp(10),dp(8),dp(10),dp(8))}
         composer=EditText(this).apply{
-            hint="Ask the selected avatar…";minLines=2;maxLines=5
-            setTextColor(Color.WHITE);setHintTextColor(soft);setBackgroundColor(surface)
+            hint="Message the selected avatar";minLines=2;maxLines=5
+            setTextColor(Color.WHITE);setHintTextColor(soft);setBackgroundColor(Color.TRANSPARENT)
             inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            setPadding(dp(12),dp(8),dp(12),dp(8))
+            setPadding(dp(10),dp(8),dp(10),dp(8))
         }
-        root.addView(composer,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)})
-        force=CheckBox(this).apply{text="Require approval for this request";setTextColor(soft)}
-        root.addView(force)
+        box.addView(composer,LinearLayout.LayoutParams(-1,-2))
+        force=CheckBox(this).apply{text="Require approval for this request";setTextColor(soft);textSize=12f}
+        box.addView(force)
         talkButton=action("Speak"){startVoice()}
-        sendButton=action("Send"){requestSend()}
+        sendButton=action("Send"){requestSend()}.apply{backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setTextColor(Color.BLACK)}
         stopButton=action("Stop"){stopVoice();tts?.stop();session.cancel()}
-        row(root,talkButton,sendButton,stopButton)
-        row(root,action("Save last answer"){saveAnswer()},action("New conversation"){
-            AlertDialog.Builder(this).setTitle("Clear local conversation?").setMessage("Clears this account's assistant history on this headset only.")
-                .setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->session.clearHistory()}.show()
-        })
-        setContentView(root)
+        row(box,talkButton,stopButton,sendButton)
+        root.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
+        row(root,action("Save reply"){saveAnswer()},action("+ New chat"){session.newConversation()})
+        setContentView(shell)
         render()
     }
     override fun onResume(){
@@ -124,25 +243,24 @@ class PanelActivity : Activity() {
     }
     private fun render(){
         if(!::titleLine.isInitialized)return
-        titleLine.text="Quest Assistant · "+session.mode
+        titleLine.text=session.activeTitle()
         val profile=session.account
         val model=session.models.firstOrNull{it.id==session.selectedModel}?.title ?: "No model selected"
-        accountLine.text=(profile?.label ?: "Not connected")+" · "+model+" · "+session.effort+
-                (if(session.creditsVerified)" · Included usage confirmed" else " · AI locked pending usage confirmation")
-        statusLine.text=session.status
+        accountLine.text=(profile?.label ?: "Not connected")+" · "+model+" · "+session.effort+"\n"+session.connectionStep()
+        connectionButton.text=if(session.canChat())"Account / model" else session.connectionStep()
+        statusLine.text=session.status+(if(session.connectionError.isNotBlank()&&!session.status.contains(session.connectionError))"\n"+session.connectionError else "")
         chatButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(session.mode=="Chat")blue else surface)
         workButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(session.mode=="Work")orange else surface)
         chatButton.setTextColor(Color.WHITE);workButton.setTextColor(Color.WHITE)
-        val text=session.historyText()
-        if(transcript.text.toString()!=text){
-            transcript.text=text
-            scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
-        }
+        renderMessages();renderNav()
+        composer.isEnabled=!session.busy
         sendButton.isEnabled=!session.busy
         talkButton.isEnabled=!session.busy&&!listening
         stopButton.isEnabled=session.busy||listening||tts?.isSpeaking==true
         if(session.replySerial!=observedReply){
             observedReply=session.replySerial
+            if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
+            lastSubmittedPrompt=""
             if(foreground&&session.speakReplies&&session.lastReply.isNotBlank())speak(session.lastReply)
         }
     }
@@ -159,11 +277,11 @@ class PanelActivity : Activity() {
         if(text.isBlank())return
         if(session.busy)return
         if(session.policy==null){sessionSettings(true);return}
-        if(session.account?.enabled!=true||!session.creditsVerified||session.selectedModel==null){
-            session.report("Connect an account, confirm included usage and select a model first.")
-            accounts();return
+        if(!session.canChat()){
+            session.report("To send, use the setup button above: "+session.connectionStep()+". Your draft is still here.")
+            return
         }
-        val submit={tts?.stop();stopVoice();if(session.send(text))composer.setText("")}
+        val submit={tts?.stop();stopVoice();lastSubmittedPrompt=text;if(!session.send(text))lastSubmittedPrompt=""}
         if(SubmissionPolicy.requiresApproval(session.policy,force.isChecked))
             AlertDialog.Builder(this).setTitle("Approve AI request?")
                 .setMessage("Send this message and recent local conversation context to OpenAI using the selected plan connection? No purchase or paid API fallback is available.")
@@ -174,12 +292,16 @@ class PanelActivity : Activity() {
         val content=column()
         val p=session.account
         content.addView(label(p?.label ?: "No connected ChatGPT account",18f))
-        content.addView(label("Sign in in the system browser and separately grant plan usage. This is the documented open-source authorization flow. Eligibility is determined by OpenAI."))
+        content.addView(label("Connection: "+session.connectionStep(),16f))
+        content.addView(label(session.status,14f,soft))
+        if(session.connectionError.isNotBlank())content.addView(label(session.connectionError,14f,Color.rgb(255,176,150)))
+        content.addView(label("1. Connect and grant plan access in the browser. 2. Check app credit settings and confirm below. 3. Models load automatically; pick one if desired. Return to the composer and press Send."))
         val dialog=AlertDialog.Builder(this).setTitle("Account and model").setView(ScrollView(this).apply{addView(content)}).setNegativeButton("Close",null).create()
         fun add(text:String,fn:()->Unit){content.addView(action(text){dialog.dismiss();fn()})}
         if(!session.busy){
-            add("Continue with ChatGPT"){session.signIn(p?.id){uri->openBrowser(uri)}}
-            add("Add another account or workspace"){session.signIn(null){uri->openBrowser(uri)}}
+            if(p?.enabled!=true)add(if(p==null)"Continue with ChatGPT" else "Reconnect and grant plan access"){session.signIn(p?.id){uri->launchAuth(uri)}}
+            else add("Reconnect existing account"){session.signIn(p.id){uri->launchAuth(uri)}}
+            add("Add another account or workspace"){session.signIn(null){uri->launchAuth(uri)}}
             session.accounts.filter{it.id!=p?.id}.forEach{saved->
                 add("Use "+saved.label){session.switchAccount(saved.id);accounts()}
             }
@@ -194,7 +316,7 @@ class PanelActivity : Activity() {
             setOnCheckedChangeListener{_,v->session.allowIncludedUsage(v)}
         }
         content.addView(checked)
-        if(!session.busy&&p?.enabled==true)add("Load / refresh available models"){session.refreshModels()}
+        if(!session.busy&&p?.enabled==true)add(if(session.models.isEmpty())"Retry model discovery" else "Refresh model catalogue"){session.refreshModels()}
         if(session.models.isNotEmpty()){
             content.addView(label("Model (account catalogue)"))
             val items=session.models

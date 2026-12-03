@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -43,6 +44,114 @@ internal object AssistantSession {
     var lastReply=""; private set
     var replySerial=0L; private set
     private var history=JSONArray()
+    private var threads=JSONObject()
+    private var activeThread=""
+    data class ThreadSummary(val id:String,val title:String,val updated:Long)
+    data class ChatMessage(val role:String,val name:String,val content:String)
+    var pendingPrompt=""; private set
+    var authStage=""; private set
+    var connectionError=""; private set
+    fun connectionStep():String=when{
+        busy && authStage.isNotBlank()->"Connecting…"
+        account==null->"Connect account"
+        account?.enabled!=true->"Grant plan access"
+        !creditsVerified->"Confirm usage settings"
+        selectedModel==null->"Load models"
+        else->"Ready"
+    }
+    fun canChat()=account?.enabled==true&&creditsVerified&&selectedModel!=null
+    fun activeTitle()=threads.optJSONObject(activeThread)?.optString("title","New conversation") ?: "New conversation"
+    fun activeThreadId()=activeThread
+    fun recentThreads():List<ThreadSummary> = threads.keys().asSequence().mapNotNull{id->
+        threads.optJSONObject(id)?.let{ThreadSummary(id,it.optString("title","New conversation"),it.optLong("updated"))}
+    }.sortedByDescending{it.updated}.toList()
+    private fun titleFor(rows:JSONArray):String {
+        for(i in 0 until rows.length()){
+            val row=rows.optJSONObject(i) ?: continue
+            if(row.optString("role")=="user")return row.optString("content").trim().replace(Regex("\\s+")," ").take(56).ifBlank{"New conversation"}
+        }
+        return "New conversation"
+    }
+    private fun createThread():String {
+        val id=UUID.randomUUID().toString()
+        threads.put(id,JSONObject().put("title","New conversation").put("updated",System.currentTimeMillis()).put("messages",JSONArray()))
+        return id
+    }
+    private fun selectThread(id:String){
+        activeThread=id
+        history=threads.optJSONObject(id)?.optJSONArray("messages") ?: JSONArray()
+        draftAnswer="";pendingPrompt="";lastReply=""
+        for(i in history.length()-1 downTo 0){
+            val row=history.optJSONObject(i) ?: continue
+            if(row.optString("role")=="assistant"){lastReply=row.optString("content");break}
+        }
+    }
+    private fun loadThreads(){
+        val record=account?.id?.let{historyStore.read().opt(it)}
+        threads=JSONObject()
+        if(record is JSONObject)threads=record.optJSONObject("threads") ?: JSONObject()
+        else if(record is JSONArray && record.length()>0){
+            threads.put("legacy",JSONObject().put("title",titleFor(record)).put("updated",System.currentTimeMillis()).put("messages",record))
+        }
+        val remembered=(record as? JSONObject)?.optString("active")
+        selectThread(remembered?.takeIf{threads.has(it)} ?: recentThreads().firstOrNull()?.id ?: createThread())
+    }
+    private fun saveThreads(){
+        if(!retainHistory)return
+        val id=account?.id ?: return
+        val all=historyStore.read()
+        all.put(id,JSONObject().put("active",activeThread).put("threads",threads))
+        historyStore.write(all)
+    }
+    private fun saveThreadsOrWarn(message:String){
+        try{saveThreads();notice(message)}catch(_:Exception){notice(message+" Local history could not be saved.")}
+    }
+    fun newConversation(){
+        if(busy)return
+        if(history.length()==0){notice("New conversation ready.");return}
+        selectThread(createThread());saveThreadsOrWarn("New local conversation ready.")
+    }
+    fun openConversation(id:String){
+        if(busy||!threads.has(id))return
+        selectThread(id);saveThreadsOrWarn("Opened local conversation.")
+    }
+    fun renameConversation(id:String,title:String){
+        if(busy||title.isBlank())return
+        threads.optJSONObject(id)?.put("title",title.trim().take(100)) ?: return
+        saveThreadsOrWarn("Local conversation renamed.")
+    }
+    fun deleteConversation(id:String){
+        if(busy||!threads.has(id))return
+        threads.remove(id)
+        if(id==activeThread)selectThread(recentThreads().firstOrNull()?.id ?: createThread())
+        try{
+            val accountId=account?.id
+            if(accountId!=null){
+                if(retainHistory)saveThreads()
+                else{
+                    val all=historyStore.read()
+                    val saved=all.optJSONObject(accountId)
+                    if(saved!=null){
+                        saved.optJSONObject("threads")?.remove(id)
+                        if(saved.optString("active")==id)saved.remove("active")
+                        historyStore.write(all)
+                    }else if(id=="legacy"&&all.opt(accountId) is JSONArray){all.remove(accountId);historyStore.write(all)}
+                }
+            }
+            notice("Local conversation deleted. Official ChatGPT is unchanged.")
+        }catch(_:Exception){notice("Removed from this session; saved history could not be updated.")}
+    }
+    fun messages():List<ChatMessage>{
+        val result=mutableListOf<ChatMessage>()
+        for(i in 0 until history.length()){
+            val row=history.optJSONObject(i) ?: continue
+            val role=row.optString("role")
+            result.add(ChatMessage(role,if(role=="user")"You" else row.optString("avatar","Assistant"),row.optString("content")))
+        }
+        if(pendingPrompt.isNotBlank())result.add(ChatMessage("user","You",pendingPrompt))
+        if(pendingPrompt.isNotBlank()&&busy)result.add(ChatMessage("stream",mode,draftAnswer.ifBlank{"Thinking…"}))
+        return result
+    }
     private var auth:PlanClient.Pending?=null
     private var cancelAuthRequested=false
     private var stop:AtomicBoolean?=null
@@ -60,7 +169,7 @@ internal object AssistantSession {
         reaction=prefs.getString("reaction","Wave")?.takeIf{it in listOf("Wave","Pulse","None")} ?: "Wave"
         cooldownMs=prefs.getLong("cooldown",1000L).coerceIn(0L,180_000L)
         initialized=true
-        try { loadAccount() } catch(_:Exception){status="Could not read protected account data. No request will be sent."}
+        try { loadAccount() } catch(_:Exception){status="Could not read protected account data. No request will be sent.";connectionError=status}
     }
     fun subscribe(listener:()->Unit){watchers.add(listener);listener()}
     fun unsubscribe(listener:()->Unit){watchers.remove(listener)}
@@ -71,6 +180,7 @@ internal object AssistantSession {
         policy=if(approval=="optional")"optional" else "always"
         microphoneAllowed=mic;roomAllowed=room;speakReplies=speak;retainHistory=remember
         changed()
+        if(account?.enabled==true&&models.isEmpty()&&!busy)refreshModels()
     }
     fun setMotion(value:String) { if(value in listOf("Stationary","Follow","Patrol")){movement=value;prefs.edit().putString("movement",value).apply();changed()} }
     fun setReaction(value:String,ms:Long){
@@ -81,13 +191,13 @@ internal object AssistantSession {
     }
     fun chooseModel(id:String){if(!busy&&models.any{it.id==id}){selectedModel=id;changed()}}
     fun chooseEffort(value:String){if(!busy&&value in listOf("default","low","medium","high","xhigh")){effort=value;changed()}}
-    fun allowIncludedUsage(checked:Boolean){creditsVerified=checked&&account?.enabled==true;changed()}
+    fun allowIncludedUsage(checked:Boolean){creditsVerified=checked&&account?.enabled==true;changed();if(creditsVerified&&models.isEmpty()&&!busy)refreshModels()}
     fun report(text:String)=notice(text)
     private fun error(e:Exception):String=if(e is PlanClient.ClientError)e.message ?: "Request stopped." else "Operation stopped ("+e.javaClass.simpleName+"). No paid fallback."
     private fun loadAccount() {
         accounts=client.listProfiles();account=client.current();models=emptyList();selectedModel=null;creditsVerified=false
-        history=account?.id?.let{historyStore.read().optJSONArray(it)} ?: JSONArray()
-        lastReply="";draftAnswer=""
+        loadThreads()
+        authStage="";connectionError=""
         status=when{
             account==null->"Connect your ChatGPT account to begin."
             account?.enabled==true->"Connected. Confirm included-usage settings, then load your available models."
@@ -98,30 +208,31 @@ internal object AssistantSession {
         if(busy)return
         val attempt=++operation
         cancelAuthRequested=false
-        busy=true;status="Opening the official OpenAI authorization page…";changed()
+        busy=true;authStage="Opening authorization";connectionError="";status="Opening the official OpenAI authorization page…";changed()
         worker.execute {
             try {
                 val p=client.begin(reuse)
                 ui.post {
                     if(attempt!=operation||cancelAuthRequested){p.cancel();return@post}
                     auth=p
+                    authStage="Waiting for browser callback"
                     status="Complete sign-in and plan consent in the browser, then return to Quest Assistant."
                     changed()
-                    try{launch(p.browserUrl)}catch(_:Exception){p.cancel()}
+                    try{launch(p.browserUrl)}catch(_:Exception){p.cancel();connectionError="The system browser could not be opened."}
                 }
-                client.finish(p)
+                client.finish(p){stage->ui.post{if(attempt==operation){authStage=stage;notice(stage)}}}
                 ui.post {
                     if(attempt==operation){
                         auth=null;busy=false
-                        try{loadAccount();changed()}catch(_:Exception){notice("Protected account data could not be loaded.")}
+                        try{loadAccount();changed();if(account?.enabled==true)refreshModels()}catch(_:Exception){authStage="";connectionError="Protected account data could not be loaded.";notice(connectionError)}
                     }
                 }
-            }catch(e:Exception){ui.post{if(attempt==operation){auth=null;busy=false;notice(error(e))}}}
+            }catch(e:Exception){ui.post{if(attempt==operation){auth=null;busy=false;val stage=authStage;authStage="";connectionError=if(connectionError.isNotBlank())connectionError else "$stage: "+error(e);notice(connectionError)}}}
         }
     }
     fun switchAccount(id:String) {
         if(busy)return
-        try{client.select(id);loadAccount();changed()}catch(e:Exception){notice(error(e))}
+        try{client.select(id);loadAccount();changed();if(account?.enabled==true)refreshModels()}catch(e:Exception){connectionError=error(e);notice(connectionError)}
     }
     fun signOut(){
         if(busy)return
@@ -136,13 +247,14 @@ internal object AssistantSession {
     fun refreshModels() {
         if(busy)return
         if(account?.enabled!=true){notice("Authorize ChatGPT plan usage first.");return}
-        busy=true;status="Discovering models allowed by your account…";changed()
+        busy=true;connectionError="";status="Discovering models allowed by your account…";changed()
         worker.execute{
             try{
                 val list=client.models()
                 ui.post{busy=false;models=list;selectedModel=list.firstOrNull()?.id
-                    notice(if(list.isEmpty())"No supported models returned. Open official ChatGPT." else "Available models loaded. Select one to use.")}
-            }catch(e:Exception){ui.post{busy=false;models=emptyList();selectedModel=null;notice(error(e))}}
+                    if(list.isEmpty())connectionError="No supported models returned. Open official ChatGPT."
+                    notice(if(list.isEmpty())connectionError else if(creditsVerified)"Ready. Send a message or choose a different model." else "Models loaded. Confirm paid-credit use is disabled in Account to send.")}
+            }catch(e:Exception){ui.post{busy=false;models=emptyList();selectedModel=null;connectionError="Model discovery: "+error(e);notice(connectionError)}}
         }
     }
     fun historyText():String {
@@ -155,12 +267,7 @@ internal object AssistantSession {
         if(draftAnswer.isNotBlank())out.append(mode).append(" · streaming (not yet saved):\n").append(draftAnswer)
         return out.toString().takeLast(70_000).ifBlank{"Choose an avatar, enter a message and send. Your local history is shared by Chat and Work."}
     }
-    fun clearHistory(){
-        if(busy)return
-        history=JSONArray();draftAnswer="";lastReply=""
-        try{account?.id?.let{val all=historyStore.read();all.remove(it);historyStore.write(all)};notice("Local conversation cleared. Official ChatGPT history is unchanged.")}
-        catch(e:Exception){notice(error(e))}
-    }
+    fun clearHistory(){deleteConversation(activeThread)}
     fun send(text:String):Boolean {
         val prompt=text.trim()
         if(busy||prompt.isBlank()||prompt.length>24_000)return false
@@ -181,7 +288,7 @@ internal object AssistantSession {
             "You are the Work specialist in a personal mixed reality assistant. Produce practical, complete text deliverables, plans and code. Explain limitations. No external tools, file modification, payments, account actions or computer control are available. Never claim to have performed them."
         else "You are the conversational Chat companion in a personal mixed reality assistant. Be helpful, clear and natural. No external tools, payments or computer control are available. Never claim to perform them."
         val cancelled=AtomicBoolean(false);stop=cancelled;val attempt=++operation
-        busy=true;draftAnswer="";status=persona+" is thinking…";changed()
+        busy=true;draftAnswer="";pendingPrompt=prompt;status=persona+" is thinking…";changed()
         worker.execute {
             try {
                 var lastUpdate=0L
@@ -196,17 +303,21 @@ internal object AssistantSession {
                 }
                 ui.post {
                     if(attempt!=operation||cancelled.get()||account?.id!=currentAccount)return@post
-                    busy=false;stop=null;draftAnswer=""
+                    busy=false;stop=null;draftAnswer="";pendingPrompt=""
                     val rows=JSONArray()
-                    for(i in maxOf(0,history.length()-18) until history.length())rows.put(history.get(i))
+                    for(i in 0 until history.length())rows.put(history.get(i))
                     rows.put(JSONObject().put("role","user").put("content",prompt))
                     rows.put(JSONObject().put("role","assistant").put("avatar",persona).put("content",answer))
                     history=rows;lastReply=answer;replySerial++
+                    if(activeThread.isBlank()||!threads.has(activeThread))activeThread=createThread()
+                    val thread=threads.getJSONObject(activeThread)
+                    thread.put("messages",rows).put("updated",System.currentTimeMillis())
+                    if(thread.optString("title")=="New conversation")thread.put("title",titleFor(rows))
                     var storageWarning=""
-                    if(retainHistory)try{val all=historyStore.read();all.put(currentAccount,history);historyStore.write(all)}catch(_:Exception){storageWarning=" History could not be saved."}
+                    if(retainHistory)try{saveThreads()}catch(_:Exception){storageWarning=" History could not be saved."}
                     notice("Completed using the selected ChatGPT plan connection."+storageWarning)
                 }
-            }catch(e:Exception){ui.post{if(attempt==operation){busy=false;stop=null;draftAnswer="";notice(if(cancelled.get())"Cancelled. Partial reply not saved." else error(e))}}}
+            }catch(e:Exception){ui.post{if(attempt==operation){busy=false;stop=null;draftAnswer="";pendingPrompt="";notice(if(cancelled.get())"Cancelled. Draft retained in the composer." else error(e)+" Draft retained in the composer.")}}}
         }
         return true
     }

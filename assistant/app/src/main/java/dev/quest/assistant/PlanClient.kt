@@ -115,13 +115,13 @@ internal class PlanClient(context: Context) {
     }
 
     private fun browserPage(out: java.io.OutputStream, success: Boolean) {
-        val message = if(success) "Authorization received. Return to Quest Assistant." else "This callback could not be accepted. Return to Quest Assistant."
+        val message = if(success) "Browser callback received. Return to Quest Assistant to complete account verification. This page does not confirm that AI access is enabled." else "This callback could not be accepted. Return to Quest Assistant."
         val body = "<!doctype html><meta charset=utf-8><title>Quest Assistant</title><p>$message</p>".toByteArray(Charsets.UTF_8)
         out.write(("HTTP/1.1 "+(if(success)"200 OK" else "400 Bad Request")+"\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: "+body.size+"\r\n\r\n").toByteArray(Charsets.US_ASCII))
         out.write(body); out.flush()
     }
 
-    fun finish(p: Pending): Profile {
+    fun finish(p: Pending, stage: (String)->Unit = {}): Profile {
         var callback: Uri? = null
         val deadline = android.os.SystemClock.elapsedRealtime()+300_000
         try {
@@ -146,7 +146,7 @@ internal class PlanClient(context: Context) {
         } finally { runCatching { p.socket.close() } }
         if(p.stopped.get())throw ClientError("Sign-in cancelled.")
         val cb=callback ?: throw ClientError("No sign-in callback received. Return to the app and try again.")
-        if(cb.getQueryParameter("error")!=null)throw ClientError("Authorization was declined or interrupted.")
+        if(cb.getQueryParameter("error")!=null)throw ClientError("Authorization stopped: "+safeCode(cb.getQueryParameter("error") ?: "unknown")+". Check browser consent.")
         val code=cb.getQueryParameter("code")?.takeIf{it.isNotBlank()} ?: throw ClientError("Authorization code missing.")
         val r=root(); val records=profiles(r)
         val old=p.existingId?.let{records.optJSONObject(it) ?: throw ClientError("Registration no longer exists.")}
@@ -154,9 +154,11 @@ internal class PlanClient(context: Context) {
         val client=old?.optString("client_id") ?: issued ?: throw ClientError("Registration did not issue a client ID.")
         if(client.isBlank()||client=="dynamic_agent_client"||(issued!=null&&issued!=client))
             throw ClientError("Registration identity mismatch.")
+        stage("Browser callback received. Exchanging authorization code…")
         val token=postForm(endpoint,linkedMapOf("grant_type" to "authorization_code","client_id" to client,
             "code" to code,"code_verifier" to p.verifier,"redirect_uri" to p.callback,"resource" to resource))
         val idToken=token.optString("id_token").takeIf{it.isNotBlank()} ?: throw ClientError("Identity token missing.")
+        stage("Authorization code exchanged. Verifying account identity…")
         val identity=validateIdToken(idToken,client,p.nonce)
         val sub=identity.getString("sub")
         if(old!=null&&!same(old.optString("subject"),sub))throw ClientError("Wrong account returned; saved account was not replaced.")
@@ -167,6 +169,7 @@ internal class PlanClient(context: Context) {
             .put("label",(email.ifBlank{"ChatGPT account"})+" · "+client.takeLast(6)).put("id_token",idToken)
         applyToken(profile,token,false)
         if(p.stopped.get())throw ClientError("Sign-in cancelled.")
+        stage("Identity verified. Saving protected account session…")
         records.put(client,profile);r.put("active",client);vault.write(r)
         return Profile(client,profile.getString("label"),enabled(profile))
     }
@@ -346,7 +349,16 @@ internal class PlanClient(context: Context) {
             val j=JSONObject(body)
             j.optJSONObject("error")?.optString("code") ?: j.optString("error","")
         }.getOrDefault("")
-        return ClientError("OpenAI request stopped (HTTP $status"+(if(code.isBlank())"" else ", "+safeCode(code))+"). Check authorization, model or plan allowance. No paid fallback.")
+        val requestId=c.getHeaderField("x-request-id")?.takeIf{it.isNotBlank()}?.let{safeCode(it)}
+        val reason=when(code){
+            "subscription_sharing_user_not_eligible"->"This account or workspace is not eligible for plan usage."
+            "subscription_sharing_usage_limit_exceeded"->"The app or plan usage limit has been reached."
+            "subscription_sharing_usage_unavailable"->"Usage availability is temporarily unavailable."
+            "chatpass_v2_scope_not_authorized","chatpass_v2_invalid_authorization_context"->"The granted plan permission does not authorize this request."
+            "invalid_grant","invalid_refresh_token","subscription_sharing_invalid_user"->"The authorization credential is no longer accepted."
+            else->"Check authorization, model or plan allowance."
+        }
+        return ClientError("OpenAI HTTP $status"+(if(code.isBlank())"" else " ("+safeCode(code)+")")+". "+reason+(requestId?.let{" Request ID: "+it+"."} ?: "")+" No paid fallback.")
     }
     private fun safeCode(value:String):String=value.take(100).replace(Regex("[^A-Za-z0-9_.-]"),"_")
     private fun readLimited(stream:InputStream,max:Int):String=stream.use{
