@@ -62,7 +62,7 @@ internal class PlanClient(context: Context) {
         val records = profiles(root())
         return records.keys().asSequence().mapNotNull { id ->
             records.optJSONObject(id)?.let { Profile(id, it.optString("label", "ChatGPT account"), enabled(it)) }
-        }.sortedBy { it.label }
+        }.sortedBy { it.label }.toList()
     }
     fun current(): Profile? {
         val r = root(); val p = active(r) ?: return null
