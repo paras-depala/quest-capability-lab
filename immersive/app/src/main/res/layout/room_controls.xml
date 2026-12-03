@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical" android:padding="18dp" android:background="#EF142338"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="CAPABILITY LAB / MR" android:textSize="24sp" android:textStyle="bold" android:textColor="#FFFFFF"/>
+    <TextView android:id="@+id/room_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Waiting for room data" android:textSize="16sp" android:textColor="#FFFFFF"/>
+    <Button android:id="@+id/recenter" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Reposition avatars in view"/>
+    <Button android:id="@+id/load_scene" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Load real room data"/>
+    <Button android:id="@+id/capture_scene" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open room setup"/>
+    <Button android:id="@+id/overlay" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open diagnostic panel as overlay"/>
+    <Button android:id="@+id/return_panel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Return to Home panel"/>
+</LinearLayout>
