@@ -28,7 +28,7 @@ internal object AssistantSession {
     @Volatile var cooldownMs=1000L; private set
     var policy: String?=null; private set
     var microphoneAllowed=false; private set
-    var roomAllowed=false; private set
+    @Volatile var roomAllowed=false; private set
     var speakReplies=false; private set
     var retainHistory=true; private set
     var creditsVerified=false; private set
@@ -44,6 +44,7 @@ internal object AssistantSession {
     var replySerial=0L; private set
     private var history=JSONArray()
     private var auth:PlanClient.Pending?=null
+    private var cancelAuthRequested=false
     private var stop:AtomicBoolean?=null
     private var operation=0L
     private var initialized=false
@@ -96,12 +97,13 @@ internal object AssistantSession {
     fun signIn(reuse:String?, launch:(Uri)->Unit) {
         if(busy)return
         val attempt=++operation
+        cancelAuthRequested=false
         busy=true;status="Opening the official OpenAI authorization page…";changed()
         worker.execute {
             try {
                 val p=client.begin(reuse)
                 ui.post {
-                    if(attempt!=operation){p.cancel();return@post}
+                    if(attempt!=operation||cancelAuthRequested){p.cancel();return@post}
                     auth=p
                     status="Complete sign-in and plan consent in the browser, then return to Quest Assistant."
                     changed()
@@ -166,6 +168,7 @@ internal object AssistantSession {
         if(account?.enabled!=true||!creditsVerified){notice("Confirm plan permission and that paid-credit use is disabled before sending.");return false}
         val model=selectedModel?.takeIf{id->models.any{it.id==id}}
         if(model==null){notice("Load and select a model first.");return false}
+        if(!SubmissionPolicy.canSend(policy,account?.enabled==true,creditsVerified,true,busy,prompt))return false
         val persona=mode; val selectedEffort=effort
         val currentAccount=account?.id ?: return false
         val past=JSONArray()
@@ -208,7 +211,8 @@ internal object AssistantSession {
         return true
     }
     fun cancel(){
-        if(auth!=null)auth?.cancel()
+        cancelAuthRequested=true
+        auth?.cancel()
         stop?.set(true);client.cancelResponse()
         if(busy)notice("Stopping current operation…")
     }
