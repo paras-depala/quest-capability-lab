@@ -144,6 +144,7 @@ internal class PlanClient(context: Context) {
             }
             if(p.stopped.get())throw ClientError("Sign-in cancelled.")
         } finally { runCatching { p.socket.close() } }
+        if(p.stopped.get())throw ClientError("Sign-in cancelled.")
         val cb=callback ?: throw ClientError("No sign-in callback received. Return to the app and try again.")
         if(cb.getQueryParameter("error")!=null)throw ClientError("Authorization was declined or interrupted.")
         val code=cb.getQueryParameter("code")?.takeIf{it.isNotBlank()} ?: throw ClientError("Authorization code missing.")
@@ -165,6 +166,7 @@ internal class PlanClient(context: Context) {
         val profile=JSONObject().put("client_id",client).put("subject",sub).put("email",email)
             .put("label",(email.ifBlank{"ChatGPT account"})+" · "+client.takeLast(6)).put("id_token",idToken)
         applyToken(profile,token,false)
+        if(p.stopped.get())throw ClientError("Sign-in cancelled.")
         records.put(client,profile);r.put("active",client);vault.write(r)
         return Profile(client,profile.getString("label"),enabled(profile))
     }
