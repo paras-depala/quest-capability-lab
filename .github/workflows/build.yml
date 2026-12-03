@@ -35,6 +35,7 @@ jobs:
         run: |
           python3 make_catalog.py
           node --check web/app.js
+          node --check web/focus.js
           node --check web/xr.js
           node tests/regression.cjs
       - name: Build APK and lint
