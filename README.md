@@ -1,4 +1,4 @@
-# Quest 3 Capability Lab · v0.3 Focus
+# Quest 3 Capability Lab · v0.3 Focus 
 
 An engineering diagnostic for the proposed Quest assistant, **not a finished AI assistant**. The 164-test catalogue separates real native/browser observations, local simulations, and manually recorded tests. Do not equate a simulation PASS with device feasibility.
 
