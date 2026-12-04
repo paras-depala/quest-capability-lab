@@ -83,3 +83,20 @@ test("unexpired singleton authorization state migrates safely",async()=>{
   assert.equal((await call("auth-approve",{hash,epoch:"epoch",codeHash:code()})).body.state,"legacy");
   assert.equal(v.get("auth").tx,undefined);
 });
+
+test("sealed consent receipt prevents reissuing a grant after exchange or code expiry",async()=>{
+  const {call,v}=fixture(),epoch=code(),hash=code(),codeHash=code(),challenge=code();
+  const p={hash,codeHash,epoch,challenge,expires:Date.now()+600000,redirect:"https://example.test/callback",
+    resource:"https://example.test/mcp",state:"one",scope:"quest.control"};
+  assert.equal((await call("auth-approve-sealed",p)).body.status,"issued");
+  const oldExpiry=v.get("auth").grants[codeHash].expires;
+  assert.equal((await call("auth-approve-sealed",p)).body.status,"issued");
+  assert.equal(v.get("auth").grants[codeHash].expires,oldExpiry);
+  assert.equal((await call("auth-exchange",{...p,hash:codeHash,access:code(),refresh:null})).status,200);
+  assert.equal((await call("auth-approve-sealed",p)).body.status,"already_exchanged");
+  assert.equal((await call("auth-exchange",{...p,hash:codeHash,access:code(),refresh:null})).status,400);
+  const next={...p,hash:code(),codeHash:code()};
+  assert.equal((await call("auth-approve-sealed",next)).status,200);
+  const auth=v.get("auth");auth.grants[next.codeHash].expires=Date.now()-1;v.set("auth",auth);
+  assert.equal((await call("auth-approve-sealed",next)).body.error,"authorization_code_expired");
+});

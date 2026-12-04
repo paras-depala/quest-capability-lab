@@ -16,7 +16,7 @@ export const digest = async (s) => {
   const b = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)));
   return btoa(String.fromCharCode(...b)).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
 };
-const idOK = s => typeof s === "string" && /^[a-zA-Z0-9_-]{43}$/.test(s);
+const idOK = s => typeof s === "string" && s.length===43 && /^[a-zA-Z0-9_-]{43}$/.test(s);
 const live = (s,t) => !!s && t < s.expires && t < s.seen + LEASE_MS;
 const done = (c,status,t) => ({id:c.id,type:c.type,status,expires:t+10*60*1000});
 const allowed = {open_website: ["chatgpt","youtube","meta"], select_avatar:["Chat","Work"]};
@@ -44,6 +44,11 @@ function pruneAuth(a,t){
       for(const [hash,record] of Object.entries(a[mapKey])){
         if(record.expires<=t){delete a[mapKey][hash];changed=true;}
       }
+    }
+  }
+  if(a.receipts){
+    for(const [hash,receipt] of Object.entries(a.receipts)){
+      if(receipt.expires<=t){delete a.receipts[hash];changed=true;}
     }
   }
   if(a.tokens&&a.tokens.refreshExpires<=t){delete a.tokens;changed=true;}
@@ -98,11 +103,40 @@ export class BridgeState {
           delete a.transactions[p.hash];
           authChanged=true;r=ok({state:pending.state,redirect:pending.redirect});break;
         }
+        // The Worker has already authenticated/decrypted the request and checked owner consent.
+        // Persist the grant and its replay receipt atomically; no earlier GET write is required.
+        case "auth-approve-sealed": {
+          if(!idOK(p.hash)||!idOK(p.codeHash)||!idOK(p.challenge)||!idOK(p.epoch)||
+             !Number.isSafeInteger(p.expires)||p.expires>t+AUTH_REQUEST_MS+5000){
+            r=error("invalid_request");break;
+          }
+          if(p.expires<=t){r=error("transaction_expired");break;}
+          a.receipts??={};
+          a.grants??={};
+          const receipt=a.receipts[p.hash];
+          if(receipt){
+            if(receipt.epoch!==p.epoch||receipt.codeHash!==p.codeHash){r=error("transaction_keys_changed");break;}
+            if(receipt.redeemed){r=ok({status:"already_exchanged"});break;}
+            const prior=a.grants[p.codeHash];
+            if(!prior){r=error("authorization_code_expired");break;}
+            r=ok({status:"issued",state:prior.state,redirect:prior.redirect});break;
+          }
+          if(Object.keys(a.receipts).length>=MAX_PENDING||Object.keys(a.grants).length>=MAX_PENDING){
+            r=error("authorization_capacity",429);break;
+          }
+          if(Object.hasOwn(a.grants,p.codeHash)){r=error("invalid_request");break;}
+          const expires=t+AUTH_GRANT_MS;
+          a.grants[p.codeHash]={hash:p.codeHash,receiptHash:p.hash,epoch:p.epoch,
+            challenge:p.challenge,redirect:p.redirect,resource:p.resource,scope:p.scope,state:p.state,expires};
+          a.receipts[p.hash]={codeHash:p.codeHash,epoch:p.epoch,redeemed:false,expires:Math.max(expires,p.expires)};
+          authChanged=true;r=ok({status:"issued",state:p.state,redirect:p.redirect});break;
+        }
         case "auth-exchange": {
           const grant=idOK(p.hash)?a.grants?.[p.hash]:null;
           if(!grant||grant.epoch!==p.epoch||grant.challenge!==p.challenge||
             grant.redirect!==p.redirect||grant.resource!==p.resource){r=error("invalid_grant");break;}
           if(grant.scope!==p.scope){r=error("invalid_scope");break;}
+          if(grant.receiptHash&&a.receipts?.[grant.receiptHash])a.receipts[grant.receiptHash].redeemed=true;
           delete a.grants[p.hash];tokenSet();r=ok({});break;
         }
         case "auth-grant-scope": {
@@ -172,7 +206,7 @@ export class BridgeState {
       return r;
     });
     // Cleanup even when no subsequent requests are made. A short alarm only while state is active.
-    if(out.status===200&&["mcp-command","device-start","auth-start","auth-approve","auth-exchange","auth-refresh"].includes(path)){
+    if(out.status===200&&["mcp-command","device-start","auth-start","auth-approve","auth-approve-sealed","auth-exchange","auth-refresh"].includes(path)){
       const alarm=await this.storage.getAlarm();
       if(alarm===null||alarm>t+60000)await this.storage.setAlarm(t+60000);
     }
@@ -191,7 +225,7 @@ export class BridgeState {
       }
       if(changedA)await tx.put("auth",a);
       if(changedD)await tx.put("device",d);
-      return Math.min(...Object.values(a.transactions??{}).map(x=>x.expires),...Object.values(a.grants??{}).map(x=>x.expires),a.tokens?.refreshExpires??Infinity,
+      return Math.min(...Object.values(a.transactions??{}).map(x=>x.expires),...Object.values(a.grants??{}).map(x=>x.expires),...Object.values(a.receipts??{}).map(x=>x.expires),a.tokens?.refreshExpires??Infinity,
         d.session?Math.min(d.session.expires,d.session.seen+LEASE_MS):Infinity,d.job?.expires??Infinity);
     });
     if(Number.isFinite(next))await this.storage.setAlarm(Math.max(t+1000,next));
