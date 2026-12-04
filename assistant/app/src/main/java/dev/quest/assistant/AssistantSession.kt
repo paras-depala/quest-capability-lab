@@ -31,6 +31,7 @@ internal object AssistantSession {
     @Volatile var mode="Chat"; private set
     private var acceptanceMediaSetup:MediaSetupWait?=null
     val waitingForAcceptanceMedia get()=acceptanceMediaSetup!=null
+    var stremioDiscoveryRunning=false; private set
     var mediaSettingsOpen=false; private set
     @Volatile var movement="Stationary"; private set
     @Volatile var reaction="Wave"; private set
@@ -417,6 +418,44 @@ internal object AssistantSession {
     fun reportLocalReply(detail:String){
         lastReply=detail;lastReplyCancelled=false;replySerial++
         notice(detail)
+    }
+
+    fun stremioDiscoveryReport():String?=prefs.getString("stremio_discovery_report",null)
+
+    fun startStremioDiscovery():Boolean{
+        if(busy||waitingForAcceptanceMedia||HeadsetAcceptance.media.running())return false
+        if(policy==null||!nativeToolsAllowed||!installedAppsAllowed||!MediaNavigation.available()||!acceptanceScreenActive()){
+            notice("Enable installed-app access and the media accessibility service before scanning Stremio.")
+            return false
+        }
+        val launcher=InstalledApps(app).mediaLauncher(MediaApp.STREMIO)
+        val target=launcher.target
+        if(target==null){
+            notice(launcher.detail)
+            return false
+        }
+        val epoch=nativePermissionEpoch
+        val token=++operation
+        busy=true
+        stremioDiscoveryRunning=true
+        val allowed={busy&&operation==token&&nativePermissionEpoch==epoch&&policy!=null&&
+            nativeToolsAllowed&&installedAppsAllowed&&acceptanceScreenActive()}
+        val started=MediaNavigation.discoverStremio(target,allowed){report,status,show->
+            if(operation==token){
+                busy=false
+                stremioDiscoveryRunning=false
+                prefs.edit().putString("stremio_discovery_report",report).apply()
+                notice(status)
+                if(show)MediaNavigation.showAcceptanceResults()
+            }
+        }
+        if(started)notice("Scanning exposed Stremio controls…")
+        else{
+            busy=false
+            stremioDiscoveryRunning=false
+            notice("Stremio discovery could not start.")
+        }
+        return started
     }
 
     /** Run automatic checks authorizes only this fixed media sweep. */

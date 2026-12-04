@@ -2,6 +2,12 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.8 Stremio action discovery
+
+**Checks → Discover Stremio actions** inventories UI controls exposed by the exact installed Stremio package. It selects the existing launcher, which prefers Stremio 2D, and tries Stremio's documented Board, Discover, Library, Search and title-detail routes through package-scoped Android intents. The search and detail probes use the public sample Friends. The scanner reads enabled accessibility node roles, known control labels, matching-package resource IDs and action IDs. It does not invoke accessibility actions, install add-ons, start playback or export free-form labels from the app. It stops on cancellation, screen-off, a permission change, active-app loss or a protected form. A time or traversal limit can produce a partial report.
+
+**Checks → Export Stremio actions** saves `stremio-actions.json` through the system picker. The report distinguishes absent handlers, accepted dispatch and observable Stremio controls. A visible Stremio window alone does not establish that the intended route loaded or that a listed action succeeds. Run on Quest and export once to identify usable Stremio routes and controls for MEDIA-02 and NAV-01. [Stremio deep links](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/deep-links.md)
+
 ## v0.12.7 combined YouTube search and playback check
 
 The v0.12.6 Quest 3 / Android 14 report verifies that the media accessibility service connected and the foreground recorder reported ready. Background voice was off. The first YouTube probe submitted its search but could not verify matching results. The separate playback probe entered the query and found neither a safe submit control nor a matching result. Neither probe reported a blocking invitation. The report does not establish whether the invitation was dismissed by the app. YouTube Pause and Resume never ran against a verified player. Stremio became active without an actionable Search field or button. No native Netflix launcher was visible.
