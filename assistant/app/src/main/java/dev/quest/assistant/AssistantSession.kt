@@ -19,6 +19,7 @@ internal object AssistantSession {
     private lateinit var app: Context
     private lateinit var client: PlanClient
     private lateinit var historyStore: ProtectedStore
+    private lateinit var accountPreferences: ProtectedStore
     private lateinit var prefs: android.content.SharedPreferences
     private val worker=Executors.newSingleThreadExecutor()
     private val ui=Handler(Looper.getMainLooper())
@@ -36,6 +37,8 @@ internal object AssistantSession {
     @Volatile var nativeToolsAllowed=false; private set
     var installedAppsAllowed=false; private set
     var nativeConfirmEach=true; private set
+    var voiceApprovalAllowed=false; private set
+    var voiceSystemFallback=false; private set
     var nativePermissionEpoch=0L; private set
     var account:PlanClient.Profile?=null; private set
     var accounts:List<PlanClient.Profile> = emptyList(); private set
@@ -168,6 +171,7 @@ internal object AssistantSession {
         prefs=app.getSharedPreferences("assistant_settings",Context.MODE_PRIVATE)
         client=PlanClient(app)
         historyStore=ProtectedStore(app,"quest_assistant_history_v1","history")
+        accountPreferences=ProtectedStore(app,"quest_assistant_account_preferences_v1","account_preferences")
         mode=prefs.getString("mode","Chat")?.takeIf{it in listOf("Chat","Work")} ?: "Chat"
         movement=prefs.getString("movement","Stationary")?.takeIf{it in listOf("Stationary","Follow","Patrol")} ?: "Stationary"
         reaction=prefs.getString("reaction","Wave")?.takeIf{it in listOf("Wave","Pulse","None")} ?: "Wave"
@@ -181,11 +185,13 @@ internal object AssistantSession {
     private fun notice(text:String){status=text;changed()}
     fun selectMode(value:String){if(value !in listOf("Chat","Work"))return;mode=value;prefs.edit().putString("mode",value).apply();changed()}
     fun configure(approval:String,mic:Boolean,room:Boolean,speak:Boolean,remember:Boolean,
-                  nativeTools:Boolean=false,confirmNative:Boolean=true,appTools:Boolean=false) {
+                  nativeTools:Boolean=false,confirmNative:Boolean=true,appTools:Boolean=false,
+                  voiceApproval:Boolean=false,voiceFallback:Boolean=false) {
         policy=if(approval=="optional")"optional" else "always"
         microphoneAllowed=mic;roomAllowed=room;speakReplies=speak;retainHistory=remember
         nativePermissionEpoch++;nativeToolsAllowed=nativeTools;installedAppsAllowed=nativeTools&&appTools
         nativeConfirmEach=confirmNative||policy!="optional"
+        voiceApprovalAllowed=voiceApproval;voiceSystemFallback=voiceApproval&&voiceFallback
         changed()
         if(account?.enabled==true&&models.isEmpty()&&!busy)refreshModels()
     }
@@ -196,18 +202,59 @@ internal object AssistantSession {
             prefs.edit().putString("reaction",value).putLong("cooldown",cooldownMs).apply();changed()
         }
     }
-    fun chooseModel(id:String){if(!busy&&models.any{it.id==id}){selectedModel=id;changed()}}
-    fun chooseEffort(value:String){if(!busy&&value in listOf("default","low","medium","high","xhigh")){effort=value;changed()}}
-    fun allowIncludedUsage(checked:Boolean){creditsVerified=checked&&account?.enabled==true;changed();if(creditsVerified&&models.isEmpty()&&!busy)refreshModels()}
+    // Persist account UI preferences only. Operational consent remains memory-only.
+    private fun accountRecord():JSONObject?=account?.id?.let{accountPreferences.read().optJSONObject(it)}
+    private fun persistAccount(){
+        val id=account?.id ?: return
+        try{
+            val root=accountPreferences.read()
+            val record=root.optJSONObject(id) ?: JSONObject()
+            record.put("creditsConfirmed",creditsVerified).put("effort",effort)
+            selectedModel?.let{record.put("model",it)}
+            root.put(id,record);accountPreferences.write(root)
+        }catch(_:Exception){notice("Account preference could not be saved securely.")}
+    }
+    private fun resetUsageConfirmation(id:String?=account?.id){
+        if(id==account?.id)creditsVerified=false
+        if(id==null)return
+        try{
+            val root=accountPreferences.read()
+            val record=root.optJSONObject(id) ?: return
+            record.put("creditsConfirmed",false);accountPreferences.write(root)
+        }catch(_:Exception){/* In-memory confirmation is always revoked. */}
+    }
+    fun endOperationalSession(){
+        policy=null;microphoneAllowed=false;roomAllowed=false;speakReplies=false
+        nativeToolsAllowed=false;installedAppsAllowed=false;nativeConfirmEach=true
+        voiceApprovalAllowed=false;voiceSystemFallback=false;nativePermissionEpoch++
+        changed()
+    }
+    fun chooseModel(id:String){if(!busy&&models.any{it.id==id}){selectedModel=id;persistAccount();changed()}}
+    fun chooseEffort(value:String){if(!busy&&value in listOf("default","low","medium","high","xhigh")){effort=value;persistAccount();changed()}}
+    fun allowIncludedUsage(checked:Boolean){if(busy)return;creditsVerified=checked&&account?.enabled==true;persistAccount();changed();if(creditsVerified&&models.isEmpty())refreshModels()}
     fun report(text:String)=notice(text)
-    private fun error(e:Exception):String=if(e is PlanClient.ClientError)e.message ?: "Request stopped." else "Operation stopped ("+e.javaClass.simpleName+"). No paid fallback."
-    private fun loadAccount() {
+    private fun error(e:Exception):String {
+        val message=if(e is PlanClient.ClientError)e.message ?: "Request stopped." else "Operation stopped ("+e.javaClass.simpleName+"). No paid fallback."
+        if(e is PlanClient.ClientError&&(listOf("HTTP 401","HTTP 403","HTTP 429","usage limit","plan permission","reauthorize").any{message.contains(it,true)}))resetUsageConfirmation()
+        return message
+    }
+    private fun loadAccount(resetUsage:Boolean=false) {
         accounts=client.listProfiles();account=client.current();models=emptyList();selectedModel=null;creditsVerified=false
+        effort="default"
         nativePermissionEpoch++
+        if(resetUsage)resetUsageConfirmation()
+        try{
+            val saved=accountRecord()
+            if(account?.enabled==true){
+                creditsVerified=saved?.optBoolean("creditsConfirmed",false)==true
+                effort=saved?.optString("effort")?.takeIf{it in listOf("default","low","medium","high","xhigh")} ?: "default"
+            }
+        }catch(_:Exception){creditsVerified=false}
         loadThreads()
         authStage="";connectionError=""
         status=when{
             account==null->"Connect your ChatGPT account to begin."
+            account?.enabled==true&&creditsVerified->"Account restored. Loading your available models; keep paid credits disabled in ChatGPT settings."
             account?.enabled==true->"Connected. Confirm included-usage settings, then load your available models."
             else->"Identity saved, but plan sharing is not enabled. Reconnect or open official ChatGPT."
         }
@@ -232,7 +279,7 @@ internal object AssistantSession {
                 ui.post {
                     if(attempt==operation){
                         auth=null;busy=false
-                        try{loadAccount();changed();if(account?.enabled==true)refreshModels()}catch(_:Exception){authStage="";connectionError="Protected account data could not be loaded.";notice(connectionError)}
+                        try{loadAccount(resetUsage=true);changed();if(account?.enabled==true)refreshModels()}catch(_:Exception){authStage="";connectionError="Protected account data could not be loaded.";notice(connectionError)}
                     }
                 }
             }catch(e:Exception){ui.post{if(attempt==operation){auth=null;busy=false;val stage=authStage;authStage="";connectionError=if(connectionError.isNotBlank())connectionError else "$stage: "+error(e);notice(connectionError)}}}
@@ -240,11 +287,11 @@ internal object AssistantSession {
     }
     fun switchAccount(id:String) {
         if(busy)return
-        try{client.select(id);loadAccount();changed();if(account?.enabled==true)refreshModels()}catch(e:Exception){connectionError=error(e);notice(connectionError)}
+        try{client.select(id);loadAccount(resetUsage=true);changed();if(account?.enabled==true)refreshModels()}catch(e:Exception){connectionError=error(e);notice(connectionError)}
     }
     fun signOut(){
         if(busy)return
-        busy=true;creditsVerified=false;changed()
+        resetUsageConfirmation();busy=true;changed()
         worker.execute {
             try{
                 val remote=client.signOut()
@@ -259,7 +306,10 @@ internal object AssistantSession {
         worker.execute{
             try{
                 val list=client.models()
-                ui.post{busy=false;models=list;selectedModel=list.firstOrNull()?.id
+                ui.post{busy=false;models=list
+                    val remembered=runCatching{accountRecord()?.optString("model")}.getOrNull()
+                    selectedModel=list.firstOrNull{it.id==remembered}?.id ?: list.firstOrNull()?.id
+                    if(selectedModel!=null)persistAccount()
                     if(list.isEmpty())connectionError="No supported models returned. Open official ChatGPT."
                     notice(if(list.isEmpty())connectionError else if(creditsVerified)"Ready. Send a message or choose a different model." else "Models loaded. Confirm paid-credit use is disabled in Account to send.")}
             }catch(e:Exception){ui.post{busy=false;models=emptyList();selectedModel=null;connectionError="Model discovery: "+error(e);notice(connectionError)}}

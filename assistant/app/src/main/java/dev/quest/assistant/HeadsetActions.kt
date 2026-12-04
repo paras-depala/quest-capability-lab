@@ -72,7 +72,8 @@ internal class HeadsetActions(private val activity:Activity){
  */
 internal class LocalActionController(
     private val activity:Activity,
-    private val actions:HeadsetActions
+    private val actions:HeadsetActions,
+    private val voice:VoiceApprovals
 ){
     private val ui=Handler(Looper.getMainLooper())
     private var visible=false
@@ -100,7 +101,7 @@ internal class LocalActionController(
         if(pending===r){
             pending=null
             val previous=dialog;dialog=null
-            previous?.setOnCancelListener(null);previous?.setOnDismissListener(null);previous?.dismiss()
+            voice.stopFor(previous);previous?.setOnCancelListener(null);previous?.setOnDismissListener(null);previous?.dismiss()
         }
         r.result.complete(result)
     }
@@ -129,7 +130,7 @@ internal class LocalActionController(
             .create()
         dialog=d
         d.setOnDismissListener{if(pending===r)finish(r,ActionResult("denied","Approval was closed."))}
-        try{d.show()}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
+        try{d.show();voice.begin(d,description,{pending===r&&allowed(r)},{r.cancelled.set(true);AssistantSession.cancel();finish(r,ActionResult("cancelled","Stopped by voice."))})}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
     }
     private fun awaitAction(action:DeviceAction,g:Long,confirm:Boolean,permitted:()->Boolean,appScope:AppActionScope?,cancelled:AtomicBoolean):ActionResult {
         check(Looper.myLooper()!=Looper.getMainLooper())

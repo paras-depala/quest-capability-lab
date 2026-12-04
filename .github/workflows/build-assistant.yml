@@ -37,6 +37,38 @@ jobs:
             assistant/app/build/reports/lint-results-debug.*
             assistant/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
+      - name: Apply persistent APK signing identity if configured
+        env:
+          QUEST_SIGNING_CONFIG: ${{ secrets.QUEST_SIGNING_CONFIG }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$QUEST_SIGNING_CONFIG" ]; then
+            echo "::warning::No persistent signing identity configured; debug APK may require uninstall."
+            exit 0
+          fi
+          umask 077
+          keydir="$(mktemp -d)"
+          trap 'rm -rf "$keydir"' EXIT
+          export KEYDIR="$keydir"
+          python3 - <<'PY'
+          import base64,json,os
+          from pathlib import Path
+          config=json.loads(os.environ['QUEST_SIGNING_CONFIG'])
+          key=Path(os.environ['KEYDIR'])
+          password=config['password']
+          if not isinstance(password,str) or not password.isalnum() or len(password)<24:
+              raise SystemExit('Invalid signing password format')
+          print('::add-mask::'+password)
+          (key/'signing.p12').write_bytes(base64.b64decode(config['keystore'],validate=True))
+          (key/'password').write_text(password)
+          PY
+          export QUEST_KEY_PASSWORD="$(cat "$keydir/password")"
+          unset QUEST_SIGNING_CONFIG
+          apk=assistant/app/build/outputs/apk/debug/app-debug.apk
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" sign --ks "$keydir/signing.p12" --ks-type PKCS12 --ks-key-alias quest-assistant --ks-pass env:QUEST_KEY_PASSWORD --key-pass env:QUEST_KEY_PASSWORD --out "$keydir/signed.apk" "$apk"
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$keydir/signed.apk"
+          mv "$keydir/signed.apk" "$apk"
       - name: Upload Quest Assistant APK
         uses: actions/upload-artifact@v4
         with:

@@ -23,7 +23,9 @@ import javax.net.ssl.HttpsURLConnection
 internal class QuestBridge(
     private val activity: Activity,
     private val onStatus: (String)->Unit,
-    private val actions:HeadsetActions
+    private val actions:HeadsetActions,
+    private val voice:VoiceApprovals,
+    private val canPresent:()->Boolean
 ) {
     companion object {
         private const val BASE = "https://quest-mcp.evilmuffinface.workers.dev"
@@ -54,6 +56,7 @@ internal class QuestBridge(
         if(!destroyed)onStatus(s)
     }
     private fun usable(r:Run)=!destroyed&&visible&&active===r&&SystemClock.elapsedRealtime()<r.deadline
+    fun hasPendingApproval()=approval?.isShowing==true||actionInFlight
     fun onVisible(){visible=true}
     fun onHidden(){
         visible=false
@@ -131,7 +134,7 @@ internal class QuestBridge(
                     if(cmd==null){
                         clearApproval()
                         setStatus("Connected · approval required")
-                    }else if(cmd.optString("id")!=commandId){
+                    }else if(cmd.optString("id")!=commandId&&canPresent()){
                         clearApproval();present(r,cmd)
                     }
                     schedule(r)
@@ -142,7 +145,7 @@ internal class QuestBridge(
     private fun clearApproval(){
         val previous=approval
         approval=null;commandId=null
-        previous?.setOnCancelListener(null);previous?.dismiss()
+        voice.stopFor(previous);previous?.setOnCancelListener(null);previous?.dismiss()
     }
     private fun present(r:Run,cmd:JSONObject){
         val id=cmd.optString("id");val type=cmd.optString("type");val value=cmd.optString("value")
@@ -156,7 +159,7 @@ internal class QuestBridge(
             .setNegativeButton("Deny"){_,_->decide(r,id,type,value,false)}
             .setOnCancelListener{decide(r,id,type,value,false)}.create()
         approval=d
-        if(usable(r))d.show()else stop("Off · session ended")
+        if(usable(r)){d.show();voice.begin(d,text,{usable(r)&&commandId==id&&!actionInFlight},{stop("Off · stopped by voice")})}else stop("Off · session ended")
     }
     private fun valid(type:String,value:String)=DeviceTools.bridgeAction(type,value)!=null
     private fun decide(r:Run,id:String,type:String,value:String,approve:Boolean){
