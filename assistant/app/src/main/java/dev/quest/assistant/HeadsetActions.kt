@@ -15,7 +15,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Shared main-thread dispatcher for local model calls and already-approved MCP commands. */
-internal class HeadsetActions(private val activity:Activity){
+internal class HeadsetActions(private val activity:Activity,private val ownDialog:(AlertDialog)->Unit={}){
     private var messageDialog:AlertDialog?=null
     private val installedApps=InstalledApps(activity)
     fun dismissMessage(){messageDialog?.dismiss();messageDialog=null}
@@ -38,7 +38,7 @@ internal class HeadsetActions(private val activity:Activity){
                 "show_message"->{
                     dismissMessage()
                     messageDialog=AlertDialog.Builder(activity).setTitle("Message from "+source)
-                        .setMessage(action.value).setPositiveButton("Close",null).create().also{it.show()}
+                        .setMessage(action.value).setPositiveButton("Close",null).create().also{it.show();ownDialog(it)}
                     ActionResult("executed","Message dialog displayed.")
                 }
                 "select_avatar"->{
@@ -148,7 +148,7 @@ internal class LocalActionController(
             .create()
         dialog=d
         d.setOnDismissListener{if(pending===r)finish(r,ActionResult("denied","Approval was closed."))}
-        try{d.show();voice.begin(d,description,{pending===r&&allowed(r)},{r.cancelled.set(true);AssistantSession.cancel();finish(r,ActionResult("cancelled","Stopped by voice."))})}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
+        try{voice.show(d,description,{pending===r&&allowed(r)},{r.cancelled.set(true);AssistantSession.cancel();finish(r,ActionResult("cancelled","Stopped by voice."))})}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
     }
     private fun awaitAction(action:DeviceAction,g:Long,confirm:Boolean,permitted:()->Boolean,appScope:AppActionScope?,cancelled:AtomicBoolean,allowForceStop:Boolean):ActionResult {
         check(Looper.myLooper()!=Looper.getMainLooper())

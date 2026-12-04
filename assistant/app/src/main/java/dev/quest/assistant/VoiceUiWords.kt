@@ -1,0 +1,40 @@
+package dev.quest.assistant
+
+import java.util.Locale
+
+internal data class UiSpeech(val verb:String,val target:String="",val value:String="")
+internal object VoiceUiWords{
+    fun key(s:String)=s.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+")," ").trim()
+    fun parse(s:String):UiSpeech?{
+        val raw=s.trim().trimEnd('.','!','?').trim()
+        val prefix=Regex("^(?:hey\\s+)?(?:quest\\s+)?assistant\\s*[, :]?\\s+",RegexOption.IGNORE_CASE).find(raw)?:return null
+        val command=raw.substring(prefix.range.last+1).trim()
+        if(command.isBlank()||command.length>4000)return null
+        val lower=command.lowercase(Locale.ROOT)
+        val fixed=mapOf("help" to "help","list controls" to "help","send" to "send","stop" to "stop","back" to "back","close" to "back","cancel" to "back","stop listening" to "mute","read reply" to "read","clear draft" to "clear","scroll up" to "up","scroll down" to "down","scroll to top" to "top","scroll to bottom" to "bottom")
+        fixed[lower]?.let{return UiSpeech(it)}
+        for(verb in listOf("click","press","open","check","uncheck","hold","ask","dictate","choose","type")){
+            if(!lower.startsWith("$verb "))continue
+            val arg=command.substring(verb.length+1).trim()
+            if(arg.isBlank())return null
+            if(verb in setOf("type","choose")){
+                val split=Regex("\\s+to\\s+",RegexOption.IGNORE_CASE).find(arg)
+                if(split!=null){
+                    val name=arg.substring(0,split.range.first).trim();val value=arg.substring(split.range.last+1).trim()
+                    if(name.isBlank()||value.isBlank())return null
+                    return UiSpeech(verb,name,value)
+                }
+                if(verb=="type")return null
+            }
+            return UiSpeech(if(verb in setOf("press","open"))"click" else verb,arg)
+        }
+        return null
+    }
+    fun consensus(rows:List<String>,scores:FloatArray?):UiSpeech?{
+        val first=rows.firstOrNull()?.let(::parse)?:return null
+        val confidence=scores?.firstOrNull()
+        if(confidence!=null&&(!confidence.isFinite()||(confidence>=0f&&confidence<.80f)))return null
+        if(rows.any{parse(it)?.let{c->c.verb==first.verb&&key(c.target)==key(first.target)&&c.value==first.value}!=true})return null
+        return first
+    }
+}

@@ -35,6 +35,8 @@ class RoomActivity : AppSystemActivity() {
     private lateinit var mruk: MRUKFeature
     private lateinit var avatars: AvatarSystem
     private val session=AssistantSession
+    private lateinit var voiceNav:VoiceNavigation
+    private var controls:android.view.View?=null
     private var statusView:TextView?=null
     private var roomPanel:Entity?=null
     private var requestedLoad=false
@@ -54,6 +56,8 @@ class RoomActivity : AppSystemActivity() {
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         session.init(this)
+        voiceNav=VoiceNavigation(this,{session.voiceNavigationAllowed},{session.voiceSystemFallback},{!active||!sceneReady},
+            {message->roomDescription=message;updateStatus()},::roomVoice,rootOverride={controls})
         scene.enablePassthrough(true)
         systemManager.findSystem<LocomotionSystem>().enableLocomotion(false)
         avatars=AvatarSystem(this)
@@ -67,9 +71,10 @@ class RoomActivity : AppSystemActivity() {
         sceneReady=true
         roomPanel=Entity.createPanelEntity(2,R.layout.room_controls,Transform(),Visible(false))
     }
-    override fun onResume(){super.onResume();active=true;session.subscribe(watcher)}
-    override fun onPause(){active=false;session.unsubscribe(watcher);super.onPause()}
-    override fun onSpatialShutdown(){sceneReady=false;roomLoaded=false;session.unsubscribe(watcher);super.onSpatialShutdown()}
+    override fun onResume(){super.onResume();active=true;session.subscribe(watcher);voiceNav.resume()}
+    override fun onPause(){active=false;voiceNav.pause();session.unsubscribe(watcher);super.onPause()}
+    override fun onDestroy(){if(::voiceNav.isInitialized)voiceNav.destroy();super.onDestroy()}
+    override fun onSpatialShutdown(){sceneReady=false;roomLoaded=false;if(::voiceNav.isInitialized)voiceNav.pause();session.unsubscribe(watcher);super.onSpatialShutdown()}
     internal fun ready()=sceneReady&&active
     internal fun choose(name:String){
         runOnUiThread{
@@ -151,6 +156,17 @@ class RoomActivity : AppSystemActivity() {
             true
         }.getOrDefault(false)
     }
+    private fun roomVoice(c:UiSpeech,modal:Boolean):Boolean{
+        if(c.verb=="mute"){session.setVoiceNavigation(false);voiceNav.suspendAudio();return true}
+        if(c.verb=="stop"){session.cancel();session.setMotion("Stationary");return true}
+        if(c.verb=="click")when(VoiceUiWords.key(c.target)){
+            "chat","chat avatar"->{choose("Chat");return true}
+            "work","work avatar"->{choose("Work");return true}
+            "assistant","settings","permissions"->{openOverlay();return true}
+            "windowed mode","return panel"->{returnHome();return true}
+        }
+        return false
+    }
     private fun openOverlay(){
         try{startActivity(Intent(this,PanelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
         catch(_:Exception){roomDescription="Assistant panel could not open";updateStatus()}
@@ -169,6 +185,7 @@ class RoomActivity : AppSystemActivity() {
             }
             panel{
                 val root=requireNotNull(rootView)
+                controls=root
                 statusView=root.findViewById(R.id.room_status)
                 root.findViewById<Button>(R.id.recenter).setOnClickListener{avatars.reposition=true}
                 root.findViewById<Button>(R.id.load_scene).setOnClickListener{requestRoom()}

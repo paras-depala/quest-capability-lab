@@ -25,7 +25,8 @@ internal class QuestBridge(
     private val onStatus: (String)->Unit,
     private val actions:HeadsetActions,
     private val voice:VoiceApprovals,
-    private val canPresent:()->Boolean
+    private val canPresent:()->Boolean,
+    private val ownDialog:(AlertDialog)->Unit={}
 ) {
     companion object {
         private const val BASE = "https://quest-mcp.evilmuffinface.workers.dev"
@@ -56,7 +57,7 @@ internal class QuestBridge(
         if(!destroyed)onStatus(s)
     }
     private fun usable(r:Run)=!destroyed&&visible&&active===r&&SystemClock.elapsedRealtime()<r.deadline
-    fun hasPendingApproval()=approval?.isShowing==true||actionInFlight
+    fun hasPendingApproval()=approval!=null||actionInFlight
     fun onVisible(){visible=true}
     fun onHidden(){
         visible=false
@@ -74,7 +75,7 @@ internal class QuestBridge(
             AlertDialog.Builder(activity).setTitle("Quest MCP bridge")
                 .setMessage("Status: "+latest+"\n\nConnection is temporary (up to 10 minutes). Every action requires your approval on this panel. Closing the panel stops the session.")
                 .setPositiveButton("Disconnect"){_,_->stop("Off · disconnected")}
-                .setNegativeButton("Close",null).show()
+                .setNegativeButton("Close",null).create().also{it.show();ownDialog(it)}
             return
         }
         if(setup?.isShowing==true)return
@@ -97,7 +98,7 @@ internal class QuestBridge(
                 d.dismiss();start(key)
             }
         }
-        d.show()
+        d.show();ownDialog(d)
     }
     private fun start(key:String){
         if(!visible||destroyed||active!=null)return
@@ -159,7 +160,7 @@ internal class QuestBridge(
             .setNegativeButton("Deny"){_,_->decide(r,id,type,value,false)}
             .setOnCancelListener{decide(r,id,type,value,false)}.create()
         approval=d
-        if(usable(r)){d.show();voice.begin(d,text,{usable(r)&&commandId==id&&!actionInFlight},{stop("Off · stopped by voice")})}else stop("Off · session ended")
+        if(usable(r)){voice.show(d,text,{usable(r)&&commandId==id&&!actionInFlight},{stop("Off · stopped by voice")})}else stop("Off · session ended")
     }
     private fun valid(type:String,value:String)=DeviceTools.bridgeAction(type,value)!=null
     private fun decide(r:Run,id:String,type:String,value:String,approve:Boolean){

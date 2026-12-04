@@ -38,6 +38,7 @@ internal object AssistantSession {
     var installedAppsAllowed=false; private set
     var nativeConfirmEach=true; private set
     var voiceApprovalAllowed=false; private set
+    var voiceNavigationAllowed=false; private set
     var voiceSystemFallback=false; private set
     var shellToolsAllowed=false; private set
     var nativePermissionEpoch=0L; private set
@@ -177,6 +178,7 @@ internal object AssistantSession {
         movement=prefs.getString("movement","Stationary")?.takeIf{it in listOf("Stationary","Follow","Patrol")} ?: "Stationary"
         reaction=prefs.getString("reaction","Wave")?.takeIf{it in listOf("Wave","Pulse","None")} ?: "Wave"
         cooldownMs=prefs.getLong("cooldown",1000L).coerceIn(0L,180_000L)
+        restoreOrdinaryPreferences()
         initialized=true
         try { loadAccount() } catch(_:Exception){status="Could not read protected account data. No request will be sent.";connectionError=status}
     }
@@ -187,12 +189,16 @@ internal object AssistantSession {
     fun selectMode(value:String){if(value !in listOf("Chat","Work"))return;mode=value;prefs.edit().putString("mode",value).apply();changed()}
     fun configure(approval:String,mic:Boolean,room:Boolean,speak:Boolean,remember:Boolean,
                   nativeTools:Boolean=false,confirmNative:Boolean=true,appTools:Boolean=false,
-                  voiceApproval:Boolean=false,voiceFallback:Boolean=false,shellTools:Boolean=false) {
+                  voiceApproval:Boolean=false,voiceFallback:Boolean=false,shellTools:Boolean=false,voiceNavigation:Boolean=false) {
         policy=if(approval=="optional")"optional" else "always"
         microphoneAllowed=mic;roomAllowed=room;speakReplies=speak;retainHistory=remember
         nativePermissionEpoch++;nativeToolsAllowed=nativeTools;installedAppsAllowed=nativeTools&&appTools
         nativeConfirmEach=confirmNative||policy!="optional"
-        voiceApprovalAllowed=voiceApproval;voiceSystemFallback=voiceApproval&&voiceFallback
+        voiceApprovalAllowed=voiceApproval;voiceSystemFallback=voiceFallback
+        voiceNavigationAllowed=voiceNavigation
+        prefs.edit().putBoolean("ordinary_mic",mic).putBoolean("ordinary_speak",speak)
+            .putBoolean("ordinary_history",remember).putBoolean("ordinary_native",nativeTools)
+            .putBoolean("ordinary_voice_approval",voiceApproval).putBoolean("ordinary_voice_navigation",voiceNavigation).apply()
         shellToolsAllowed=nativeToolsAllowed&&installedAppsAllowed&&shellTools
         changed()
         if(account?.enabled==true&&models.isEmpty()&&!busy)refreshModels()
@@ -204,7 +210,7 @@ internal object AssistantSession {
             prefs.edit().putString("reaction",value).putLong("cooldown",cooldownMs).apply();changed()
         }
     }
-    // Persist account UI preferences only. Operational consent remains memory-only.
+    // Persist account UI preferences separately from fresh sensitive grants.
     private fun accountRecord():JSONObject?=account?.id?.let{accountPreferences.read().optJSONObject(it)}
     private fun persistAccount(){
         val id=account?.id ?: return
@@ -225,11 +231,27 @@ internal object AssistantSession {
             record.put("creditsConfirmed",false);accountPreferences.write(root)
         }catch(_:Exception){/* In-memory confirmation is always revoked. */}
     }
-    fun endOperationalSession(){
-        policy=null;microphoneAllowed=false;roomAllowed=false;speakReplies=false
-        nativeToolsAllowed=false;installedAppsAllowed=false;nativeConfirmEach=true
-        voiceApprovalAllowed=false;voiceSystemFallback=false;shellToolsAllowed=false;nativePermissionEpoch++
+    private fun restoreOrdinaryPreferences(){
+        microphoneAllowed=prefs.getBoolean("ordinary_mic",false)
+        speakReplies=prefs.getBoolean("ordinary_speak",false)
+        retainHistory=prefs.getBoolean("ordinary_history",true)
+        nativeToolsAllowed=prefs.getBoolean("ordinary_native",false)
+        voiceApprovalAllowed=prefs.getBoolean("ordinary_voice_approval",false)
+        voiceNavigationAllowed=prefs.getBoolean("ordinary_voice_navigation",false)
+        // Persisting basic native availability NEVER persists a grant to act without approval.
+        nativeConfirmEach=true
+    }
+    fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){
+        voiceNavigationAllowed=allowed;voiceSystemFallback=allowed&&online
+        if(allowed){voiceApprovalAllowed=true;microphoneAllowed=true}
+        prefs.edit().putBoolean("ordinary_voice_navigation",allowed)
+            .putBoolean("ordinary_voice_approval",voiceApprovalAllowed).putBoolean("ordinary_mic",microphoneAllowed).apply()
         changed()
+    }
+    fun endOperationalSession(){
+        policy=null;roomAllowed=false;installedAppsAllowed=false;nativeConfirmEach=true
+        voiceSystemFallback=false;shellToolsAllowed=false;nativePermissionEpoch++
+        restoreOrdinaryPreferences();changed()
     }
     fun chooseModel(id:String){if(!busy&&models.any{it.id==id}){selectedModel=id;persistAccount();changed()}}
     fun chooseEffort(value:String){if(!busy&&value in listOf("default","low","medium","high","xhigh")){effort=value;persistAccount();changed()}}
