@@ -46,6 +46,29 @@ test("remote command needs live device and local approval; no replay",async()=>{
   assert.equal((await call("mcp-status",auth)).body.headsetConnected,false);
 });
 
+test("foreground bridge stays live past ten minutes but expires at one hour",async t=>{
+  const {call}=fixture();
+  const session=code();
+  const start=Date.now();
+  let time=start;
+  t.mock.method(Date,"now",()=>time);
+  const response=await call("device-start",{session});
+  assert.deepEqual(response.body,{connected:true,sessionMs:3_600_000});
+
+  // Regular heartbeats preserve the short lease without moving the absolute deadline.
+  for(time=start+5_000;time<start+3_600_000;time+=5_000){
+    const poll=await call("device-poll",{session});
+    assert.equal(poll.status,200);
+    assert.equal(poll.body.remainingMs,start+3_600_000-time);
+  }
+  assert.equal((await call("device-poll",{session})).body.error,"session_ended");
+
+  const next=code();
+  assert.equal((await call("device-start",{session:next})).status,200);
+  time+=20_000;
+  assert.equal((await call("device-poll",{session:next})).body.error,"session_ended");
+});
+
 test("multiple pending authorizations and grants are independent and single use",async()=>{
   const {call,v}=fixture(),epoch="epoch";
   const redirect="https://chatgpt.com/connector_platform_oauth_redirect",resource="https://example.test/device-mcp",scope="quest.control";

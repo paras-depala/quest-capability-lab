@@ -1,6 +1,6 @@
 // Private, single-owner bridge. The object is reachable only through validated Worker routes.
 export const now = () => Date.now();
-export const SESSION_MS = 10 * 60 * 1000;
+export const SESSION_MS = 60 * 60 * 1000;
 export const LEASE_MS = 20000;
 export const COMMAND_MS = 60000;
 export const ACCESS_MS = 3600000;
