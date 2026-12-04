@@ -37,6 +37,7 @@ internal object AssistantSession {
     @Volatile var nativeToolsAllowed=false; private set
     var installedAppsAllowed=false; private set
     var nativeConfirmEach=true; private set
+    var confirmExplicitRequests=false; private set
     var voiceApprovalAllowed=false; private set
     var voiceNavigationAllowed=false; private set
     var voiceSystemFallback=false; private set
@@ -191,13 +192,15 @@ internal object AssistantSession {
                   nativeTools:Boolean=false,confirmNative:Boolean=true,appTools:Boolean=false,
                   voiceApproval:Boolean=false,voiceFallback:Boolean=false,shellTools:Boolean=false,voiceNavigation:Boolean=false) {
         policy=if(approval=="optional")"optional" else "always"
+        confirmExplicitRequests=policy=="always"
         microphoneAllowed=mic;roomAllowed=room;speakReplies=speak;retainHistory=remember
         nativePermissionEpoch++;nativeToolsAllowed=nativeTools;installedAppsAllowed=nativeTools&&appTools
-        nativeConfirmEach=confirmNative||policy!="optional"
+        nativeConfirmEach=confirmNative
         voiceApprovalAllowed=voiceApproval;voiceSystemFallback=voiceFallback
         voiceNavigationAllowed=voiceNavigation
         prefs.edit().putBoolean("ordinary_mic",mic).putBoolean("ordinary_speak",speak)
             .putBoolean("ordinary_history",remember).putBoolean("ordinary_native",nativeTools)
+            .putBoolean("ordinary_apps",appTools).putBoolean("ordinary_confirm_requests",confirmExplicitRequests)
             .putBoolean("ordinary_voice_approval",voiceApproval).putBoolean("ordinary_voice_navigation",voiceNavigation).apply()
         shellToolsAllowed=nativeToolsAllowed&&installedAppsAllowed&&shellTools
         changed()
@@ -236,6 +239,8 @@ internal object AssistantSession {
         speakReplies=prefs.getBoolean("ordinary_speak",false)
         retainHistory=prefs.getBoolean("ordinary_history",true)
         nativeToolsAllowed=prefs.getBoolean("ordinary_native",false)
+        installedAppsAllowed=nativeToolsAllowed&&prefs.getBoolean("ordinary_apps",false)
+        confirmExplicitRequests=prefs.getBoolean("ordinary_confirm_requests",false)
         voiceApprovalAllowed=prefs.getBoolean("ordinary_voice_approval",false)
         voiceNavigationAllowed=prefs.getBoolean("ordinary_voice_navigation",false)
         // Persisting basic native availability NEVER persists a grant to act without approval.

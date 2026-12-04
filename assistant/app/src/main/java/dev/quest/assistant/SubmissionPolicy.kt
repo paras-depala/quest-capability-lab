@@ -7,4 +7,5 @@ internal object SubmissionPolicy {
         policy in listOf("always","optional") && accountAuthorized && creditsDisabledConfirmed &&
             modelAvailable && !busy && prompt.isNotBlank() && prompt.trim().length<=24_000
     fun requiresApproval(policy:String?, forced:Boolean):Boolean = policy!="optional"||forced
+    fun requiresNativeApproval(confirmEach:Boolean,forced:Boolean):Boolean = confirmEach||forced
 }

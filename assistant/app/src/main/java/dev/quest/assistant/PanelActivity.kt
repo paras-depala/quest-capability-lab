@@ -265,7 +265,7 @@ class PanelActivity : Activity() {
         stopButton=action("Stop"){stopEverything()}
         row(box,talkButton,stopButton,sendButton)
         root.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
-        row(root,action("Save reply"){saveAnswer()},action("+ New chat"){session.newConversation()})
+        row(root,action("Save reply"){saveAnswer()},action("Save reply to Downloads"){saveToDownloads()},action("+ New chat"){session.newConversation()})
         setContentView(shell)
         render()
     }
@@ -297,7 +297,7 @@ class PanelActivity : Activity() {
     private fun render(){
         if(!::titleLine.isInitialized)return
         titleLine.text=session.activeTitle()
-        nativeButton.text=if(session.nativeToolsAllowed)"Native AI tools: "+(if(session.nativeConfirmEach||session.policy!="optional")"Ask" else "Session allowed") else "Native AI tools: Off"
+        nativeButton.text=if(session.nativeToolsAllowed)"Native AI tools: "+(if(session.nativeConfirmEach)"Ask" else "Session allowed") else "Native AI tools: Off"
         nativeButton.isEnabled=!session.busy
         shellButton.text=if(!session.shellToolsAllowed)"Shell app control: Off" else if(shellControl.ready())"Shell app control: Ready" else "Shell app control: Connect"
         shellButton.isEnabled=!session.busy
@@ -343,7 +343,7 @@ class PanelActivity : Activity() {
         val submit={
             stopReplySpeech();stopVoice()
             val epoch=session.nativePermissionEpoch
-            val confirm=session.nativeConfirmEach||SubmissionPolicy.requiresApproval(session.policy,force.isChecked)
+            val confirm=SubmissionPolicy.requiresNativeApproval(session.nativeConfirmEach,force.isChecked)
             val elevated=session.shellToolsAllowed&&shellControl.ready()
             val exec=if(session.nativeToolsAllowed)localActions.bind(confirm,session.installedAppsAllowed,elevated){
                 session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
@@ -449,6 +449,8 @@ class PanelActivity : Activity() {
         val speak=check("Read replies aloud",session.speakReplies,"Read replies aloud")
         val remember=check("Save encrypted local conversation history",session.retainHistory,"Save chat history")
         val native=check("Enable basic native tools (battery, avatar, local messages, fixed websites)",session.nativeToolsAllowed,"Native tools")
+        val apps=check("Installed-app discovery and launching (targeted app names may be sent to AI)",session.installedAppsAllowed,"Installed apps")
+        val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests,"Confirm AI requests")
         val voice=check("Hands-free voice approvals",session.voiceApprovalAllowed,"Voice approvals")
         val navigation=check("Local foreground voice navigation",session.voiceNavigationAllowed,"Voice navigation")
         content.addView(action("Start voice controls"){enableVoice(false);navigation.isChecked=true;voice.isChecked=true;mic.isChecked=true})
@@ -457,17 +459,15 @@ class PanelActivity : Activity() {
         content.addView(label("Fresh consent — this session only",18f))
         content.addView(label("These grants are never saved. Money actions and arbitrary shell commands are unavailable. Force-stop always requires approval.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
-        val apps=check("Installed-app discovery and launching",session.installedAppsAllowed,"Installed apps")
         val shell=check("Experimental Shizuku force-stop",session.shellToolsAllowed,"Shell tools")
         val fallback=check("System speech fallback (may process speech online)",session.voiceSystemFallback,"Speech fallback")
         fallbackControl=fallback
         // Start voice with system speech is an explicit fresh grant, not a persisted one.
-        val skipRequest=check("Skip confirmation of explicit ordinary AI requests",session.policy=="optional","Skip request confirmation")
-        val skipAction=check("Allow ordinary native actions without individual confirmation",session.policy=="optional"&&!session.nativeConfirmEach,"Skip action confirmation")
-        content.addView(label("By default each AI request and each device action asks for consent. Voice approvals use exact words, not speaker authentication. Use the Permissions button at any time to change the settings.",13f,soft))
+        val skipAction=check("Allow ordinary native actions without individual confirmation",!session.nativeConfirmEach,"Skip action confirmation")
+        content.addView(label("Sending an explicit AI request counts as consent to send it, unless you enable extra request confirmation. Device actions ask individually by default. Voice approvals use exact words, not speaker authentication. Use the Permissions button at any time to change the settings.",13f,soft))
         val builder=AlertDialog.Builder(this).setTitle("Permissions").setView(ScrollView(this).apply{addView(content)})
             .setCancelable(!initial).setPositiveButton("Continue"){_,_->
-                session.configure(if(skipRequest.isChecked||skipAction.isChecked)"optional" else "always",
+                session.configure(if(confirmRequests.isChecked)"always" else "optional",
                     mic.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
                     apps.isChecked,voice.isChecked,fallback.isChecked,shell.isChecked,navigation.isChecked)
                 if(!session.shellToolsAllowed)shellControl.disconnect()
@@ -609,6 +609,29 @@ class PanelActivity : Activity() {
             ttsReady=code==TextToSpeech.SUCCESS
             if(ttsReady&&foreground&&(explicit||session.speakReplies))play()else{done();if(!ttsReady)session.report("Speech playback unavailable.")}
         }}
+    }
+    private fun saveToDownloads(){
+        val answer=session.lastReply
+        if(answer.isBlank()){session.report("No completed reply to save.");return}
+        val resolver=contentResolver
+        val values=android.content.ContentValues().apply{
+            put(android.provider.MediaStore.Downloads.DISPLAY_NAME,"quest-reply-"+System.currentTimeMillis()+".txt")
+            put(android.provider.MediaStore.Downloads.MIME_TYPE,"text/plain")
+            put(android.provider.MediaStore.Downloads.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS)
+            put(android.provider.MediaStore.Downloads.IS_PENDING,1)
+        }
+        var uri:android.net.Uri?=null
+        try{
+            val created=requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+            uri=created
+            requireNotNull(resolver.openOutputStream(created,"w")).use{it.write(answer.toByteArray(Charsets.UTF_8))}
+            val published=android.content.ContentValues().apply{put(android.provider.MediaStore.Downloads.IS_PENDING,0)}
+            if(resolver.update(created,published,null,null)<=0)error("Could not publish file")
+            session.report("Reply saved in Downloads.")
+        }catch(_:Exception){
+            uri?.let{runCatching{resolver.delete(it,null,null)}}
+            session.report("Could not save directly to Downloads. The system file picker remains available.")
+        }
     }
     private fun saveAnswer(){
         if(session.lastReply.isBlank()){session.report("No completed reply to save in this session.");return}
