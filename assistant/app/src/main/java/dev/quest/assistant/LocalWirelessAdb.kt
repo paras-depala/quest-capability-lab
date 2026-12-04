@@ -51,6 +51,12 @@ internal object LocalWirelessAdb {
     fun disconnect(){
         synchronized(lock){generation++;grant=null}
     }
+    fun rebindEpoch(previous:Long,next:Long){
+        synchronized(lock){
+            generation++
+            grant=grant?.takeIf{it.epoch==previous}?.copy(epoch=next)
+        }
+    }
     fun pair(port:Int,code:CharArray,epoch:Long,cancelled:AtomicBoolean):Boolean {
         require(port in 1..65535&&code.size==6&&code.all{it in '0'..'9'})
         val ticket=synchronized(lock){++generation;grant=null;generation}

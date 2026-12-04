@@ -57,7 +57,7 @@ internal object DeviceTools {
             .put("type","function").put("name",name).put("description",description)
             .put("parameters",parameters).put("strict",true)
         val functions=JSONArray()
-            .put(tool("get_status","Read the actual headset battery percentage, active avatar, and movement preference. No screen or account data.",schema()))
+            .put(tool("get_status","Read actual headset battery, active avatar, movement preference and the current request's app-control availability/backend. No screen or account data.",schema()))
             .put(tool("show_message","Display a short plain-text message as a local dialog. Only call when the user requests a visible message.",schema("message")))
             .put(tool("select_avatar","Select the local Chat or Work avatar. This is not official ChatGPT Work mode.",schema("avatar",listOf("Chat","Work"))))
             .put(tool("open_website","Ask Android to open one of these fixed websites. Does not verify webpage loading. Cannot close other apps.",schema("site",websites.keys.toList())))
@@ -67,7 +67,7 @@ internal object DeviceTools {
                 .put(tool("launch_installed_app","Launch a real installed app using the exact package identifier of a selectable:true match returned by find_installed_apps earlier in THIS request. Never guess a package, choose an ambiguous match, substitute a website or open an app store. Success confirms only that the OS accepted the launcher request.",schema("package")))
                 .put(tool("open_app_settings","Open the system app details/settings for a selectable:true package discovered earlier in THIS request, only when the user explicitly wants app settings or agrees to a manual app-management step. Does NOT close, force stop or change settings.",schema("package")))
         }
-        if(includeApps&&includeForceStop)functions.put(tool("force_stop_app","Force-stop a real installed non-system app via the explicitly connected ADB-shell service. Requires a selectable:true package found earlier in this request. "+(if(preauthorized)"The user pre-authorized supported native actions for this session." else "Separate user approval is required.")+" May interrupt playback or unsaved work. Do not use for browser tabs or system apps. Reports command result, not independently verified window state.",schema("package")))
+        if(includeApps&&includeForceStop)functions.put(tool("force_stop_app","Force-stop a real installed non-system app through the verified Wireless ADB or optional Shizuku backend. Shizuku is not required for Wireless ADB. Requires a selectable:true package found earlier in this request. "+(if(preauthorized)"The user pre-authorized supported native actions for this session." else "Separate user approval is required.")+" May interrupt playback or unsaved work. Do not use for browser tabs or system apps. Reports command result, not independently verified window state.",schema("package")))
         return JSONArray().put(JSONObject().put("type","namespace").put("name",NAMESPACE)
             .put("description","Explicitly permitted local Quest Assistant actions. No screen capture, arbitrary input, payments or arbitrary shell access. Force-stop is available only when its explicit tool is present.")
             .put("tools",functions))

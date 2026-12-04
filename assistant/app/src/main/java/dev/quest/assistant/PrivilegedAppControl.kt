@@ -43,7 +43,7 @@ internal class PrivilegedAppControl(private val activity:Activity,private val pe
         if(!closed&&wanted&&permitted())connectInternal(false)
     }
     private val deadListener=Shizuku.OnBinderDeadListener{
-        if(!closed){releaseTransport();awaitingPermission=false;report("Shizuku stopped. Elevated actions disabled.")}
+        if(!closed){releaseTransport();awaitingPermission=false;report(if(LocalWirelessAdb.ready(AssistantSession.nativePermissionEpoch))"Optional Shizuku stopped; wireless ADB remains available." else "Optional Shizuku stopped. No verified device-control backend.")}
     }
     init{
         Shizuku.addRequestPermissionResultListener(permissionListener)
@@ -68,10 +68,18 @@ internal class PrivilegedAppControl(private val activity:Activity,private val pe
     private fun shizukuReady():Boolean=remote?.isBinderAlive==true&&runCatching{
         Shizuku.pingBinder()&&Shizuku.getUid()==2000&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
+    fun backend():String=when{
+        !permitted()->"none"
+        LocalWirelessAdb.ready(AssistantSession.nativePermissionEpoch)->"wireless_adb"
+        shizukuReady()->"shizuku"
+        else->"none"
+    }
     fun status():String=try{
         when{
-            !installed()&&!Shizuku.pingBinder()->"Shizuku not detected. Install the official manager."
-            !Shizuku.pingBinder()->"Shizuku is installed but its service is not running. Start it using authorized debugging."
+            LocalWirelessAdb.ready(AssistantSession.nativePermissionEpoch)->"Wireless ADB: Ready — verified local shell. Shizuku is not required."
+            LocalWirelessAdb.paired(AssistantSession.nativePermissionEpoch)->"Wireless ADB: paired, not connected. Open Wireless ADB pairing and enter the connection port."
+            !installed()&&!Shizuku.pingBinder()->"No active wireless ADB connection. Use Wireless ADB pairing. Shizuku is an optional fallback."
+            !Shizuku.pingBinder()->"No active wireless ADB connection. Use Wireless ADB pairing. Optional Shizuku service is not running."
             Shizuku.getUid()!=2000->"Only the ADB-shell Shizuku backend is supported. Root is not used."
             Shizuku.getVersion()<13->"Shizuku API 13 or newer is required."
             awaitingPermission->"Waiting for your Shizuku permission decision."

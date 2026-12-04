@@ -247,7 +247,7 @@ class PanelActivity : Activity() {
             {!session.busy&&submitDialog==null&&sessionDialog?.isShowing!=true&&!replySpeaking},{voiceNav.register(it)})
         nativeButton=action("Native AI tools: Off"){if(!session.busy)sessionSettings(false)}.apply{contentDescription="Native tools"}
         row(root,nativeButton,bridgeButton)
-        shellButton=action("Shizuku connection"){showShellControl()}.apply{contentDescription="Shizuku connection"}
+        shellButton=action("Device control: Connect"){showShellControl()}.apply{contentDescription="Device control"}
         root.addView(shellButton)
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
@@ -279,8 +279,8 @@ class PanelActivity : Activity() {
     }
     private fun refreshShellStatus(){
         if(!::shellControl.isInitialized)return
-        shellStatusView?.text=(if(LocalWirelessAdb.ready(session.nativePermissionEpoch))"Wireless ADB: Ready — verified local shell." else if(LocalWirelessAdb.paired(session.nativePermissionEpoch))"Wireless ADB: paired, not connected.\n"+shellControl.status() else shellControl.status())+
-            if(!session.shellToolsAllowed)"\nSession Shizuku permission is OFF." else
+        shellStatusView?.text=shellControl.status()+
+            if(!session.shellToolsAllowed)"\nSession device-control permission is OFF." else
                 if(session.allActionsPreauthorized)"\nSession actions pre-authorized." else "\nIndividual force-stop approval required."
     }
     // Open an OS-owned developer settings screen only. Do not toggle settings,
@@ -353,7 +353,7 @@ class PanelActivity : Activity() {
         content.addView(action("Open Shizuku"){shellControl.openManager()})
         content.addView(action("Official Shizuku downloads"){openBrowser(Uri.parse("https://github.com/RikkaApps/Shizuku/releases"))})
         content.addView(action("Shizuku setup guide"){openBrowser(Uri.parse("https://shizuku.rikka.app/guide/setup/"))})
-        val d=AlertDialog.Builder(this).setTitle("Shizuku connection").setView(ScrollView(this).apply{addView(content)})
+        val d=AlertDialog.Builder(this).setTitle("Device control").setView(ScrollView(this).apply{addView(content)})
             .setNegativeButton("Close",null).create()
         content.addView(action("Session permissions"){d.dismiss();sessionSettings(false)})
         content.addView(action("Connect to Shizuku"){
@@ -388,7 +388,7 @@ class PanelActivity : Activity() {
         titleLine.text=session.activeTitle()
         nativeButton.text=if(session.nativeToolsAllowed)"Native AI tools: "+(if(session.nativeConfirmEach)"Ask" else "Session allowed") else "Native AI tools: Off"
         nativeButton.isEnabled=!session.busy
-        shellButton.text=if(!session.shellToolsAllowed)"Device control: permission off" else if(LocalWirelessAdb.ready(session.nativePermissionEpoch))"Wireless ADB: Ready" else if(shellControl.ready())"Shizuku: Ready" else "Device control: Connect"
+        shellButton.text=if(!session.shellToolsAllowed)"Device control: permission off" else if(LocalWirelessAdb.ready(session.nativePermissionEpoch))"Wireless ADB: Ready" else if(LocalWirelessAdb.paired(session.nativePermissionEpoch))"Wireless ADB: paired — connect" else if(shellControl.ready())"Shizuku: Ready" else "Device control: Connect"
         refreshShellStatus()
         shellButton.isEnabled=!session.busy
         val profile=session.account
@@ -523,7 +523,7 @@ class PanelActivity : Activity() {
         content.addView(label("Reaction cooldown (milliseconds, 0–180000)"))
         val cooldown=EditText(this).apply{contentDescription="Cooldown";inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(session.cooldownMs.toString())}
         content.addView(cooldown)
-        content.addView(label("Native AI tools are configured in Session permissions. No payment, screen capture, arbitrary UI input, other-app closing or background sensor recording."))
+        content.addView(label("Native AI tools are configured in Session permissions. No payment, screen capture, arbitrary UI input, unrestricted app control or background sensor recording."))
         val d=AlertDialog.Builder(this).setTitle("Avatar preferences").setView(content).setNegativeButton("Cancel",null)
             .setPositiveButton("Save",null).setNeutralButton("Session permissions"){_,_->sessionSettings(false)}.create()
         d.setOnShowListener{d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
@@ -538,7 +538,7 @@ class PanelActivity : Activity() {
         val content=column()
         fun check(title:String,selected:Boolean,name:String)=CheckBox(this).apply{text=title;contentDescription=name;isChecked=selected;content.addView(this)}
         val master=check("Allow all capabilities and actions for this session (no repeated approvals)",false,"Allow all capabilities")
-        content.addView(label("Pre-authorizes all supported native actions for this session, including force-stop of eligible apps (may lose unsaved work). No repeated AI request or device-action approvals. Payments, unrestricted root/shell, protected OS prompts and remote MCP approvals are excluded. Shizuku still needs an authorized connection. Nearby speech may trigger requests in Voice Mode.",13f,soft))
+        content.addView(label("Pre-authorizes all supported native actions for this session, including force-stop of eligible apps (may lose unsaved work). No repeated AI request or device-action approvals. Payments, unrestricted root/shell, protected OS prompts and remote MCP approvals are excluded. Wireless ADB or optional Shizuku still needs an authorized connection. Nearby speech may trigger requests in Voice Mode.",13f,soft))
         content.addView(label("Remembered preferences",18f))
         val voice=check("Enable local Voice Mode and spoken approvals (sends spoken prompts after silence)",session.voiceNavigationAllowed,"Voice Mode")
         val speak=check("Read replies aloud when not in Voice Mode",session.speakReplies,"Read replies aloud")
@@ -548,7 +548,7 @@ class PanelActivity : Activity() {
         val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Fresh consent — this session only",18f))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
-        val shell=check("Experimental Shizuku force-stop",session.shellToolsAllowed,"Shell tools")
+        val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Allow ordinary native actions without individual confirmation",!session.nativeConfirmEach,"Skip action confirmation")
         content.addView(label("Voice Mode uses the local English speech model. Nearby speech can be interpreted as a prompt. While working or speaking, only Stop or Abort is accepted. Voice decisions are not speaker authentication. Without Allow all, force-stop requires individual approval. Allow all and skip-action consent are never remembered.",13f,soft))
         val capabilities=listOf(voice,native,apps,room,shell,skipAction)
@@ -689,7 +689,7 @@ class PanelActivity : Activity() {
                 "work","work avatar"->{session.selectMode("Work");return true}
                 "account","account model"->{accounts();return true}
                 "room","enter room"->{if(!session.busy)enterRoom();return true}
-                "shizuku","shizuku connection","shell app control"->{if(!session.busy)showShellControl();return true}
+                "shizuku","shizuku connection","shell app control","device control","wireless adb"->{if(!session.busy)showShellControl();return true}
                 "close assistant"->{if(!session.busy)finishAndRemoveTask();return true}
             }
         }

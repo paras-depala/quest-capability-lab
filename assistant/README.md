@@ -156,3 +156,7 @@ The v0.9.1 headset reported PEER_INFO / SocketException. Upstream libadb-android
 ### v0.9.2 build portability correction
 
 The first native build passed the host SPAKE2 tests but Android API 34 NDK compilation rejected explicit_bzero. Use the same portable volatile-store clearing routine in the C implementation, JNI wrapper and host smoke test. Add a lightweight ARM64/API 34 native compile/link preflight, including the JNI_OnLoad exported-symbol check, before the larger Android build. No new dependencies or change to pairing protocol, authorization, or signing.
+
+## v0.9.3 — verified device-control handoff
+
+Direct wireless ADB is sufficient; optional Shizuku is not required. Fix stale Shizuku-only model instructions and incorrect closeOtherApps=false status when the current request has an authorized backend. Status now identifies the backend. Permission edits preserving the existing session's device-control consent transfer the verified pairing to the new request epoch while invalidating old requests; revocation, session end or account reload still discards the key. Literal single-app close requests are handled locally through the existing discovery/approval/execution gate, with exact unique matching, no protected apps, no retries and actual execution records. Compound/ambiguous requests do not use the fast path. No new dependency or signing change. Headset verification remains necessary.

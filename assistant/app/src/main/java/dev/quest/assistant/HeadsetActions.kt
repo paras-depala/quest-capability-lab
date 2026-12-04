@@ -20,7 +20,7 @@ internal class HeadsetActions(private val activity:Activity,private val ownDialo
     private val installedApps=InstalledApps(activity)
     fun dismissMessage(){messageDialog?.dismiss();messageDialog=null}
     fun forceStopEligible(target:AppTarget)=installedApps.forceStopEligible(target)
-    fun perform(action:DeviceAction,source:String,appScope:AppActionScope?=null):ActionResult {
+    fun perform(action:DeviceAction,source:String,appScope:AppActionScope?=null,forceStopBackend:String="none"):ActionResult {
         check(Looper.myLooper()==Looper.getMainLooper())
         if(!DeviceTools.valid(action))return ActionResult("rejected","Invalid or unsupported action.")
         if(activity.isFinishing||activity.isDestroyed)return ActionResult("unavailable","The assistant panel is closed.")
@@ -32,7 +32,8 @@ internal class HeadsetActions(private val activity:Activity,private val ownDialo
                         ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf{it in 0..100}
                     val data=JSONObject().put("batteryPercent",battery ?: JSONObject.NULL)
                         .put("avatar",AssistantSession.mode).put("movement",AssistantSession.movement)
-                        .put("screenCapture",false).put("closeOtherApps",false).put("installedAppTools",appScope!=null)
+                        .put("screenCapture",false).put("closeOtherApps",appScope!=null&&forceStopBackend!="none")
+                        .put("forceStopBackend",if(appScope!=null)forceStopBackend else "none").put("installedAppTools",appScope!=null)
                     ActionResult("observed","Read current local state.",data)
                 }
                 "show_message"->{
@@ -124,7 +125,7 @@ internal class LocalActionController(
             shell.forceStop(target.packageName,r.cancelled){result->finish(r,result)}
             return
         }
-        finish(r,actions.perform(r.action,"Quest Assistant",r.appScope))
+        finish(r,actions.perform(r.action,"Quest Assistant",r.appScope,if(r.allowForceStop&&shell.ready())shell.backend() else "none"))
     }
     private fun present(r:Request){
         if(!allowed(r)){finish(r,ActionResult("unavailable","The initiating panel is no longer permitted to run actions."));return}
