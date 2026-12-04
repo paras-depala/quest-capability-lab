@@ -1,8 +1,8 @@
 package dev.quest.assistant
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -11,8 +11,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Only query public launcher entries the current Android user can actually see. */
-internal class InstalledApps(private val activity:Activity){
-    private val pm get()=activity.packageManager
+internal class InstalledApps(private val context:Context){
+    private val pm get()=context.packageManager
     private fun visibleTargets(packageName:String?=null):List<AppTarget>{
         val found=mutableListOf<AppTarget>()
         for(category in InstalledAppSearch.categories){
@@ -21,10 +21,10 @@ internal class InstalledApps(private val activity:Activity){
             for(row in pm.queryIntentActivities(query,PackageManager.ResolveInfoFlags.of(0L))){
                 val info=row.activityInfo ?: continue
                 if(!info.exported||!info.enabled||!info.applicationInfo.enabled||
-                    info.packageName==activity.packageName||info.packageName=="com.oculus.vrshell"||
+                    info.packageName==context.packageName||info.packageName=="com.oculus.vrshell"||
                     !InstalledAppSearch.validPackage(info.packageName))continue
                 val permission=info.permission
-                if(!permission.isNullOrBlank()&&activity.checkSelfPermission(permission)!=PackageManager.PERMISSION_GRANTED)continue
+                if(!permission.isNullOrBlank()&&context.checkSelfPermission(permission)!=PackageManager.PERMISSION_GRANTED)continue
                 val label=InstalledAppSearch.safeLabel(info.applicationInfo.loadLabel(pm).toString()).ifBlank{info.packageName}
                 found.add(AppTarget(label,info.packageName,info.name,category))
             }
@@ -76,7 +76,7 @@ internal class InstalledApps(private val activity:Activity){
             .setComponent(ComponentName(target.packageName,target.activityName))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try{
-            activity.startActivity(intent)
+            context.startActivity(intent)
             ActionResult("executed","Android accepted the native app launch request for "+target.label+
                 ". No browser or store fallback was used. Whether its window became visible is not independently verified.",
                 JSONObject().put("package",target.packageName).put("launcherCategory",target.category))
@@ -96,7 +96,7 @@ internal class InstalledApps(private val activity:Activity){
             .putExtra("uri","/applications?package="+Uri.encode(target.packageName))
             else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",target.packageName,null))
         return try{
-            activity.startActivity(intent)
+            context.startActivity(intent)
             ActionResult("executed","Requested the system app settings for "+target.label+
                 ". This does not close the app or change any settings. Use the system controls yourself if offered.",
                 JSONObject().put("package",target.packageName).put("closed",false))

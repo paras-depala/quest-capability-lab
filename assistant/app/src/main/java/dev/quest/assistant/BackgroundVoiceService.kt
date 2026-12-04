@@ -203,10 +203,12 @@ class BackgroundVoiceService : Service() {
         if (approval != null && pendingApproval === approval && approval.ready(now) && validApproval(approval, now)) {
             when (ApprovalWords.local(value)) {
                 VoiceDecision.APPROVE -> {
+                    HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_GRANTED)
                     pendingApproval = null
                     session.controlPlayback(approval.control, approval.target, true, ::canListen)
                 }
                 VoiceDecision.DENY -> {
+                    HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_DENIED)
                     pendingApproval = null
                     speak("Playback request denied.")
                 }
@@ -247,8 +249,8 @@ class BackgroundVoiceService : Service() {
                 speak(result)
             }
             BackgroundVoiceWindow.Command.OFF -> {
-                HeadsetAcceptance.note(HeadsetAcceptance.Signal.MIC_OFF)
                 finish("Background voice stopped. Open the panel to enable it again.")
+                HeadsetAcceptance.note(HeadsetAcceptance.Signal.MIC_OFF)
             }
             BackgroundVoiceWindow.Command.STATUS -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.STATUS)

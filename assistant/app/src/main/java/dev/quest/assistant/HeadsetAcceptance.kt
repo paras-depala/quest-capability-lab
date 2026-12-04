@@ -1,84 +1,105 @@
 package dev.quest.assistant
 
-/** In-memory checklist for one device run. Signals and user observations are separate. */
+import android.os.SystemClock
+
+/** Process-local diagnostics. Retains only fixed evidence labels and scoped search outcomes. */
 internal object HeadsetAcceptance {
     const val TITLE = "Acceptance checks"
-    enum class Observation(val label: String) { PASSED("Passed"), FAILED("Failed"), SKIPPED("Skipped") }
-    enum class Signal(val label: String) {
-        APPROVAL_ARMED("Spoken decision armed for the focused dialog"),
-        BACKGROUND_MIC("Background audio recorder reported ready"),
-        WAKE("Wake phrase recognized"),
-        SLEEP("Sleep command recognized"),
-        STATUS("Local status command recognized"),
-        STOP("Stop command recognized in background"),
-        MIC_OFF("Background voice stopped"),
-        MEDIA_STARTED("Scoped media navigation began"),
-        MEDIA_STOPPED("Scoped media task stopped by request"),
-        PLAYER_CONTROL_CHANGED("Same player window exposed the opposite playback control")
-    }
-    data class Check(val title: String, val instructions: String, val signals: Set<Signal> = emptySet())
-    private val checks = listOf(
-        Check("Panel voice and approval",
-            "In the panel, enable Voice Mode and native app tools. Require approval on the composer, then say Open YouTube. " +
-                "Listen for the specific request, then say Deny. Verify YouTube did not open. Repeat with Approve and confirm the native app opens.",
-            setOf(Signal.APPROVAL_ARMED)),
-        Check("Wake and sleep in another app",
-            "In Permissions, enable Background voice for this session. Bring YouTube, Stremio or the browser into focus. " +
-                "Say Hey Assistant, then Status after the prompt. Say Go to sleep, try Status again and check that it is ignored. " +
-                "Observe the microphone indicator independently of the spoken reply.",
-            setOf(Signal.BACKGROUND_MIC, Signal.WAKE, Signal.STATUS, Signal.SLEEP)),
-        Check("YouTube search, playback and cancellation",
-            "Enable the optional media service if Horizon Settings offers it. Say Search YouTube for solar system, then verify the results. " +
-                "Say Play a video about the solar system on YouTube and verify actual playback. Repeat the search and say Stop everything " +
-                "during navigation, then verify further actions stopped and listen to which effects already happened.",
-            setOf(Signal.MEDIA_STARTED, Signal.MEDIA_STOPPED, Signal.STOP)),
-        Check("Stremio native search",
-            "Try a title search in native Stremio and verify the title in the real results. Use Skip if the app is missing.",
-            setOf(Signal.MEDIA_STARTED)),
-        Check("Netflix native search",
-            "Try a title search in native Netflix and verify the title using your existing access. Use Skip if the app is missing.",
-            setOf(Signal.MEDIA_STARTED)),
-        Check("Pause and Resume",
-            "With supported native media playing, enable media navigation and Background voice. In Ask mode, wake voice and say Pause. " +
-                "Listen for the app-specific request and say Deny. Confirm playback continues. Repeat and Approve, then check that playback stops. " +
-                "Request Resume, switch apps before approving and verify the original player stays paused. Return and try a fresh Resume.",
-            setOf(Signal.APPROVAL_ARMED, Signal.PLAYER_CONTROL_CHANGED)),
-        Check("Separate immersive app",
-            "Open a separate immersive game and say Hey Assistant, then Status. Check whether the wake reply, status reply, " +
-                "microphone indicator and avatar are present. Report those four observations separately when sharing results.",
-            setOf(Signal.BACKGROUND_MIC, Signal.WAKE, Signal.STATUS)),
-        Check("Screen-capture consent",
-            "Open Vision, choose a non-sensitive app in the system capture prompt, verify the local preview, then discard it. " +
-                "Try again and deny the system prompt. Confirm capture was cancelled."),
-        Check("Stop listening and return to panel",
-            "Enable Background voice again if needed, switch to another app and say Stop listening. Verify the microphone indicator clears " +
-                "and Hey Assistant has no effect. Return to the panel and confirm its local Voice Mode is available.",
-            setOf(Signal.BACKGROUND_MIC, Signal.MIC_OFF))
-    )
-    private val outcomes = mutableListOf<Observation>()
-    private val signals = List(checks.size) { linkedSetOf<Signal>() }
-    private var opened = false
 
-    val step get() = outcomes.size
-    val total get() = checks.size
-    fun current() = checks.getOrNull(step)
-    fun begin() { opened = true }
+    enum class Signal(val label: String) {
+        PANEL_MIC("Foreground microphone reported ready"),
+        APPROVAL_ARMED("Spoken approval armed"),
+        APPROVAL_DENIED("Spoken denial received by pending approval"),
+        APPROVAL_GRANTED("Spoken approval received by pending approval"),
+        BACKGROUND_MIC("Background microphone reported ready"),
+        WAKE("Background wake phrase recognized"),
+        STATUS("Background status command recognized"),
+        SLEEP("Background sleep command recognized"),
+        MIC_OFF("Background recorder stopped on spoken request"),
+        STOP("Stop command recognized in background"),
+        MEDIA_STOPPED("Active media operation stopped"),
+        PLAYBACK_PLAYER("Matching result selected and the player exposed Pause"),
+        PAUSED("Same player window exposed Play or Resume after Pause"),
+        RESUMED("Same player window exposed Pause after Resume"),
+        VISION_FRAME("Local screen capture returned a valid frame"),
+        VISION_PREVIEW("Local Vision preview opened"),
+        VISION_DISCARDED("Local Vision frame discarded"),
+        VISION_DENIED("Android screen-sharing result was cancelled")
+    }
+
+    private data class Check(val label: String, val signals: Set<Signal>)
+    private val checks = listOf(
+        Check("Foreground microphone", setOf(Signal.PANEL_MIC)),
+        Check("Spoken approval", setOf(Signal.APPROVAL_ARMED, Signal.APPROVAL_DENIED, Signal.APPROVAL_GRANTED)),
+        Check("Background wake, status and sleep", setOf(Signal.BACKGROUND_MIC, Signal.WAKE, Signal.STATUS, Signal.SLEEP)),
+        Check("Background microphone stop", setOf(Signal.MIC_OFF)),
+        Check("Background Stop command", setOf(Signal.STOP)),
+        Check("Media operation cancellation", setOf(Signal.MEDIA_STOPPED)),
+        Check("Playback started according to player controls", setOf(Signal.PLAYBACK_PLAYER)),
+        Check("Pause and Resume according to player controls", setOf(Signal.PAUSED, Signal.RESUMED)),
+        Check("Vision capture and cancellation", setOf(Signal.VISION_FRAME, Signal.VISION_PREVIEW, Signal.VISION_DISCARDED, Signal.VISION_DENIED))
+    )
+
+    val media = AcceptanceMediaChecks()
+    private var setup: List<String> = emptyList()
+    private val observed = mutableSetOf<Signal>()
+    var persist: (String) -> Unit = {}
+    val started get() = setup.isNotEmpty()
+    private var displayDeadline = 0L
+
+    fun begin(microphone: Boolean, backgroundVoice: Boolean, mediaAccessibility: Boolean) {
+        setup = listOf(
+            "Microphone permission · " + if (microphone) "Granted" else "Unavailable",
+            "Background voice session · " + if (backgroundVoice) "Enabled" else "Off",
+            "Media accessibility service · " + if (mediaAccessibility) "Connected" else "Unavailable"
+        )
+        observed.clear()
+        displayDeadline = 0L
+        save()
+    }
+
+    fun requestResultsDisplay() { displayDeadline = SystemClock.elapsedRealtime() + 10_000L }
+
+    fun consumeResultsDisplay(): Boolean {
+        val requested = SystemClock.elapsedRealtime() < displayDeadline
+        displayDeadline = 0L
+        return requested
+    }
 
     fun note(signal: Signal) {
-        if (opened && current()?.signals?.contains(signal) == true) signals[step].add(signal)
+        if (started && observed.add(signal)) save()
     }
 
-    fun confirm(expectedStep: Int, outcome: Observation): Boolean {
-        if (!opened || expectedStep != step || current() == null) return false
-        outcomes.add(outcome)
-        return true
+    fun save() { if (started) persist(report()) }
+    fun cancel(detail: String) {
+        media.cancel(detail)
+        save()
     }
 
-    fun observedSignals() = signals.getOrNull(step).orEmpty().joinToString(", ") { it.label }
+    fun noteMedia(request: MediaRequest, evidence: MediaEvidence) {
+        if (request.play && evidence == MediaEvidence.PLAYER_CONTROL) note(Signal.PLAYBACK_PLAYER)
+        if (evidence == MediaEvidence.STOPPED) note(Signal.MEDIA_STOPPED)
+    }
 
-    fun report(): String = checks.mapIndexed { index, check ->
-        val outcome = outcomes.getOrNull(index)?.label ?: "Pending"
-        val evidence = signals[index].joinToString(", ") { it.label }.ifEmpty { "None recorded" }
-        "${check.title}\nUser observation: $outcome\nApp events: $evidence"
-    }.joinToString("\n\n", prefix = "Quest Assistant headset checks\n\n")
+    fun report() = buildString {
+        appendLine("Device setup")
+        appendLine(setup.joinToString("\n").ifEmpty { "Ready to run." })
+        appendLine()
+        appendLine("Native media checks")
+        appendLine(media.summary())
+        appendLine()
+        appendLine("Device events")
+        for (check in checks) {
+            val seen = check.signals.intersect(observed)
+            val status = when (seen.size) {
+                0 -> "Unverified"
+                check.signals.size -> "Observed"
+                else -> "Partially observed"
+            }
+            appendLine(check.label + " · " + status)
+            seen.forEach { appendLine("  " + it.label) }
+        }
+        appendLine()
+        appendLine("Audible output, the system microphone indicator, capture contents and immersive avatar visibility require external evidence.")
+    }
 }

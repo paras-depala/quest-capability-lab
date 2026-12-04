@@ -33,6 +33,7 @@ internal object VisionCapture {
         if(!active(ticket)||!VisionInput.valid(jpeg)){jpeg.fill(0);return false}
         pending=false;image=jpeg;expires=SystemClock.elapsedRealtime()+90_000L
         ui.postDelayed(expiry,90_000L)
+        HeadsetAcceptance.note(HeadsetAcceptance.Signal.VISION_FRAME)
         AssistantSession.report("Screen captured locally. Open Vision to review it before sharing.")
         return true
     }

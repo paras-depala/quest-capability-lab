@@ -1,9 +1,12 @@
 package dev.quest.assistant
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -195,6 +198,7 @@ internal object AssistantSession {
                   nativeTools:Boolean=false,confirmNative:Boolean=true,appTools:Boolean=false,
                   voiceApproval:Boolean=false,voiceFallback:Boolean=false,shellTools:Boolean=false,voiceNavigation:Boolean=false,
                   allowAllActions:Boolean=false) {
+        HeadsetAcceptance.cancel("Session permissions changed.")
         policy=if(approval=="optional")"optional" else "always"
         if(!allowAllActions)confirmExplicitRequests=policy=="always"
         microphoneAllowed=mic;roomAllowed=room;speakReplies=speak;retainHistory=remember
@@ -273,6 +277,7 @@ internal object AssistantSession {
     }
     fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){setVoiceMode(allowed)}
     fun endOperationalSession(){
+        HeadsetAcceptance.cancel("The assistant session ended.")
         BackgroundVoiceService.disable(app)
         MediaNavigation.stop("Media navigation ended with the session.")
         VisionCapture.clear()
@@ -316,6 +321,7 @@ internal object AssistantSession {
     }
     fun signIn(reuse:String?, launch:(Uri)->Unit) {
         if(busy)return
+        HeadsetAcceptance.cancel("The account context changed.")
         BackgroundVoiceService.disable(app)
         val attempt=++operation
         cancelAuthRequested=false
@@ -343,11 +349,13 @@ internal object AssistantSession {
     }
     fun switchAccount(id:String) {
         if(busy)return
+        HeadsetAcceptance.cancel("The account context changed.")
         BackgroundVoiceService.disable(app)
         try{client.select(id);loadAccount(resetUsage=true);changed();if(account?.enabled==true)refreshModels()}catch(e:Exception){connectionError=error(e);notice(connectionError)}
     }
     fun signOut(){
         if(busy)return
+        HeadsetAcceptance.cancel("The account context changed.")
         BackgroundVoiceService.disable(app)
         resetUsageConfirmation();busy=true;changed()
         worker.execute {
@@ -400,29 +408,109 @@ internal object AssistantSession {
         notice(detail)
     }
 
+    /** Run automatic checks authorizes only this fixed media sweep. */
+    fun startAcceptanceChecks():Boolean{
+        if(busy||!HeadsetAcceptance.media.start(nativePermissionEpoch))return false
+        HeadsetAcceptance.persist={report->prefs.edit().putString("acceptance_report",report).apply()}
+        HeadsetAcceptance.begin(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED,
+            BackgroundVoiceService.enabled(),MediaNavigation.available())
+        runNextAcceptanceProbe()
+        return true
+    }
+    fun acceptanceReport():String=if(HeadsetAcceptance.started)HeadsetAcceptance.report()
+        else prefs.getString("acceptance_report",null)?.let{"Last saved run\n\n"+it}?:HeadsetAcceptance.report()
+    private fun acceptanceScreenActive()=app.getSystemService(PowerManager::class.java)?.isInteractive==true
+    private fun acceptanceProbeAllowed(probe:AcceptanceMediaChecks.Probe)=
+        HeadsetAcceptance.media.isCurrent(probe)&&acceptanceScreenActive()
+    private fun runNextAcceptanceProbe(){
+        val media=HeadsetAcceptance.media
+        if(!media.running())return
+        if(busy||!acceptanceScreenActive()){
+            HeadsetAcceptance.cancel(if(busy)"Another assistant operation started." else "The headset screen turned off.")
+            return
+        }
+        val unavailable=when{
+            policy==null||!nativeToolsAllowed||!installedAppsAllowed -> "Native tools and installed-app access are off."
+            !MediaNavigation.available() -> "The media accessibility service is unavailable."
+            else -> null
+        }
+        if(unavailable!=null){
+            media.unavailable(unavailable)
+            HeadsetAcceptance.save()
+            notice("Automatic checks recorded the device setup. "+unavailable)
+            return
+        }
+        val probe=media.next(nativePermissionEpoch)?:run{HeadsetAcceptance.save();return}
+        val request=probe.check.request
+        if(request==null){
+            val target=probe.player
+            if(target!=null&&runPlayback(requireNotNull(probe.check.control),target,{acceptanceProbeAllowed(probe)},probe))return
+            val detail=if(probe.check==AcceptanceMediaChecks.Check.YOUTUBE_RESUME&&target==null)
+                "Resume requires a verified Pause in the same player."
+            else "The verified YouTube player window is unavailable."
+            finishUnavailableAcceptanceProbe(probe,detail)
+            return
+        }
+        val target=InstalledApps(app).mediaTarget(request.app)
+        if(target==null){
+            finishUnavailableAcceptanceProbe(probe,"Android did not expose a supported native launcher.")
+            return
+        }
+        if(!startMedia("Acceptance check: "+probe.check.label,request,target,probe){
+                MediaNavigation.launchAcceptanceApp(probe,target)
+            }){
+            finishUnavailableAcceptanceProbe(probe,"The scoped media operation could not start.")
+        }
+    }
+    private fun finishUnavailableAcceptanceProbe(probe:AcceptanceMediaChecks.Probe,detail:String){
+        if(HeadsetAcceptance.media.finish(probe,AcceptanceMediaChecks.Result(AcceptanceMediaChecks.Status.UNAVAILABLE,detail)))
+            continueAcceptanceMediaChecks()
+    }
+    private fun finishAcceptanceProbe(probe:AcceptanceMediaChecks.Probe,result:MediaOutcome){
+        if(HeadsetAcceptance.media.finish(probe,result)){
+            if(result.evidence==MediaEvidence.INTERRUPTED)HeadsetAcceptance.cancel("The active window or permission changed.")
+            else continueAcceptanceMediaChecks()
+        }
+    }
+    private fun continueAcceptanceMediaChecks(){
+        HeadsetAcceptance.save()
+        if(HeadsetAcceptance.media.running())ui.post{runNextAcceptanceProbe()}
+        else{
+            notice("Automatic checks finished. Open Checks for results.")
+            MediaNavigation.showAcceptanceResults()
+        }
+    }
+
     fun controlPlayback(control:PlaybackControl,target:PlaybackTarget,individuallyApproved:Boolean,voiceScope:()->Boolean){
         val approved={allActionsPreauthorized||individuallyApproved&&voiceApprovalAllowed}
-        if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!approved()||!voiceScope())return
+        runPlayback(control,target,{approved()&&voiceScope()})
+    }
+    private fun runPlayback(control:PlaybackControl,target:PlaybackTarget,scope:()->Boolean,
+                            probe:AcceptanceMediaChecks.Probe?=null):Boolean{
+        if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!scope())return false
         val epoch=nativePermissionEpoch
         val attempt=++operation
         busy=true
         notice("Checking the active media player…")
-        val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&approved()&&voiceScope()}
-        val started=MediaNavigation.playback(control,target,permitted){detail->
+        val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&scope()}
+        val started=MediaNavigation.playback(control,target,permitted){result->
             if(operation==attempt){
                 busy=false
-                reportLocalReply(detail)
+                if(probe!=null){notice(result.detail);finishAcceptanceProbe(probe,result)}
+                else reportLocalReply(result.detail)
             }
         }
         if(!started&&operation==attempt){
             busy=false
-            reportLocalReply("Enable the media navigation service to use "+control.title+" on a supported native player.")
+            if(probe==null)reportLocalReply("Enable the media navigation service to use "+control.title+" on a supported native player.")
         }
+        return started
     }
 
     /** No inference request for literal native media commands. The service
      * is scoped to one selected package and one approved, bounded task. */
-    fun startMedia(prompt:String,request:MediaRequest,target:AppTarget,launch:()->ActionResult):Boolean{
+    fun startMedia(prompt:String,request:MediaRequest,target:AppTarget,
+                   probe:AcceptanceMediaChecks.Probe?=null,launch:()->ActionResult):Boolean{
         if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||
             !MediaNavigation.available()||target.packageName !in request.app.packages)return false
         val epoch=nativePermissionEpoch
@@ -432,12 +520,19 @@ internal object AssistantSession {
         val persona=mode
         busy=true;pendingPrompt=prompt;draftAnswer="";status="Starting local media navigation…";changed()
         val permitted={attempt==operation&&policy!=null&&nativeToolsAllowed&&installedAppsAllowed&&
-            nativePermissionEpoch==epoch&&account?.id==currentAccount&&activeThread==currentThread&&busy}
+            nativePermissionEpoch==epoch&&account?.id==currentAccount&&activeThread==currentThread&&busy&&
+            (probe==null||acceptanceProbeAllowed(probe))}
         val started=MediaNavigation.start(request,target.packageName,permitted,{detail->
             if(attempt==operation)notice(detail)
-        }){answer->
+        }){result->
             if(attempt==operation){
                 busy=false;pendingPrompt="";draftAnswer=""
+                if(probe!=null){
+                    notice(result.detail)
+                    finishAcceptanceProbe(probe,result)
+                    return@start
+                }
+                val answer=result.detail
                 val rows=JSONArray()
                 for(k in 0 until history.length())rows.put(history.get(k))
                 rows.put(JSONObject().put("role","user").put("content",prompt))
@@ -540,6 +635,7 @@ internal object AssistantSession {
         return true
     }
     fun cancel(){
+        HeadsetAcceptance.cancel("Stopped by you.")
         MediaNavigation.stopByUser()
         cancelAuthRequested=true
         auth?.cancel()

@@ -97,7 +97,10 @@ internal class VoiceNavigation(private val activity:Activity,
             (SystemClock.elapsedRealtime()<deadline||stopOnly)&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing
         status("Starting local microphone…")
         val capture=QuietSpeechCapture(activity.applicationContext,
-            ready={if(valid())status(if(stopOnly)"Listening for Stop or Abort" else if(modal)"Listening for menu controls" else "Listening — speak naturally")},
+            ready={if(valid()){
+                HeadsetAcceptance.note(HeadsetAcceptance.Signal.PANEL_MIC)
+                status(if(stopOnly)"Listening for Stop or Abort" else if(modal)"Listening for menu controls" else "Listening — speak naturally")
+            }},
             result={value->
                 if(valid()){
                     halt();nextAt=SystemClock.elapsedRealtime()+180L

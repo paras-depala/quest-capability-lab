@@ -180,8 +180,14 @@ internal class VoiceApprovals(private val activity:Activity,
                             if(active(p)&&focused()){
                                 when(decision){
                                     VoiceDecision.REPEAT->{p.attempts=0;prompt(p)}
-                                    VoiceDecision.APPROVE->{end(p);p.dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()}
-                                    VoiceDecision.DENY,VoiceDecision.CANCEL->{end(p);p.dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.performClick()}
+                                    VoiceDecision.APPROVE->{
+                                        HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_GRANTED)
+                                        end(p);p.dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()
+                                    }
+                                    VoiceDecision.DENY,VoiceDecision.CANCEL->{
+                                        HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_DENIED)
+                                        end(p);p.dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.performClick()
+                                    }
                                     VoiceDecision.STOP->{end(p);p.stop();onAbort()}
                                 }
                             }else end(p)

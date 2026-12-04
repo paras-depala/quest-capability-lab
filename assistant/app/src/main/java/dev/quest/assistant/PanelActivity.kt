@@ -19,6 +19,10 @@ import java.util.Locale
 
 /** Windowed assistant: works independently of the immersive activity. */
 class PanelActivity : Activity() {
+    companion object {
+        internal const val SHOW_ACCEPTANCE_RESULTS = "dev.quest.assistant.SHOW_ACCEPTANCE_RESULTS"
+    }
+
     private val session=AssistantSession
     private lateinit var bridge:QuestBridge
     private lateinit var headsetActions:HeadsetActions
@@ -75,6 +79,9 @@ class PanelActivity : Activity() {
     private var observedReply=0L
     private var exportText:String?=null
     private var sessionDialog:AlertDialog?=null
+    private var acceptanceDialog:AlertDialog?=null
+    private var refreshAcceptanceDialog:(()->Unit)?=null
+    private var pendingAcceptanceResults=false
     private val watcher:()->Unit={render()}
 
     private val bg=Color.rgb(24,24,24)
@@ -216,6 +223,7 @@ class PanelActivity : Activity() {
     }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState);session.init(this);observedReply=session.replySerial
+        if(intent.action==SHOW_ACCEPTANCE_RESULTS)pendingAcceptanceResults=HeadsetAcceptance.consumeResultsDisplay()
         val shell=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(bg)}
         if(resources.configuration.screenWidthDp>=720){
             val nav=buildNavigation();sidebar=nav
@@ -402,9 +410,20 @@ class PanelActivity : Activity() {
         if(hasFocus&&::voiceNav.isInitialized){
             voiceNav.claim()
             maybeStartBackgroundVoice()
+            maybeShowAcceptanceResults()
         }
         if(!hasFocus&&BackgroundVoiceService.enabled()&&!VoiceNavigation.reservesMicrophone())
             stopReplySpeech(handoff=true)
+    }
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent)
+        if(intent.action==SHOW_ACCEPTANCE_RESULTS&&HeadsetAcceptance.consumeResultsDisplay()){
+            pendingAcceptanceResults=true
+            maybeShowAcceptanceResults()
+        }
+    }
+    private fun maybeShowAcceptanceResults(){
+        if(pendingAcceptanceResults&&foreground&&hasWindowFocus()&&showAcceptance())pendingAcceptanceResults=false
     }
     private fun render(){
         if(!::titleLine.isInitialized)return
@@ -437,6 +456,7 @@ class PanelActivity : Activity() {
         refreshListeningButton()
         stopButton.isEnabled=session.busy||session.voiceModeActive||replySpeaking||tts?.isSpeaking==true||voiceApprovals.isActive()
         updateVoiceLine()
+        refreshAcceptanceDialog?.invoke()
         if(session.replySerial!=observedReply){
             observedReply=session.replySerial
             if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
@@ -500,7 +520,11 @@ class PanelActivity : Activity() {
         content.addView(label("Uses your connected ChatGPT plan with a compatible image-capable model. No separate API key or paid fallback. Image bytes are not saved in local chat history.",13f,soft))
         val d=AlertDialog.Builder(this).setTitle("Review and ask about screen")
             .setView(ScrollView(this).apply{addView(content)})
-            .setNegativeButton("Discard"){_,_->clearVision();session.report("Screen image discarded.")}
+            .setNegativeButton("Discard"){_,_->
+                clearVision()
+                HeadsetAcceptance.note(HeadsetAcceptance.Signal.VISION_DISCARDED)
+                session.report("Screen image discarded.")
+            }
             .setPositiveButton("Send image to ChatGPT",null).create()
         visionDialog=d
         d.setOnDismissListener{
@@ -508,6 +532,7 @@ class PanelActivity : Activity() {
             if(visionDialog===d)visionDialog=null
         }
         d.show()
+        HeadsetAcceptance.note(HeadsetAcceptance.Signal.VISION_PREVIEW)
         d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
             if(!foreground||session.busy||bridge.hasPendingApproval()||VisionCapture.frame()!==jpeg){
@@ -773,41 +798,42 @@ class PanelActivity : Activity() {
         return if(interrupting())base+"|stop-only" else base+"|"+composer.text.toString()
     }
     private fun showAcceptance():Boolean{
-        if(!foreground||session.busy||submitDialog!=null||voiceApprovals.isActive()||bridge.hasPendingApproval())return false
-        HeadsetAcceptance.begin()
-        val check=HeadsetAcceptance.current()
-        val step=HeadsetAcceptance.step
+        if(!foreground||submitDialog!=null||voiceApprovals.isActive()||bridge.hasPendingApproval())return false
+        if(acceptanceDialog?.isShowing==true)return true
         val content=column()
-        val heading=if(check==null)"Acceptance summary" else "Check "+(step+1)+" of "+HeadsetAcceptance.total+" · "+check.title
-        val dialog=AlertDialog.Builder(this).setTitle(heading)
+        val dialog=AlertDialog.Builder(this).setTitle(HeadsetAcceptance.TITLE)
             .setView(ScrollView(this).apply{addView(content)})
             .setNegativeButton("Close",null).create()
-        if(check!=null){
-            content.addView(label(check.instructions))
-            val observed=HeadsetAcceptance.observedSignals()
-            if(observed.isNotBlank())content.addView(label("App events · "+observed,13f,soft))
-            content.addView(label("Say Run check to return to the panel. When ready, say Open acceptance checks, then Record pass, Record fail, or Skip check.",13f,soft))
-            content.addView(action("Read check"){speak(check.instructions,true)})
-            content.addView(action("Run check"){stopReplySpeech();dialog.dismiss()})
-            fun record(outcome:HeadsetAcceptance.Observation){
-                if(dialog.isShowing&&HeadsetAcceptance.confirm(step,outcome)){
-                    stopReplySpeech()
-                    dialog.dismiss()
-                    showAcceptance()
-                }
+        val instructions=label("Run device checks, test a public YouTube video with Pause and Resume, and search once in native Stremio and Netflix where available. The suite saves results on this headset.",14f)
+        val start=action("Run automatic checks"){
+            if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&!session.busy&&
+                submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
+                stopReplySpeech()
+                dialog.dismiss()
+                if(session.startAcceptanceChecks()&&!HeadsetAcceptance.media.running())showAcceptance()
             }
-            row(content,action("Record pass"){record(HeadsetAcceptance.Observation.PASSED)},
-                action("Record fail"){record(HeadsetAcceptance.Observation.FAILED)},
-                action("Skip check"){record(HeadsetAcceptance.Observation.SKIPPED)})
-        }else content.addView(label(HeadsetAcceptance.report()))
+        }
+        val stop=action("Stop automatic checks"){stopEverything()}
+        val report=label("")
+        listOf(instructions,start,stop,report).forEach{content.addView(it)}
+        refreshAcceptanceDialog={
+            val running=HeadsetAcceptance.media.running()
+            instructions.visibility=if(running)View.GONE else View.VISIBLE
+            start.visibility=instructions.visibility
+            start.isEnabled=!session.busy
+            stop.visibility=if(running)View.VISIBLE else View.GONE
+            report.text=session.acceptanceReport()
+        }
         content.addView(action("Export checks"){
             stopReplySpeech()
             val version=packageManager.getPackageInfo(packageName,PackageManager.PackageInfoFlags.of(0L)).versionName
-            exportFile("quest-assistant-headset-checks.txt",HeadsetAcceptance.report()+
+            exportFile("quest-assistant-headset-checks.txt",session.acceptanceReport()+
                 "\n\nApp "+version+" · "+android.os.Build.MODEL+" · Android "+android.os.Build.VERSION.RELEASE+"\n")
         })
+        acceptanceDialog=dialog
+        dialog.setOnDismissListener{if(acceptanceDialog===dialog){acceptanceDialog=null;refreshAcceptanceDialog=null}}
+        refreshAcceptanceDialog?.invoke()
         owned(dialog)
-        if(check!=null)speak(check.instructions,true)
         return true
     }
     private fun updateVoiceLine(){
@@ -1006,6 +1032,8 @@ class PanelActivity : Activity() {
         super.onActivityResult(code,result,data)
         if(code==visionRequestCode){
             val ticket=visionTicket;visionTicket=-1L
+            if(result==RESULT_CANCELED&&VisionCapture.active(ticket))
+                HeadsetAcceptance.note(HeadsetAcceptance.Signal.VISION_DENIED)
             if(result!=RESULT_OK||data==null||!VisionCapture.takeConsent(ticket)){
                 clearVision();session.report("Screen-sharing authorization cancelled or expired.");return
             }

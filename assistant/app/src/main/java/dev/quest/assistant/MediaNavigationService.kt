@@ -2,6 +2,7 @@ package dev.quest.assistant
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -17,10 +18,14 @@ internal object MediaNavigation{
     fun detach(value:MediaNavigationService){if(service===value)service=null}
     fun available()=service!=null
     fun start(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
-              complete:(String)->Unit):Boolean =
+              complete:(MediaOutcome)->Unit):Boolean =
         service?.begin(request,target,permitted,status,complete)==true
+    fun launchAcceptanceApp(probe:AcceptanceMediaChecks.Probe,target:AppTarget):ActionResult =
+        service?.launchAcceptanceApp(probe,target)
+            ?:ActionResult("unavailable","Media accessibility access ended before launch.")
+    fun showAcceptanceResults(){service?.showAcceptanceResults()}
     fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
-    fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(String)->Unit):Boolean =
+    fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean =
         service?.beginPlayback(control,target,permitted,complete)==true
     fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}
     fun stopByUser(){service?.cancelByUser()}
@@ -33,7 +38,7 @@ class MediaNavigationService:AccessibilityService(){
     private enum class Stage{SEARCH,ENTER,SUBMIT,RESULT,PLAYER,VERIFY}
     private data class Task(
         val request:MediaRequest,val target:String,val permitted:()->Boolean,
-        val status:(String)->Unit,val complete:(String)->Unit,val deadline:Long,
+        val status:(String)->Unit,val complete:(MediaOutcome)->Unit,val deadline:Long,
         var stage:Stage=Stage.SEARCH,var stageAt:Long=SystemClock.elapsedRealtime(),
         var actions:Int=0,var activeSeen:Boolean=false,var missingSince:Long=0L,
         var openedSearch:Boolean=false,var selected:Boolean=false,var fingerprint:Int=0,
@@ -41,7 +46,7 @@ class MediaNavigationService:AccessibilityService(){
     )
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
-        val permitted:()->Boolean,val complete:(String)->Unit,val deadline:Long,
+        val permitted:()->Boolean,val complete:(MediaOutcome)->Unit,val deadline:Long,
         var dispatched:Boolean=false
     )
     private data class Node(val info:AccessibilityNodeInfo,val text:String,val description:String,val hint:String,val id:String){
@@ -74,42 +79,55 @@ class MediaNavigationService:AccessibilityService(){
         }
     }
     internal fun begin(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
-                       complete:(String)->Unit):Boolean{
+                       complete:(MediaOutcome)->Unit):Boolean{
         if(task!=null||playback!=null||target !in request.app.packages||!permitted())return false
         task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+75_000L)
-        HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STARTED)
         filter(target)
         status("Media navigation: waiting for "+request.app.title+" to become active.")
         ui.postDelayed(tick,900L)
         return true
     }
+    internal fun launchAcceptanceApp(probe:AcceptanceMediaChecks.Probe,target:AppTarget):ActionResult{
+        val current=task
+        if(current==null||current.request!=probe.check.request||current.target!=target.packageName||
+            !HeadsetAcceptance.media.isCurrent(probe)||!current.permitted())
+            return ActionResult("unavailable","The media probe or its permission expired before launch.")
+        return InstalledApps(this).launch(target)
+    }
+    internal fun showAcceptanceResults(){
+        runCatching{
+            HeadsetAcceptance.requestResultsDisplay()
+            startActivity(Intent(this,PanelActivity::class.java).setAction(PanelActivity.SHOW_ACCEPTANCE_RESULTS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+    }
     override fun onAccessibilityEvent(event:AccessibilityEvent?){
         // No event text, extras or source data is collected. Polling only
         // occurs during the single armed task and only against its app.
     }
-    override fun onInterrupt(){cancelTask("Android interrupted media navigation.")}
+    override fun onInterrupt(){cancelTask("Android interrupted media navigation.",MediaEvidence.INTERRUPTED)}
     override fun onUnbind(intent:android.content.Intent?):Boolean{
-        cancelTask("Media accessibility access was disconnected.");MediaNavigation.detach(this)
+        cancelTask("Media accessibility access was disconnected.",MediaEvidence.INTERRUPTED);MediaNavigation.detach(this)
         return super.onUnbind(intent)
     }
     override fun onDestroy(){
-        cancelTask("Media accessibility access ended.");MediaNavigation.detach(this);super.onDestroy()
+        cancelTask("Media accessibility access ended.",MediaEvidence.INTERRUPTED);MediaNavigation.detach(this);super.onDestroy()
     }
-    internal fun cancelTask(reason:String){
-        playback?.let{p->finishPlayback(p,reason+if(p.dispatched)" Android accepted the playback command before stopping." else "")}
+    internal fun cancelTask(reason:String,evidence:MediaEvidence=MediaEvidence.UNVERIFIED,player:PlaybackTarget?=null){
+        playback?.let{p->finishPlayback(p,reason+if(p.dispatched)" Android accepted the playback command before stopping." else "",evidence)}
         val t=task?:return
         task=null;ui.removeCallbacks(tick);filter(null)
-        t.complete(reason)
+        HeadsetAcceptance.noteMedia(t.request,evidence)
+        t.complete(MediaOutcome(reason,evidence,player))
     }
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
     internal fun cancelByUser(){
         playback?.let{p->
             HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STOPPED)
             finishPlayback(p,if(p.dispatched)"Stopped checking playback. Android accepted "+p.control.title+" before Stop."
-                else "Playback command stopped.")
+                else "Playback command stopped.",MediaEvidence.STOPPED)
         }
         val t=task?:return
-        HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STOPPED)
         val evidence=when {
             t.stage==Stage.VERIFY -> " Play was requested. Playback state is unverified."
             t.selected -> " Android accepted the matching result selection."
@@ -120,7 +138,7 @@ class MediaNavigationService:AccessibilityService(){
             t.launchAccepted -> " Android accepted the app launch request."
             else -> ""
         }
-        cancelTask("Stopped media navigation."+evidence)
+        cancelTask("Stopped media navigation."+evidence,MediaEvidence.STOPPED)
     }
     internal fun activePlaybackTarget():PlaybackTarget?=runCatching{
         val root=getRootInActiveWindow(0)?:return null
@@ -128,14 +146,14 @@ class MediaNavigationService:AccessibilityService(){
         val app=MediaApp.entries.firstOrNull{target in it.packages}?:return null
         PlaybackTarget(app,target,root.windowId)
     }.getOrNull()
-    internal fun beginPlayback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(String)->Unit):Boolean{
+    internal fun beginPlayback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean{
         if(task!=null||playback!=null||!permitted())return false
         try {
             val root=getRootInActiveWindow(0)
             val app=target.app
             if(root==null||root.packageName?.toString()!=target.packageName||root.windowId!=target.windowId||
                 target.packageName !in app.packages){
-                complete("The approved "+app.title+" player changed before "+control.title+".")
+                complete(MediaOutcome("The approved "+app.title+" player changed before "+control.title+".",MediaEvidence.INTERRUPTED))
                 return true
             }
             val p=PlaybackTask(control,app,target.packageName,target.windowId,permitted,complete,SystemClock.elapsedRealtime()+6_000L)
@@ -171,7 +189,7 @@ class MediaNavigationService:AccessibilityService(){
         }catch(_:Exception){
             val p=playback
             if(p!=null)finishPlayback(p,"The player could not be checked."+if(p.dispatched)" Android accepted "+control.title+"." else "")
-            else complete("The active player could not be inspected.")
+            else complete(MediaOutcome("The active player could not be inspected."))
         }
         return true
     }
@@ -186,32 +204,36 @@ class MediaNavigationService:AccessibilityService(){
         playbackTarget(nodes,p,PlaybackControl.PAUSE).size,playbackTarget(nodes,p,PlaybackControl.RESUME).size)
     private fun isPlaybackWindow(root:AccessibilityNodeInfo?,p:PlaybackTask)=
         root!=null&&root.packageName?.toString()==p.target&&root.windowId==p.window
-    private fun finishPlayback(p:PlaybackTask,detail:String){
+    private fun finishPlayback(p:PlaybackTask,detail:String,evidence:MediaEvidence=MediaEvidence.UNVERIFIED){
         if(playback!==p)return
         playback=null
         ui.removeCallbacks(playbackTick)
         filter(null)
-        p.complete(detail)
+        p.complete(MediaOutcome(detail,evidence))
     }
     private fun verifyPlayback(){
         val p=playback?:return
         val accepted="Android accepted "+p.control.title+" in "+p.app.title+". "
         if(!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline){
-            finishPlayback(p,accepted+"Playback state was not verified.")
+            finishPlayback(p,accepted+"Playback state was not verified.",
+                if(!p.permitted())MediaEvidence.INTERRUPTED else MediaEvidence.UNVERIFIED)
             return
         }
         try{
             val root=getRootInActiveWindow(0)
             if(!isPlaybackWindow(root,p)){
-                finishPlayback(p,accepted+"The player lost focus before verification.")
+                finishPlayback(p,accepted+"The player lost focus before verification.",MediaEvidence.INTERRUPTED)
                 return
             }
             val nodes=collect(requireNotNull(root),p.target)
             val opposite=p.control.opposite()
             if(hasPlayerEvidence(nodes)&&observedPlaybackControl(nodes,p)==opposite){
-                HeadsetAcceptance.note(HeadsetAcceptance.Signal.PLAYER_CONTROL_CHANGED)
+                HeadsetAcceptance.note(if(p.control==PlaybackControl.PAUSE)HeadsetAcceptance.Signal.PAUSED
+                    else HeadsetAcceptance.Signal.RESUMED)
+                val paused=p.control==PlaybackControl.PAUSE
                 finishPlayback(p,p.app.title+" now shows "+opposite.visibleTitle+". "+
-                    if(p.control==PlaybackControl.PAUSE)"Playback appears paused." else "Playback appears active.")
+                    (if(paused)"Playback appears paused." else "Playback appears active."),
+                    if(paused)MediaEvidence.PAUSED else MediaEvidence.RESUMED)
                 return
             }
             ui.postDelayed(playbackTick,400L)
@@ -269,7 +291,7 @@ class MediaNavigationService:AccessibilityService(){
         return active.packageName?.toString()==t.target&&active.windowId==node.windowId
     }
     private fun act(t:Task,node:AccessibilityNodeInfo,action:Int,args:Bundle?=null):Boolean{
-        if(!guard(t,node)||!supports(node,action)){cancelTask("Media action not dispatched: target, consent or control changed.");return false}
+        if(!guard(t,node)||!supports(node,action)){cancelTask("Media action not dispatched: target, consent or control changed.",MediaEvidence.INTERRUPTED);return false}
         t.actions++
         val ok=if(args==null)node.performAction(action) else node.performAction(action,args)
         if(!ok)cancelTask("Android rejected the media control. No automatic retry was attempted.")
@@ -296,14 +318,14 @@ class MediaNavigationService:AccessibilityService(){
     private fun step(){
         val t=task?:return
         val now=SystemClock.elapsedRealtime()
-        if(!t.permitted()){cancelTask("Media navigation ended: session permission changed.");return}
+        if(!t.permitted()){cancelTask("Media navigation ended: session permission changed.",MediaEvidence.INTERRUPTED);return}
         if(now>=t.deadline){cancelTask("Media navigation timed out at "+t.stage.name.lowercase()+". No further actions were taken.");return}
         try{
             val root=getRootInActiveWindow(0)
             if(root==null||root.packageName?.toString()!=t.target){
                 if(t.activeSeen){
                     if(t.missingSince==0L)t.missingSince=now
-                    if(now-t.missingSince>2500L){cancelTask("Media navigation stopped because the selected app lost focus.");return}
+                    if(now-t.missingSince>2500L){cancelTask("Media navigation stopped because the selected app lost focus.",MediaEvidence.INTERRUPTED);return}
                 }else if(now>t.deadline-55_000L){
                     cancelTask("No active accessible "+t.request.app.title+" window was exposed. Open/focus its 2D window and try again.");return
                 }
@@ -356,7 +378,7 @@ class MediaNavigationService:AccessibilityService(){
             Stage.RESULT->{
                 val matches=matchingResults(nodes,t)
                 if(!t.request.play){
-                    if(matches.isNotEmpty())cancelTask("Search completed. Matching results are visible in "+t.request.app.title+".")
+                    if(matches.isNotEmpty())cancelTask("Search completed. Matching results are visible in "+t.request.app.title+".",MediaEvidence.MATCHING_RESULTS)
                     else if(now-t.stageAt>15_000L)cancelTask("Search was submitted; matching results could not be independently verified.")
                     return
                 }
@@ -376,7 +398,8 @@ class MediaNavigationService:AccessibilityService(){
                 val changed=fingerprint(nodes)!=t.fingerprint
                 val pausedControl=nodes.any{it.safe&&it.info.isEnabled&&it.labels.any(MediaRules::pauseButton)&&clickTarget(it,t.target)!=null}
                 if(changed&&pausedControl){
-                    cancelTask("The requested result was selected and the player now exposes a Pause control. Playback appears to have started.");return
+                    cancelTask("The requested result was selected and the player now exposes a Pause control. Playback appears to have started.",
+                        MediaEvidence.PLAYER_CONTROL,PlaybackTarget(t.request.app,t.target,nodes.first().info.windowId));return
                 }
                 if(t.stage==Stage.PLAYER&&changed){
                     val titlePresent=nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
