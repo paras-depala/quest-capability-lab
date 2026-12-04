@@ -1,9 +1,7 @@
 package dev.quest.assistant
 
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
@@ -77,22 +75,10 @@ internal class StremioActionDiscovery(
                     finish(run, "Discovery stopped when Stremio lost focus.", false)
                     return
                 }
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(requireNotNull(page.uri)))
-                    .setPackage(run.target.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val handler = intent.resolveActivity(context.packageManager)
-                if (handler == null || handler.packageName != run.target.packageName) {
-                    note(run, page, "no-handler-in-selected-package")
-                    next(run, page)
-                    return
-                }
-                try {
-                    context.startActivity(intent.setComponent(handler))
-                } catch (_: android.content.ActivityNotFoundException) {
-                    note(run, page, "link-rejected")
-                    next(run, page)
-                    return
-                } catch (_: SecurityException) {
-                    note(run, page, "link-rejected")
+                val dispatch = StremioLinks.open(context, run.target, page, StremioDiscoveryMetadata.SAMPLE_TITLE)
+                if (dispatch != StremioLinks.Dispatch.DISPATCHED) {
+                    note(run, page, if (dispatch == StremioLinks.Dispatch.NO_HANDLER)
+                        "no-handler-in-selected-package" else "link-rejected")
                     next(run, page)
                     return
                 }

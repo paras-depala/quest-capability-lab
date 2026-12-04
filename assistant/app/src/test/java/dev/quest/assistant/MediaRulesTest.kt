@@ -34,6 +34,11 @@ class MediaRulesTest{
         assertFalse(MediaRules.playButton("Play trailer"))
         assertTrue(MediaRules.pauseButton("Pause video"))
     }
+    @Test fun linkedSearchRequiresTheSameQueryAsTheSelectedEditor(){
+        assertTrue(MediaRules.sameSearchQuery("Breaking Bad", " breaking bad "))
+        assertFalse(MediaRules.sameSearchQuery("Breaking Bad", "Breaking Bad trailer"))
+        assertFalse(MediaRules.sameSearchQuery("Breaking Bad", null))
+    }
     @Test fun submitSearchUsesExplicitSearchLabelsAndTheRequestedQuery(){
         assertTrue(MediaRules.submitSearchButton("Search", "solar system"))
         assertTrue(MediaRules.submitSearchButton("Submit search", "solar system"))

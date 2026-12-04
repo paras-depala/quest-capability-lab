@@ -629,7 +629,10 @@ internal object AssistantSession {
             }
         }
         if(!started){busy=false;pendingPrompt="";notice("Media navigation could not start. Check the accessibility service.");return false}
-        val actual=try{launch()}catch(_:Exception){ActionResult("failed","Android rejected the media app launch.")}
+        val actual=try{
+            if(MediaNavigation.openStremioSearch(request,target))ActionResult("executed","Android accepted the Stremio search link.")
+            else launch()
+        }catch(_:Exception){ActionResult("failed","Android rejected the media app launch.")}
         if(actual.successful)MediaNavigation.markLaunchAccepted()else MediaNavigation.stop(actual.detail)
         return true
     }

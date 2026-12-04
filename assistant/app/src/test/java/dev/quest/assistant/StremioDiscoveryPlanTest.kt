@@ -12,9 +12,20 @@ class StremioDiscoveryPlanTest {
                 null, "stremio:///board", "stremio:///discover", "stremio:///library",
                 "stremio:///search?search=Friends", "stremio:///detail/series/tt0108778"
             ),
-            StremioPage.entries.map { it.uri }
+            StremioPage.entries.map { it.uri(StremioDiscoveryMetadata.SAMPLE_TITLE) }
         )
-        assertFalse(StremioPage.entries.any { it.uri.orEmpty().contains("autoPlay") })
+        assertFalse(StremioPage.entries.any { it.uri(StremioDiscoveryMetadata.SAMPLE_TITLE).orEmpty().contains("autoPlay") })
+    }
+
+    @Test fun searchEncodesTitlesAndRejectsMissingOrInvalidQueries() {
+        assertEquals("stremio:///search?search=The%20Bear%20%26%20Me%2B%23%3F%25",
+            StremioPage.SEARCH.uri("The Bear & Me+#?%"))
+        assertEquals("stremio:///search?search=Am%C3%A9lie", StremioPage.SEARCH.uri("Amélie"))
+        assertNull(StremioPage.SEARCH.uri())
+        assertNull(StremioPage.SEARCH.uri(" "))
+        assertNull(StremioPage.SEARCH.uri("Friends\nBoard"))
+        assertNull(StremioPage.SEARCH.uri("a".repeat(161)))
+        assertEquals("stremio:///library", StremioPage.LIBRARY.uri("ignored"))
     }
 
     @Test fun exportRetainsOnlyKnownLabelsAndScopedResourceIds() {

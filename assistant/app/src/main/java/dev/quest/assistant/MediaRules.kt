@@ -48,6 +48,9 @@ internal object MediaRules{
     private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payment|billing|credit card|debit card|purchase|buy|rent|subscribe|subscription|upgrade|free trial|confirm purchase|checkout|donate|join membership|sponsored|advertisement|ad choices)\b""")
     fun unsafe(label:String,id:String="")=sensitive.containsMatchIn(normalized(label+" "+id))
     fun searchButton(label:String)=normalized(label) in setOf("search","search videos","search movies","search for videos","search for movies","search titles","search youtube","search stremio","search netflix","open search")
+    fun sameSearchQuery(expected:String,observed:String?):Boolean =
+        observed!=null && expected.trim().equals(observed.trim(),ignoreCase=true)
+
     fun submitSearchButton(label:String,query:String):Boolean{
         val key=normalized(label)
         return searchButton(label)&&key!="open search"||

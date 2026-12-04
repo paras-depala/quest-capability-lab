@@ -39,6 +39,8 @@ internal object MediaNavigation{
     fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}
     fun stopByUser(){service?.cancelByUser()}
     fun markLaunchAccepted(){service?.markLaunchAccepted()}
+    fun openStremioSearch(request:MediaRequest,target:AppTarget):Boolean =
+        service?.openStremioSearch(request,target)==true
 }
 
 /** Android's OS-approved accessibility service. Only the selected native media
@@ -54,7 +56,8 @@ class MediaNavigationService:AccessibilityService(){
         var waitUntil:Long=0L,var selectedTitle:String="",var launchAccepted:Boolean=false,
         var promptSeenAt:Long=0L,var promptCloseAt:Long=0L,var promptClosed:Boolean=false,
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
-        var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false
+        var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,
+        var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false
     )
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
@@ -146,6 +149,15 @@ class MediaNavigationService:AccessibilityService(){
         t.complete(MediaOutcome(reason,evidence,player,t.searchObserved))
     }
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
+    internal fun openStremioSearch(request:MediaRequest,target:AppTarget):Boolean{
+        val t=task?:return false
+        if(request.app!=MediaApp.STREMIO||t.request!=request||t.target!=target.packageName||
+            t.stage!=Stage.SEARCH||!t.permitted())return false
+        if(StremioLinks.open(this,target,StremioPage.SEARCH,request.query)!=StremioLinks.Dispatch.DISPATCHED)return false
+        t.stremioLinkDispatched=true
+        move(t,Stage.RESULT,"Stremio search requested. Checking the displayed result.",1500L)
+        return true
+    }
     internal fun cancelByUser(){
         stremioDiscovery.cancel("Stremio discovery stopped by you. Partial results were saved.")
         playback?.let{p->
@@ -157,6 +169,7 @@ class MediaNavigationService:AccessibilityService(){
         val evidence=when {
             t.stage==Stage.VERIFY -> " Play was requested. Playback state is unverified."
             t.selected -> " Android accepted the matching result selection."
+            t.stremioLinkDispatched -> " Android accepted the Stremio search link."
             t.stage==Stage.RESULT -> " The search query was submitted or matching results were observed."
             t.stage==Stage.SUBMIT -> " The search text was present or accepted by Android."
             t.openedSearch -> " Android accepted the Search control."
@@ -395,8 +408,20 @@ class MediaNavigationService:AccessibilityService(){
         val candidates=nodes.filter{n->n.safe&&!n.info.isEditable&&!MediaRules.suggestion(n.id)&&
             n.labels.any{MediaRules.matches(t.request,it)}&&
             (!t.request.topic||MediaRules.videoEvidence(n.labels.joinToString(" "),n.id))}
+        if(t.stremioLinkDispatched&&!t.request.play)
+            return candidates.map{SearchMatch(it.labels.first{label->MediaRules.matches(t.request,label)},null)}
         return candidates.mapNotNull{n->clickTarget(n,t.target)?.let{SearchMatch(n.label,it)}}
             .distinctBy{it.control}
+    }
+    private fun verifyLinkedSearch(t:Task,nodes:List<Node>,now:Long):Boolean{
+        if(!t.stremioLinkDispatched)return true
+        val editor=nodes.filter{it.safe&&it.info.isEnabled&&it.info.isEditable&&
+            supports(it.info,AccessibilityNodeInfo.ACTION_SET_TEXT)}.singleOrNull()
+        t.linkedQueryObserved=MediaRules.sameSearchQuery(t.request.query,editor?.info?.text?.toString())
+        if(t.linkedQueryObserved)return true
+        if(now-t.stageAt>15_000L)
+            cancelTask("Stremio showed an active window after the search link. The requested query remains unverified.")
+        return false
     }
     private fun fingerprint(nodes:List<Node>):Int=nodes.fold(1){hash,n->31*hash+(n.id+"|"+n.label).hashCode()}
     private fun step(){
@@ -497,11 +522,14 @@ class MediaNavigationService:AccessibilityService(){
                 }
             }
             Stage.RESULT->{
+                if(!verifyLinkedSearch(t,nodes,now))return
                 val matches=matchingResults(nodes,t)
                 if(matches.isNotEmpty())t.searchObserved=true
                 if(!t.request.play){
                     if(matches.isNotEmpty())cancelTask("Search completed. Matching results are visible in "+t.request.app.title+".",MediaEvidence.MATCHING_RESULTS)
-                    else if(now-t.stageAt>15_000L)cancelTask("Search was submitted; matching results could not be independently verified.")
+                    else if(now-t.stageAt>15_000L)cancelTask(if(t.linkedQueryObserved)
+                        "Stremio opened Search with the requested query. No exact title match could be verified."
+                    else "Search was submitted; matching results could not be independently verified.")
                     return
                 }
                 val selected=if(t.request.topic)matches.firstOrNull{it.control!=null} else matches.singleOrNull()
