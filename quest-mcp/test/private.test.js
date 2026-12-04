@@ -32,11 +32,18 @@ test("browser owner consent, PKCE and client secret required; resource-bound gra
   assert.equal((await call("/oauth/authorize?"+new URLSearchParams({...Object.fromEntries(query),redirect_uri:"https://attacker.invalid/"}))).status,400);
   const page=await call("/oauth/authorize?"+query);
   assert.equal(page.status,200);
+  assert.equal(page.headers.get("Referrer-Policy"),"strict-origin");
+  assert.match(page.headers.get("Content-Security-Policy"),/form-action 'self'/);
   const tx=(await page.text()).match(/name=tx value='([A-Za-z0-9_-]{43})'/)[1];
-  assert.equal((await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},{Origin:"https://attacker.invalid"})).status,403);
+  for(const [headers,kind] of [[{Origin:"https://attacker.invalid"},"unexpected"],[{Origin:"null"},"opaque"],[{},"missing"]]){
+    const rejected=await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},headers);
+    assert.equal(rejected.status,403);
+    assert.deepEqual(await rejected.json(),{error:"invalid_origin",diagnosticVersion:"0.3.2",stage:"oauth_authorize_post",origin:kind});
+  }
   assert.equal((await form("/oauth/authorize",{tx,owner:code()},{Origin:BASE})).status,403);
   const approval=await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},{Origin:BASE});
   assert.equal(approval.status,303);
+  assert.equal(approval.headers.get("Referrer-Policy"),"no-referrer");
   const redirect=new URL(approval.headers.get("Location"));
   assert.equal(redirect.origin+redirect.pathname,REDIRECT);
   assert.equal(redirect.searchParams.get("state"),"test-state");
@@ -68,7 +75,7 @@ test("configuration diagnostic identifies invalid or missing bindings without re
   const response=await call("/device-mcp");
   assert.equal(response.status,503);
   const result=await response.json();
-  assert.equal(result.diagnosticVersion,"0.3.1");
+  assert.equal(result.diagnosticVersion,"0.3.2");
   assert.deepEqual(result.checks,{OWNER_KEY:"invalid_format",DEVICE_KEY:"valid",OAUTH_CLIENT_SECRET:"missing"});
   assert.equal(result.distinct,null);
   assert.equal(result.privateBridgeBinding,"present");
@@ -88,4 +95,14 @@ test("configuration diagnostic identifies invalid or missing bindings without re
   delete env.PRIVATE_BRIDGE;
   assert.equal((await (await call("/device-mcp")).json()).privateBridgeBinding,"missing");
   assert.equal((await call("/device-mcp")).status,503);
+});
+
+test("private MCP rejects untrusted or opaque Origin without disclosing the header",async()=>{
+  const {call}=fixture();
+  for(const [origin,kind] of [["https://untrusted.invalid","unexpected"],["null","opaque"]]){
+    const r=await call("/device-mcp",{headers:{Origin:origin}});
+    assert.equal(r.status,403);
+    assert.deepEqual(await r.json(),{error:"invalid_origin",diagnosticVersion:"0.3.2",stage:"mcp_transport",origin:kind});
+  }
+  assert.equal((await call("/device-mcp")).status,401);
 });

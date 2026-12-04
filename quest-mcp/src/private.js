@@ -27,6 +27,8 @@ function configurationStatus(e){
 }
 const json=(v,status=200,extra={})=>Response.json(v,{status,headers:{"Cache-Control":"no-store",...extra}});
 const fail=(error,status=400)=>json({error},status);
+// Do not echo arbitrary incoming header values or any credential material.
+const originError=(request,stage)=>json({error:"invalid_origin",diagnosticVersion:"0.3.2",stage,origin:request.headers.get("Origin")===null?"missing":request.headers.get("Origin")==="null"?"opaque":"unexpected"},403);
 const bearer=r=>r.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1]??"";
 const equal=async(a,b)=>{const x=await digest(a),y=await digest(b);let diff=0;for(let i=0;i<x.length;i++)diff|=x.charCodeAt(i)^y.charCodeAt(i);return diff===0;};
 const epoch=e=>digest(e.OWNER_KEY+"."+e.OAUTH_CLIENT_SECRET+"."+e.DEVICE_KEY);
@@ -47,8 +49,10 @@ const requestedScope=s=>{
   return parts.includes(SCOPE)&&parts.every(x=>[SCOPE,"offline_access"].includes(x))?
     SCOPE+(parts.includes("offline_access")?" offline_access":""):null;
 };
+// strict-origin preserves Origin on same-origin HTML form POSTs, without sending path/query in Referer.
+// Keep the redirect and key-generator responses on no-referrer.
 const html=(body,status=200)=>new Response("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Quest Assistant authorization</title></head><body>"+body+"</body></html>",{
-  status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff"}});
+  status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"strict-origin","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff"}});
 async function form(request){
   if(!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded"))throw Error("form_required");
   const raw=await request.text();if(raw.length>8192)throw Error("too_large");
@@ -78,7 +82,7 @@ async function authorize(request,e,url){
     return html("<h1>Connect your Quest Assistant</h1><p>Authorize the official ChatGPT plugin to request limited actions on your headset. Each command still requires local approval. No screen access is enabled.</p><p>Enter the OWNER_KEY you created in Cloudflare. Never enter your OpenAI password here.</p><form method=post action='/oauth/authorize'><input type=hidden name=tx value='"+tx+"'><label>Owner key <input type=password name=owner autocomplete=off required minlength=43 maxlength=43></label><button type=submit>Authorize</button></form>");
   }
   if(request.method!=="POST")return fail("method_not_allowed",405);
-  if(request.headers.get("Origin")!==BASE)return fail("invalid_origin",403);
+  if(request.headers.get("Origin")!==BASE)return originError(request,"oauth_authorize_post");
   const p=await form(request),tx=p.get("tx"),owner=p.get("owner");
   if(!secretOK(tx)||!secretOK(owner)||!await equal(owner,e.OWNER_KEY))return html("<h1>Authorization denied</h1><p>Incorrect owner key. Use Back to retry or reconnect from ChatGPT.</p>",403);
   const grant=code();
@@ -166,7 +170,7 @@ export async function privateFetch(request,e){
     // The browser's unauthenticated GET is the only diagnostic surface. All
     // protected operations still fail closed with the existing generic error.
     if(path==="/device-mcp"&&request.method==="GET")
-      return json({error:"private_bridge_not_configured",diagnosticVersion:"0.3.1",...config},503);
+      return json({error:"private_bridge_not_configured",diagnosticVersion:"0.3.2",...config},503);
     return fail("private_bridge_not_configured",503);
   }
   try{
@@ -176,7 +180,7 @@ export async function privateFetch(request,e){
     if(path.startsWith("/device/"))return await device(request,e,path.slice(8));
     if(path!=="/device-mcp")return fail("not_found",404);
     const origin=request.headers.get("Origin");
-    if(origin!==null&&![BASE,"https://chatgpt.com","https://chat.openai.com"].includes(origin))return fail("invalid_origin",403);
+    if(origin!==null&&![BASE,"https://chatgpt.com","https://chat.openai.com"].includes(origin))return originError(request,"mcp_transport");
     const t=bearer(request);if(!t)return unauth();
     const identity={hash:await digest(t),epoch:await epoch(e)};
     const verified=await rpc(e,"auth-verify",identity);
