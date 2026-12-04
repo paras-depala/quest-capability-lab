@@ -72,13 +72,14 @@ class MediaNavigationService:AccessibilityService(){
         var clickedEpisode:Boolean=false,var observed:StremioEpisodeCursor?=null,
         var chosenStream:StremioEpisodeRules.StreamRank?=null,
         var streamScan:StremioStreamScan?=null,var scrollContainer:AccessibilityNodeInfo?=null,
-        var episodeWindow:Int?=null,var streamScanStarted:Long=0L,var streamScrollPendingAt:Long=0L
+        var episodeWindow:Int?=null,var streamScanStarted:Long=0L,var streamScrollPendingAt:Long=0L,
+        var watchScrollContainer:AccessibilityNodeInfo?=null,var watchViewportBeforeScroll:Int?=null
     )
     private data class StremioStream(val index:Int,val card:StremioStreamScan.Card)
     private val stremioForward=listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id)
     private val stremioBackward=listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id)
-    private val stremioScanTimeoutMs=120_000L
-    private val stremioMaxScrolls=160
+    private val stremioScanTimeoutMs=150_000L
+    private val stremioMaxScrolls=220
     private val stremioViewportTimeoutMs=4_000L
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
@@ -120,7 +121,7 @@ class MediaNavigationService:AccessibilityService(){
     internal fun begin(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
                        complete:(MediaOutcome)->Unit):Boolean{
         if(task!=null||playback!=null||stremioDiscovery.active||target !in request.app.packages||!permitted())return false
-        val timeout=if(request.app==MediaApp.STREMIO&&request.episode!=null)165_000L else 75_000L
+        val timeout=if(request.app==MediaApp.STREMIO&&request.episode!=null)200_000L else 75_000L
         task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+timeout)
         filter(target)
         status("Media navigation: waiting for "+request.app.title+" to become active.")
@@ -539,7 +540,11 @@ class MediaNavigationService:AccessibilityService(){
         check.seriesVisible=check.seriesVisible||seriesVisible
         if(episode==null){
             check.stopAt="resolve-watch-order"
-            if(seriesVisible)observeWatchStates(nodes,identities,run)
+            if(seriesVisible){
+                check.watchEpisodeRows=maxOf(check.watchEpisodeRows,identities.flatten().toSet().size)
+                observeWatchStates(nodes,identities,run)
+                check.watchStates=maxOf(check.watchStates,run.watched.size)
+            }
             val first=StremioEpisodeRules.firstNotKnownWatched(run.series.episodes,run.watched)
             if(first==null){
                 cancelTask("All released episodes of "+run.series.title+" are marked watched.")
@@ -554,11 +559,15 @@ class MediaNavigationService:AccessibilityService(){
             }else if(first.number.season!=run.season&&seriesVisible){
                 if(goToEpisode(t,run,first)){
                     run.season=first.number.season
+                    run.watchScrollContainer=null
+                    run.watchViewportBeforeScroll=null
                     move(t,Stage.STREMIO_ORDER,"checking watched status for season "+run.season+".",1500)
                 }
             }else if(now-t.stageAt>13_000L){
                 cancelTask("Opened "+run.series.title+". Stremio did not expose a reliable watched status for "+
                     first.number.label+". Say which season and episode to play.")
+            }else if(seriesVisible){
+                scrollWatchOrder(t,run,nodes,now)
             }
             return
         }
@@ -658,7 +667,7 @@ class MediaNavigationService:AccessibilityService(){
             for(parent in generateSequence(index){nodes[it].parent}.take(3)){
                 val subtree=smallBranch(parent,children)?:break
                 if(subtree.flatMap{identities[it]}.toSet()!=ids)break
-                val state=StremioEpisodeRules.watchStatus(subtree.filter{nodes[it].safe}.flatMap{nodes[it].labels})
+                val state=StremioEpisodeRules.watchStatus(subtree.flatMap{watchLabels(nodes[it])})
                 if(state!=null){
                     observed.getOrPut(number){mutableSetOf()}.add(state)
                     break
@@ -668,6 +677,37 @@ class MediaNavigationService:AccessibilityService(){
         observed.forEach{(number,states)->
             val state=states.singleOrNull()
             if(state==null)run.watched.remove(number) else run.watched[number]=state
+        }
+    }
+
+    private fun watchLabels(node:Node):List<String>{
+        if(!node.safe||node.info.isEditable)return emptyList()
+        return node.labels+listOfNotNull(node.info.stateDescription?.toString()?.take(100))+
+            node.info.actionList.mapNotNull{it.label?.toString()?.take(100)}
+    }
+
+    private fun scrollWatchOrder(t:Task,run:StremioAttempt,nodes:List<Node>,now:Long){
+        val check=run.check
+        val viewport=fingerprint(nodes)
+        if(check.watchScrolls>=4||run.watchViewportBeforeScroll==viewport)return
+        val bound=run.watchScrollContainer
+        val container=if(bound==null){
+            val candidates=nodes.indices.filter{index->
+                val node=nodes[index]
+                node.safe&&!node.info.isEditable&&eligible(node.info,t.target)&&
+                    stremioForward.any{supports(node.info,it)}
+            }.toSet()
+            candidates.singleOrNull{index->
+                generateSequence(nodes[index].parent){nodes[it].parent}.none{it in candidates}
+            }?.let{nodes[it].info}
+        }else nodes.singleOrNull{it.info==bound}?.info
+        if(container==null)return
+        val action=stremioForward.firstOrNull{supports(container,it)}?:return
+        run.watchScrollContainer=container
+        check.watchScrolls++
+        if(act(t,container,action)){
+            run.watchViewportBeforeScroll=viewport
+            t.waitUntil=now+550L
         }
     }
 
@@ -751,6 +791,7 @@ class MediaNavigationService:AccessibilityService(){
             }
         val step=scan.next(visibleStreams.map{it.card},StremioStreamScan.Viewport(rows,forward!=null,backward!=null))
         check.streamPageChanges=scan.pageChanges
+        check.lowerRankChangesOnReturn=scan.lowerRankChanges
         check.streamComparison=scan.comparison
         if(scan.complete)check.streamScan=if(container==null)"visible-only" else "complete"
         when(step){
@@ -773,6 +814,7 @@ class MediaNavigationService:AccessibilityService(){
                 check.streamScrolls++
                 if(act(t,requireNotNull(container),action)){
                     check.streamScrollsAccepted++
+                    if(step==StremioStreamScan.Step.Forward)check.streamForwardAccepted++ else check.streamBackwardAccepted++
                     run.streamScrollPendingAt=now
                     // The next poll is 650 ms away. Re-observe then and wait if the viewport has not changed.
                     t.waitUntil=now+550L
@@ -784,6 +826,7 @@ class MediaNavigationService:AccessibilityService(){
                     StremioStreamScan.Issue.RESOLUTION_UNAVAILABLE->"Stremio did not expose a stream with a reported resolution."
                     StremioStreamScan.Issue.SEED_COUNTS_UNAVAILABLE->"Stremio did not report seed counts for the streams at the highest resolution."
                     StremioStreamScan.Issue.SEED_COUNT_TIE->"More than one Stremio stream shared the highest reported resolution and seed count."
+                    StremioStreamScan.Issue.NEW_CONTENDER->"Stremio exposed a new contender while returning to the highest-ranked stream. The selection remains unverified."
                     else->"Stremio did not expose a unique highest-ranked stream we could select."
                 }
                 cancelTask(message)

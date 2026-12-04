@@ -2,6 +2,16 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.16 Returning to the ranked stream and observing watch states
+
+**v0.12.15 installed and verified.** ADB applied the approved signed in-place update and matched the APK digest. The runner set only the two app-owned media permissions, then reached the main panel. It now waits for that panel to settle before judging readiness.
+
+Both explicit requests confirmed S1E1 and completed their forward stream comparison. Breaking Bad reached 95 accepted scrolls and observed changes before stopping on the return. It found a unique leader at 2160p and 78 reported seeds, with 23 reported 2160p candidates and two missing counts. Overlord reached 44 accepted scrolls and changes, with a unique leader at 1080p and 202 reported seeds, 76 reported 1080p candidates and four missing counts. Both ended `list-changed` before a click. Android playback therefore remains unverified.
+
+The next candidate tolerates changes to lower ranked cards while returning to the winner. It stops for a changed winner or a newly observed card that can tie or outrank it. The scanner reports movement in each direction, retains the exact original winner, and gives long round trips a bounded 150-second and 220-scroll budget. Earliest watch-order observation can inspect up to four viewports beyond the initial screen and read explicit accessibility state and action labels without invoking a watch-state action. It still requires an explicit state for the earliest candidate.
+
+**Next executable step:** build and verify the signed candidate, apply the authorized in-place update, and run the normal Breaking Bad S1E1 and Overlord fallback tests. Confirm Android playback separately from selection. The public catalogue establishes the boundary fixtures as S1E7 → S2E1 for Breaking Bad, or S1E13 → S2E1 for Overlord. Use the finale as the verified preceding episode before attempting the normal Next command across seasons.
+
 ## v0.12.15 Ranking by reported seed counts
 
 **v0.12.14 exact path verified through the stream scan.** The named PC test set up the session on the approved v0.12.14 install and approved only each requested media dialog. Breaking Bad S1E1 completed the scan with 83 accepted scrolls and 83 observed viewport changes. Overlord S1E1 completed with 43 accepted scrolls and 43 observed changes. Both confirmed S1E1 and reported resolution and seed counts. Both returned `rank-unresolved` after the full scan, with no stream click or playback. That report could not distinguish a tie from incomplete seed metadata.
@@ -10,7 +20,7 @@ Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b7
 
 **Next note.** A v0.12.14 Next request after the two rejected selections left the prior exact playback report unchanged. The app's response was not independently recovered from the active hierarchy. Neither Next within the season nor a season transition has verified playback evidence.
 
-**Next executable step:** the downloaded signed v0.12.15 APK SHA-256 is `dfae0eac0f52caa5a7306d01599e2241c1ee8378ce24c52407bae85491eda969`. Install it only after the exact candidate is approved. Run `session-media-setup` with the two app permission choices authorized for this session, then repeat Breaking Bad S1E1 and the Overlord fallback through the named composer runner. Compare the new ranked counters, and capture stream dispatch, player state, and Android playback separately.
+The installed v0.12.15 artifact was verified against APK SHA-256 `dfae0eac0f52caa5a7306d01599e2241c1ee8378ce24c52407bae85491eda969`. Its headset results are recorded above.
 
 ## v0.12.14 Stremio scan budget and duplicate cards
 

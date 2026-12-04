@@ -18,7 +18,9 @@ JOBS = ("preflight", "panel-readiness", "session-media-setup", "exact",
 COMPOSER = {"class": "android.widget.EditText", "content-desc": "Message"}
 NUMBER_FIELDS = (
     "episode_season", "episode_number", "maximum_rankable_streams_seen",
+    "maximum_watch_episode_rows_seen", "maximum_explicit_watch_states_seen", "watch_scrolls_attempted",
     "stream_scrolls_attempted", "stream_scrolls_accepted", "stream_page_changes",
+    "stream_forward_accepted", "stream_backward_accepted", "lower_rank_changes_on_return",
     "selected_resolution", "selected_seed_count",
     "highest_reported_resolution", "candidates_at_highest_resolution",
     "missing_seed_counts_at_highest_resolution", "highest_reported_seed_count",
@@ -40,7 +42,7 @@ STAGES = {
 }
 SCAN_ISSUES = {
     "rank-unresolved", "duplicate-winner", "changed-winner", "list-changed", "winner-missing",
-    "resolution-unavailable", "seed-counts-unavailable", "seed-count-tie",
+    "resolution-unavailable", "seed-counts-unavailable", "seed-count-tie", "new-contender",
     "scan-time-budget", "scroll-count-budget", "viewport-did-not-change",
 }
 
@@ -172,31 +174,48 @@ class Quest:
         self.launch_panel()
         return self.ready_composer(self.panel_nodes())
 
+    def wait_for_panel(self, inspect):
+        for attempt in range(3):
+            try:
+                return inspect(self.panel_nodes())
+            except Blocked:
+                if attempt == 2:
+                    raise
+                time.sleep(0.4)
+
     def configure_media_session(self):
         self.launch_panel()
-        nodes = self.panel_nodes()
+        def setup_screen(nodes):
+            if not self.permissions_visible(nodes):
+                self.ready_composer(nodes)
+            return nodes
+
+        nodes = self.wait_for_panel(setup_screen)
         if not self.permissions_visible(nodes):
-            self.ready_composer(nodes)
             self.tap_control(self.control(nodes, text="Permissions", clickable="true"))
 
-        def permission_nodes():
-            nodes = self.panel_nodes()
+        def permission_nodes(nodes):
             if not self.permissions_visible(nodes):
                 raise Blocked("assistant-permissions-dialog")
             return nodes
 
         for label, stage in (("Native tools", "native-tools"), ("Installed apps", "installed-apps")):
             role = {"class": "android.widget.CheckBox", "content-desc": label, "clickable": "true"}
-            node = self.control(permission_nodes(), **role)
+            node = self.wait_for_panel(lambda nodes: self.control(permission_nodes(nodes), **role))
             if node.get("checked") == "false":
                 self.tap_control(node)
-            if self.control(permission_nodes(), **role).get("checked") != "true":
-                raise Blocked(f"session-{stage}-not-selected")
-        submit = self.control(permission_nodes(), **{"resource-id": "android:id/button1", "clickable": "true"})
+
+            def verify_selection(nodes):
+                if self.control(permission_nodes(nodes), **role).get("checked") != "true":
+                    raise Blocked(f"session-{stage}-not-selected")
+
+            self.wait_for_panel(verify_selection)
+        submit = self.control(self.wait_for_panel(permission_nodes),
+                              **{"resource-id": "android:id/button1", "clickable": "true"})
         if submit.get("text", "").casefold() != "continue":
             raise Blocked("assistant-continue-control")
         self.tap_control(submit)
-        self.ready_composer(self.panel_nodes())
+        self.wait_for_panel(self.ready_composer)
 
     def submit(self, phrase):
         field = self.open_panel()
@@ -371,7 +390,7 @@ def main():
                 quest.submit(phrase)
                 if args.approve_named_playback:
                     evidence["named_approval_clicked"] = quest.approve_named_playback(summary, prior.get("attempt"))
-            deadline = time.monotonic() + 185
+            deadline = time.monotonic() + 225
             pending = "request-or-approval-not-observed"
             while time.monotonic() < deadline:
                 report = quest.read_report()

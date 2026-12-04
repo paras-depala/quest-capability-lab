@@ -14,13 +14,13 @@ internal class StremioStreamScan {
 
     enum class Issue {
         RESOLUTION_UNAVAILABLE, SEED_COUNTS_UNAVAILABLE, SEED_COUNT_TIE,
-        DUPLICATE_WINNER, CHANGED_WINNER, LIST_CHANGED, WINNER_MISSING
+        DUPLICATE_WINNER, CHANGED_WINNER, NEW_CONTENDER, WINNER_MISSING
     }
     private data class Seen(val ranks: MutableSet<StremioEpisodeRules.StreamRank>, var visibleCopies: Int)
 
     private val seen = linkedMapOf<String, Seen>()
     private var beforeScroll: Viewport? = null
-    private var bestKey: String? = null
+    private var winner: Card? = null
     private var reachedStart = false
     var pageChanges = 0
         private set
@@ -29,6 +29,8 @@ internal class StremioStreamScan {
     var issue: Issue? = null
         private set
     var comparison: StremioEpisodeRules.StreamComparison? = null
+        private set
+    var lowerRankChanges = 0
         private set
 
     fun next(cards: List<Card>, viewport: Viewport): Step {
@@ -57,19 +59,34 @@ internal class StremioStreamScan {
                 ranking.greatestReportedSeeds == null -> Issue.SEED_COUNTS_UNAVAILABLE
                 else -> Issue.SEED_COUNT_TIE
             })
-            val winner = candidates[best].key
-            val entry = seen.getValue(winner)
+            val selected = candidates[best]
+            val entry = seen.getValue(selected.key)
             if (entry.visibleCopies > 1) return unresolved(Issue.DUPLICATE_WINNER)
             if (entry.ranks.size != 1) return unresolved(Issue.CHANGED_WINNER)
-            bestKey = winner
-        } else if (cards.any { seen[it.key]?.ranks?.contains(it.rank) != true }) {
-            return unresolved(Issue.LIST_CHANGED)
+            winner = selected
+        } else {
+            val selected = winner ?: return unresolved(Issue.WINNER_MISSING)
+            val changes = cards.filter { seen[it.key]?.ranks?.contains(it.rank) != true }
+            if (changes.any { it.key == selected.key }) return unresolved(Issue.CHANGED_WINNER)
+            if (changes.any { couldDisplace(it.rank, selected.rank) }) return unresolved(Issue.NEW_CONTENDER)
+            lowerRankChanges += changes.size
+            for (card in changes) {
+                val entry = seen.getOrPut(card.key) { Seen(mutableSetOf(), 0) }
+                entry.ranks.add(card.rank)
+            }
         }
-        val best = bestKey ?: return unresolved(Issue.WINNER_MISSING)
+        val best = winner?.key ?: return unresolved(Issue.WINNER_MISSING)
         val winners = cards.count { it.key == best }
         if (winners > 1) return unresolved(Issue.DUPLICATE_WINNER)
         if (winners == 1) return Step.Play(best)
         return if (viewport.backward) scroll(viewport, Step.Backward) else unresolved(Issue.WINNER_MISSING)
+    }
+
+    private fun couldDisplace(rank: StremioEpisodeRules.StreamRank, selected: StremioEpisodeRules.StreamRank): Boolean {
+        val resolution = rank.resolution ?: return false
+        val top = requireNotNull(selected.resolution)
+        if (resolution != top) return resolution > top
+        return (rank.seeds ?: -1) >= (selected.seeds ?: -1)
     }
 
     private fun unresolved(reason: Issue): Step {

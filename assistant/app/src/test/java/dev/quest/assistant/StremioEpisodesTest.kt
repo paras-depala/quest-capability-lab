@@ -171,6 +171,7 @@ class StremioEpisodesTest {
         assertEquals(Step.Forward,scan.next(listOf(stream("best",2160,20)),page("top",forward=true)))
         assertEquals(Step.Backward,scan.next(listOf(stream("hd",1080,740)),page("bottom",backward=true)))
         assertEquals(Step.Unresolved,scan.next(listOf(stream("best",2160,19)),page("top",forward=true)))
+        assertEquals(StremioStreamScan.Issue.CHANGED_WINNER,scan.issue)
     }
 
     @Test fun streamScanDoesNotPickBetweenTiedTopCards() {
@@ -201,6 +202,26 @@ class StremioEpisodesTest {
         assertEquals(Step.Forward,scan.next(listOf(stream("same",2160,40)),page("one",forward=true)))
         assertEquals(Step.Unresolved,scan.next(listOf(stream("same",2160,45)),page("last",backward=true)))
         assertEquals(StremioStreamScan.Issue.CHANGED_WINNER,scan.issue)
+    }
+
+    @Test fun newLowerRankedCardsOnReturnDoNotInvalidateTheVerifiedLeader() {
+        val scan=StremioStreamScan()
+        val winner=stream("best",2160,78)
+        assertEquals(Step.Forward,scan.next(listOf(winner),page("top",forward=true)))
+        assertEquals(Step.Backward,scan.next(listOf(stream("old lower",1080,740)),page("last",backward=true)))
+        assertEquals(Step.Play("best"),scan.next(listOf(winner,stream("new lower",2160,42)),page("top",forward=true)))
+        assertEquals(1,scan.lowerRankChanges)
+    }
+
+    @Test fun returningToTheWinnerStopsForANewTiedOrStrongerCard() {
+        val winner=stream("best",2160,78)
+        for (new in listOf(stream("tie",2160,78),stream("more seeds",2160,79),stream("ultra",4320,2))) {
+            val scan=StremioStreamScan()
+            assertEquals(Step.Forward,scan.next(listOf(winner),page("top",forward=true)))
+            assertEquals(Step.Backward,scan.next(listOf(stream("lower",1080,740)),page("last",backward=true)))
+            assertEquals(Step.Unresolved,scan.next(listOf(winner,new),page("top",forward=true)))
+            assertEquals(StremioStreamScan.Issue.NEW_CONTENDER,scan.issue)
+        }
     }
 
     private fun page(label:String,forward:Boolean=false,backward:Boolean=false) =

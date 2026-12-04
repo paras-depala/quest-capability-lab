@@ -20,6 +20,9 @@ internal class StremioPlaybackCheck(
     var numberedEpisode = false
     var selectedEpisode = false
     var episodeConfirmed = false
+    var watchEpisodeRows = 0
+    var watchStates = 0
+    var watchScrolls = 0
     var streamHeading = false
     var candidates = 0
     var candidateWithSeeds = false
@@ -30,7 +33,10 @@ internal class StremioPlaybackCheck(
     var streamContainerSeen = false
     var streamScrolls = 0
     var streamScrollsAccepted = 0
+    var streamForwardAccepted = 0
+    var streamBackwardAccepted = 0
     var streamPageChanges = 0
+    var lowerRankChangesOnReturn = 0
     var uniqueRankedStream = false
     var episodeCandidates = 0
     var episodeClickAttempted = false
@@ -64,6 +70,9 @@ internal class StremioPlaybackCheck(
         .put("numbered_episode_seen", numberedEpisode)
         .put("selected_episode_seen", selectedEpisode)
         .put("episode_confirmed", episodeConfirmed)
+        .put("maximum_watch_episode_rows_seen", watchEpisodeRows)
+        .put("maximum_explicit_watch_states_seen", watchStates)
+        .put("watch_scrolls_attempted", watchScrolls)
         .put("stream_heading_seen", streamHeading)
         .put("maximum_rankable_streams_seen", candidates)
         .put("seed_counts_seen", candidateWithSeeds)
@@ -78,7 +87,10 @@ internal class StremioPlaybackCheck(
         .put("stream_container_seen", streamContainerSeen)
         .put("stream_scrolls_attempted", streamScrolls)
         .put("stream_scrolls_accepted", streamScrollsAccepted)
+        .put("stream_forward_accepted", streamForwardAccepted)
+        .put("stream_backward_accepted", streamBackwardAccepted)
         .put("stream_page_changes", streamPageChanges)
+        .put("lower_rank_changes_on_return", lowerRankChangesOnReturn)
         .put("unique_ranked_stream_seen", uniqueRankedStream)
         .put("maximum_episode_action_candidates_seen", episodeCandidates)
         .put("episode_click_attempted", episodeClickAttempted)
