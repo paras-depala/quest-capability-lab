@@ -41,7 +41,7 @@ test("browser owner consent, PKCE and client secret required; resource-bound gra
   for(const [headers,kind] of [[{Origin:"https://attacker.invalid"},"unexpected"],[{Origin:"null"},"opaque"],[{},"missing"]]){
     const rejected=await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},headers);
     assert.equal(rejected.status,403);
-    assert.deepEqual(await rejected.json(),{error:"invalid_origin",diagnosticVersion:"0.3.4",stage:"oauth_authorize_post",origin:kind});
+    assert.deepEqual(await rejected.json(),{error:"invalid_origin",diagnosticVersion:"0.3.5",stage:"oauth_authorize_post",origin:kind});
   }
   assert.equal((await form("/oauth/authorize",{tx,owner:code()},{Origin:BASE})).status,403);
   const approval=await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},{Origin:BASE});
@@ -82,7 +82,7 @@ test("configuration diagnostic identifies invalid or missing bindings without re
   const response=await call("/device-mcp");
   assert.equal(response.status,503);
   const result=await response.json();
-  assert.equal(result.diagnosticVersion,"0.3.4");
+  assert.equal(result.diagnosticVersion,"0.3.5");
   assert.deepEqual(result.checks,{OWNER_KEY:"invalid_format",DEVICE_KEY:"valid",OAUTH_CLIENT_SECRET:"missing"});
   assert.equal(result.distinct,null);
   assert.equal(result.privateBridgeBinding,"present");
@@ -109,7 +109,7 @@ test("private MCP rejects untrusted or opaque Origin without disclosing the head
   for(const [origin,kind] of [["https://untrusted.invalid","unexpected"],["null","opaque"]]){
     const r=await call("/device-mcp",{headers:{Origin:origin}});
     assert.equal(r.status,403);
-    assert.deepEqual(await r.json(),{error:"invalid_origin",diagnosticVersion:"0.3.4",stage:"mcp_transport",origin:kind});
+    assert.deepEqual(await r.json(),{error:"invalid_origin",diagnosticVersion:"0.3.5",stage:"mcp_transport",origin:kind});
   }
   assert.equal((await call("/device-mcp")).status,401);
 });
@@ -172,4 +172,28 @@ test("a lost grant write is detected before issuing an OAuth redirect",async()=>
   const response=await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},{Origin:BASE});
   assert.equal(response.status,503);
   assert.equal((await response.json()).reason,"grant_not_readable");
+});
+
+test("owner key errors distinguish format and mismatch without revealing values; whitespace paste succeeds",async()=>{
+  const {env,call,form}=fixture();
+  const verifier=code();
+  const params={client_id:"quest-assistant-chatgpt",response_type:"code",redirect_uri:REDIRECT,resource:RESOURCE,scope:"quest.control",code_challenge_method:"S256",code_challenge:await digest(verifier),state:"owner-input-test"};
+  const page=await call("/oauth/authorize?"+new URLSearchParams(params));
+  assert.equal(page.status,200);
+  const body=await page.text();
+  assert.match(body,/Authorization protocol 0.3.5/);
+  assert.doesNotMatch(body,/maxlength=43/);
+  const tx=body.match(/name=tx value='(v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+)'/)[1];
+  const submit=owner=>form("/oauth/authorize",{tx,owner},{Origin:BASE});
+  for(const [owner,reason] of [[env.OWNER_KEY.slice(0,42),"owner_key_invalid_format"],[env.OWNER_KEY+"x","owner_key_invalid_format"],[env.OWNER_KEY.slice(0,20)+" "+env.OWNER_KEY.slice(20),"owner_key_invalid_format"],[code(),"owner_key_mismatch"],[env.DEVICE_KEY,"owner_key_mismatch"]]){
+    const r=await submit(owner);
+    assert.equal(r.status,403);
+    const html=await r.text();
+    assert.match(html,new RegExp(reason));
+    assert.equal(html.includes(owner),false);
+    assert.equal(html.includes(env.OWNER_KEY),false);
+    assert.equal(html.includes(env.DEVICE_KEY),false);
+    assert.equal(html.includes(env.OAUTH_CLIENT_SECRET),false);
+  }
+  assert.equal((await submit("  "+env.OWNER_KEY+"\n")).status,303);
 });
