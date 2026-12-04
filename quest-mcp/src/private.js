@@ -28,7 +28,7 @@ function configurationStatus(e){
 const json=(v,status=200,extra={})=>Response.json(v,{status,headers:{"Cache-Control":"no-store",...extra}});
 const fail=(error,status=400)=>json({error},status);
 // Do not echo arbitrary incoming header values or any credential material.
-const originError=(request,stage)=>json({error:"invalid_origin",diagnosticVersion:"0.3.2",stage,origin:request.headers.get("Origin")===null?"missing":request.headers.get("Origin")==="null"?"opaque":"unexpected"},403);
+const originError=(request,stage)=>json({error:"invalid_origin",diagnosticVersion:"0.3.3",stage,origin:request.headers.get("Origin")===null?"missing":request.headers.get("Origin")==="null"?"opaque":"unexpected"},403);
 const bearer=r=>r.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1]??"";
 const equal=async(a,b)=>{const x=await digest(a),y=await digest(b);let diff=0;for(let i=0;i<x.length;i++)diff|=x.charCodeAt(i)^y.charCodeAt(i);return diff===0;};
 const epoch=e=>digest(e.OWNER_KEY+"."+e.OAUTH_CLIENT_SECRET+"."+e.DEVICE_KEY);
@@ -78,8 +78,8 @@ async function authorize(request,e,url){
       !scope||!p.get("state")||p.get("state").length>1024)return fail("invalid_request");
     const tx=code();
     const r=await rpc(e,"auth-start",{hash:await digest(tx),epoch:await epoch(e),state:p.get("state"),redirect:REDIRECT,resource:RESOURCE,challenge:p.get("code_challenge"),scope});
-    if(!r.ok)return fail("authorization_unavailable",503);
-    return html("<h1>Connect your Quest Assistant</h1><p>Authorize the official ChatGPT plugin to request limited actions on your headset. Each command still requires local approval. No screen access is enabled.</p><p>Enter the OWNER_KEY you created in Cloudflare. Never enter your OpenAI password here.</p><form method=post action='/oauth/authorize'><input type=hidden name=tx value='"+tx+"'><label>Owner key <input type=password name=owner autocomplete=off required minlength=43 maxlength=43></label><button type=submit>Authorize</button></form>");
+    if(!r.ok)return fail(r.status===429?"authorization_capacity":"authorization_unavailable",r.status===429?429:503);
+    return html("<h1>Connect your Quest Assistant</h1><p>Authorize the official ChatGPT plugin to request limited actions on your headset. Each command still requires local approval. No screen access is enabled.</p><p>Enter the OWNER_KEY you created in Cloudflare. Never enter your OpenAI password here. This authorization request expires after ten minutes.</p><form method=post action='/oauth/authorize'><input type=hidden name=tx value='"+tx+"'><label>Owner key <input type=password name=owner autocomplete=off required minlength=43 maxlength=43></label><button type=submit>Authorize</button></form>");
   }
   if(request.method!=="POST")return fail("method_not_allowed",405);
   if(request.headers.get("Origin")!==BASE)return originError(request,"oauth_authorize_post");
@@ -87,7 +87,11 @@ async function authorize(request,e,url){
   if(!secretOK(tx)||!secretOK(owner)||!await equal(owner,e.OWNER_KEY))return html("<h1>Authorization denied</h1><p>Incorrect owner key. Use Back to retry or reconnect from ChatGPT.</p>",403);
   const grant=code();
   const r=await rpc(e,"auth-approve",{hash:await digest(tx),epoch:await epoch(e),codeHash:await digest(grant)});
-  if(!r.ok)return fail("invalid_or_expired_authorization");
+  if(!r.ok){
+    const allowed=["transaction_expired","transaction_missing_or_consumed","transaction_keys_changed","authorization_capacity"];
+    const reason=allowed.includes(r.data.error)?r.data.error:"authorization_unavailable";
+    return json({error:"invalid_or_expired_authorization",diagnosticVersion:"0.3.3",stage:"owner_authorization",reason,action:"Start a fresh connection in ChatGPT."},r.status===429?429:400);
+  }
   const callback=new URL(REDIRECT);callback.searchParams.set("code",grant);callback.searchParams.set("state",r.data.state);callback.searchParams.set("iss",BASE);
   return new Response(null,{status:303,headers:{Location:callback.toString(),"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
 }
@@ -170,7 +174,7 @@ export async function privateFetch(request,e){
     // The browser's unauthenticated GET is the only diagnostic surface. All
     // protected operations still fail closed with the existing generic error.
     if(path==="/device-mcp"&&request.method==="GET")
-      return json({error:"private_bridge_not_configured",diagnosticVersion:"0.3.2",...config},503);
+      return json({error:"private_bridge_not_configured",diagnosticVersion:"0.3.3",...config},503);
     return fail("private_bridge_not_configured",503);
   }
   try{

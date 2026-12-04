@@ -45,3 +45,41 @@ test("remote command needs live device and local approval; no replay",async()=>{
   await call("device-stop",{session});
   assert.equal((await call("mcp-status",auth)).body.headsetConnected,false);
 });
+
+test("multiple pending authorizations and grants are independent and single use",async()=>{
+  const {call,v}=fixture(),epoch="epoch";
+  const redirect="https://chatgpt.com/connector_platform_oauth_redirect",resource="https://example.test/device-mcp",scope="quest.control";
+  const a={hash:await digest(code()),epoch,challenge:await digest(code()),redirect,resource,scope,state:"first"};
+  const b={...a,hash:await digest(code()),challenge:await digest(code()),state:"second"};
+  const g1=await digest(code()),g2=await digest(code());
+  assert.equal((await call("auth-start",a)).status,200);
+  assert.equal((await call("auth-start",b)).status,200);
+  assert.equal((await call("auth-approve",{hash:a.hash,epoch:"rotated",codeHash:g1})).body.error,"transaction_keys_changed");
+  assert.equal((await call("auth-approve",{hash:a.hash,epoch,codeHash:g1})).body.state,"first");
+  assert.equal((await call("auth-approve",{hash:b.hash,epoch,codeHash:g2})).body.state,"second");
+  assert.equal((await call("auth-approve",{hash:a.hash,epoch,codeHash:g1})).body.error,"transaction_missing_or_consumed");
+  const exchange=(source,hash)=>({...source,hash,access:code(),refresh:null});
+  assert.equal((await call("auth-exchange",exchange(b,g1))).status,400);
+  assert.equal((await call("auth-exchange",exchange(a,g1))).status,200);
+  assert.equal((await call("auth-exchange",exchange(a,g1))).status,400);
+  assert.equal((await call("auth-exchange",exchange(b,g2))).status,200);
+  assert.equal(Object.keys(v.get("auth").transactions).length,0);
+  assert.equal(Object.keys(v.get("auth").grants).length,0);
+});
+test("expired requests are refused and active requests are not overwritten at capacity",async()=>{
+  const {call,v}=fixture();
+  const entry={hash:code(),epoch:"epoch",expires:Date.now()-1};
+  v.set("auth",{transactions:{[entry.hash]:entry}});
+  assert.equal((await call("auth-approve",{hash:entry.hash,epoch:"epoch",codeHash:code()})).body.error,"transaction_expired");
+  const rows={};
+  for(let i=0;i<64;i++){const hash=code();rows[hash]={hash,epoch:"epoch",expires:Date.now()+60000};}
+  v.set("auth",{transactions:rows});
+  assert.equal((await call("auth-start",{hash:code(),epoch:"epoch"})).status,429);
+  assert.equal(Object.keys(v.get("auth").transactions).length,64);
+});
+test("unexpired singleton authorization state migrates safely",async()=>{
+  const {call,v}=fixture(),hash=code();
+  v.set("auth",{tx:{hash,epoch:"epoch",state:"legacy",expires:Date.now()+60000}});
+  assert.equal((await call("auth-approve",{hash,epoch:"epoch",codeHash:code()})).body.state,"legacy");
+  assert.equal(v.get("auth").tx,undefined);
+});

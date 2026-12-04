@@ -5,6 +5,9 @@ export const LEASE_MS = 20000;
 export const COMMAND_MS = 60000;
 export const ACCESS_MS = 3600000;
 export const REFRESH_MS = 7 * 24 * 3600000;
+export const AUTH_REQUEST_MS = 10 * 60 * 1000;
+const AUTH_GRANT_MS = 120000;
+const MAX_PENDING = 64;
 export const code = () => {
   const b = crypto.getRandomValues(new Uint8Array(32));
   return btoa(String.fromCharCode(...b)).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
@@ -23,6 +26,29 @@ export function validCommand(type,value){
 }
 const error=(error,status=400)=>({status,body:{error}});
 const ok=body=>({status:200,body});
+// Track concurrent OAuth browser transactions by the SHA-256 hash of their opaque ID.
+// The same applies to single-use grants, so another authorization cannot overwrite them.
+// Retain the old singleton data on upgrade if it has not expired.
+function pruneAuth(a,t){
+  let changed=false;
+  for(const [oldKey,mapKey] of [["tx","transactions"],["grant","grants"]]){
+    if(a[oldKey]){
+      const old=a[oldKey];
+      if(idOK(old.hash)&&old.expires>t){
+        a[mapKey]??={};
+        a[mapKey][old.hash]??=old;
+      }
+      delete a[oldKey];changed=true;
+    }
+    if(a[mapKey]){
+      for(const [hash,record] of Object.entries(a[mapKey])){
+        if(record.expires<=t){delete a[mapKey][hash];changed=true;}
+      }
+    }
+  }
+  if(a.tokens&&a.tokens.refreshExpires<=t){delete a.tokens;changed=true;}
+  return changed;
+}
 
 export class BridgeState {
   constructor(ctx){ this.storage=ctx.storage; }
@@ -35,10 +61,8 @@ export class BridgeState {
     const out=await this.storage.transaction(async tx=>{
       const a=(await tx.get("auth")) ?? {};
       const d=(await tx.get("device")) ?? {};
-      let authChanged=false,deviceChanged=false;
-      if(a.tx&&a.tx.expires<=t){delete a.tx;authChanged=true;}
-      if(a.grant&&a.grant.expires<=t){delete a.grant;authChanged=true;}
-      if(a.tokens&&a.tokens.refreshExpires<=t){delete a.tokens;authChanged=true;}
+      const priorTransaction=idOK(p.hash)?(a.transactions?.[p.hash]??(a.tx?.hash===p.hash?a.tx:null)):null;
+      let authChanged=pruneAuth(a,t),deviceChanged=false;
       if(d.session&&!live(d.session,t)){
         delete d.session;deviceChanged=true;
         if(d.job&&["pending","claimed"].includes(d.job.status)){d.job=done(d.job,"session_ended",t);deviceChanged=true;}
@@ -54,20 +78,38 @@ export class BridgeState {
       const tokenSet=()=>{a.tokens={access:p.access,refresh:p.refresh,scope:p.scope,epoch:p.epoch,
         accessExpires:t+ACCESS_MS,refreshExpires:p.refresh?t+REFRESH_MS:t+ACCESS_MS};authChanged=true;};
       switch(path){
-        case "auth-start":
-          a.tx={...p,expires:t+300000};authChanged=true;r=ok({});break;
-        case "auth-approve":
-          if(!a.tx||a.tx.hash!==p.hash||a.tx.epoch!==p.epoch){r=error("invalid_request");break;}
-          a.grant={...a.tx,hash:p.codeHash,expires:t+120000};
-          delete a.tx;authChanged=true;r=ok({state:a.grant.state,redirect:a.grant.redirect});break;
-        case "auth-exchange":
-          if(!a.grant||a.grant.hash!==p.hash||a.grant.epoch!==p.epoch||a.grant.challenge!==p.challenge||
-            a.grant.redirect!==p.redirect||a.grant.resource!==p.resource){r=error("invalid_grant");break;}
-          if(a.grant.scope!==p.scope){r=error("invalid_scope");break;}
-          delete a.grant;tokenSet();r=ok({});break;
-        case "auth-grant-scope":
-          if(!a.grant||a.grant.hash!==p.hash||a.grant.epoch!==p.epoch){r=error("invalid_grant");break;}
-          r=ok({scope:a.grant.scope});break;
+        case "auth-start": {
+          if(!idOK(p.hash)){r=error("invalid_request");break;}
+          a.transactions??={};
+          if(Object.hasOwn(a.transactions,p.hash)){r=error("invalid_request");break;}
+          if(Object.keys(a.transactions).length>=MAX_PENDING){r=error("authorization_capacity",429);break;}
+          a.transactions[p.hash]={...p,expires:t+AUTH_REQUEST_MS};
+          authChanged=true;r=ok({});break;
+        }
+        case "auth-approve": {
+          const pending=idOK(p.hash)?a.transactions?.[p.hash]:null;
+          if(!pending){r=error(priorTransaction?.expires<=t?"transaction_expired":"transaction_missing_or_consumed");break;}
+          if(pending.epoch!==p.epoch){r=error("transaction_keys_changed");break;}
+          if(!idOK(p.codeHash)){r=error("invalid_request");break;}
+          a.grants??={};
+          if(Object.hasOwn(a.grants,p.codeHash)){r=error("invalid_request");break;}
+          if(Object.keys(a.grants).length>=MAX_PENDING){r=error("authorization_capacity",429);break;}
+          a.grants[p.codeHash]={...pending,hash:p.codeHash,expires:t+AUTH_GRANT_MS};
+          delete a.transactions[p.hash];
+          authChanged=true;r=ok({state:pending.state,redirect:pending.redirect});break;
+        }
+        case "auth-exchange": {
+          const grant=idOK(p.hash)?a.grants?.[p.hash]:null;
+          if(!grant||grant.epoch!==p.epoch||grant.challenge!==p.challenge||
+            grant.redirect!==p.redirect||grant.resource!==p.resource){r=error("invalid_grant");break;}
+          if(grant.scope!==p.scope){r=error("invalid_scope");break;}
+          delete a.grants[p.hash];tokenSet();r=ok({});break;
+        }
+        case "auth-grant-scope": {
+          const grant=idOK(p.hash)?a.grants?.[p.hash]:null;
+          if(!grant||grant.epoch!==p.epoch){r=error("invalid_grant");break;}
+          r=ok({scope:grant.scope});break;
+        }
         case "auth-refresh":
           if(!a.tokens||a.tokens.epoch!==p.epoch||a.tokens.refresh!==p.hash||!a.tokens.refresh||a.tokens.refreshExpires<=t){r=error("invalid_grant");break;}
           if(a.tokens.scope!==p.scope){r=error("invalid_scope");break;}
@@ -130,7 +172,7 @@ export class BridgeState {
       return r;
     });
     // Cleanup even when no subsequent requests are made. A short alarm only while state is active.
-    if(path==="mcp-command"||path==="device-start"||path==="auth-start"||path==="auth-approve"){
+    if(out.status===200&&["mcp-command","device-start","auth-start","auth-approve","auth-exchange","auth-refresh"].includes(path)){
       const alarm=await this.storage.getAlarm();
       if(alarm===null||alarm>t+60000)await this.storage.setAlarm(t+60000);
     }
@@ -140,10 +182,7 @@ export class BridgeState {
     const t=now();
     const next=await this.storage.transaction(async tx=>{
       const a=(await tx.get("auth"))??{},d=(await tx.get("device"))??{};
-      let changedA=false,changedD=false;
-      if(a.tx&&a.tx.expires<=t){delete a.tx;changedA=true;}
-      if(a.grant&&a.grant.expires<=t){delete a.grant;changedA=true;}
-      if(a.tokens&&a.tokens.refreshExpires<=t){delete a.tokens;changedA=true;}
+      let changedA=pruneAuth(a,t),changedD=false;
       if(d.session&&!live(d.session,t)){delete d.session;changedD=true;
         if(d.job&&["pending","claimed"].includes(d.job.status)){d.job=done(d.job,"session_ended",t);changedD=true;}}
       if(d.job&&d.job.expires<=t){
@@ -152,7 +191,7 @@ export class BridgeState {
       }
       if(changedA)await tx.put("auth",a);
       if(changedD)await tx.put("device",d);
-      return Math.min(a.tx?.expires??Infinity,a.grant?.expires??Infinity,a.tokens?.refreshExpires??Infinity,
+      return Math.min(...Object.values(a.transactions??{}).map(x=>x.expires),...Object.values(a.grants??{}).map(x=>x.expires),a.tokens?.refreshExpires??Infinity,
         d.session?Math.min(d.session.expires,d.session.seen+LEASE_MS):Infinity,d.job?.expires??Infinity);
     });
     if(Number.isFinite(next))await this.storage.setAlarm(Math.max(t+1000,next));
