@@ -279,7 +279,7 @@ class PanelActivity : Activity() {
     }
     private fun refreshShellStatus(){
         if(!::shellControl.isInitialized)return
-        shellStatusView?.text=shellControl.status()+
+        shellStatusView?.text=(if(LocalWirelessAdb.ready(session.nativePermissionEpoch))"Wireless ADB: Ready — verified local shell." else if(LocalWirelessAdb.paired(session.nativePermissionEpoch))"Wireless ADB: paired, not connected.\n"+shellControl.status() else shellControl.status())+
             if(!session.shellToolsAllowed)"\nSession Shizuku permission is OFF." else
                 if(session.allActionsPreauthorized)"\nSession actions pre-authorized." else "\nIndividual force-stop approval required."
     }
@@ -297,6 +297,7 @@ class PanelActivity : Activity() {
                 session.report("Android Developer Options are not exposed on this headset. Use the authorized USB debugging setup if available.")
                 return
             }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
             startActivity(intent)
         }catch(_:Exception){
             session.report("Horizon OS did not allow Android Developer Options to open. Use authorized USB debugging instead.")
@@ -319,17 +320,31 @@ class PanelActivity : Activity() {
                 failure("Android Settings App Info is not exposed on this firmware. Use authorized USB debugging to start Shizuku.")
                 return
             }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
             startActivity(intent)
         }catch(_:Exception){
             failure("Horizon OS rejected the Android Settings App Info shortcut. No settings were changed.")
         }
+    }
+    private fun openWirelessPairing(){
+        if(session.busy)return
+        if(!session.shellToolsAllowed){shellDialog?.dismiss();sessionSettings(false);return}
+        try{
+            stopListening()
+            shellDialog?.dismiss()
+            startActivity(Intent(this,WirelessAdbActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT))
+        }catch(_:Exception){session.report("Wireless ADB pairing panel could not open.")}
     }
     private fun showShellControl(){
         if(shellDialog?.isShowing==true){refreshShellStatus();return}
         val content=column()
         shellStatusView=label(shellControl.status(),16f)
         content.addView(shellStatusView)
-        content.addView(label("1. Install/open official Shizuku. 2. Start its service using authorized wireless or USB debugging. 3. Enable Shizuku in Permissions (or Allow all). 4. Connect and grant the official Shizuku permission. Return here; the connection continues automatically.",14f,soft))
+        content.addView(action("Wireless ADB pairing"){openWirelessPairing()})
+        content.addView(label("Direct, local pairing without a computer or Shizuku. Keep the Android pairing-code dialog visible in a separate panel. Pairing authorization lasts for this session.",13f,soft))
+        content.addView(action("Disconnect wireless ADB"){LocalWirelessAdb.disconnect();session.report("Wireless authorization forgotten. Remove the paired device in Android Settings to revoke its OS-side key.");refreshShellStatus()})
+        content.addView(label("Optional Shizuku fallback: 1. Install/open official Shizuku. 2. Start its service using authorized wireless or USB debugging. 3. Enable Shizuku in Permissions (or Allow all). 4. Connect and grant the official Shizuku permission. Return here; the connection continues automatically.",14f,soft))
         content.addView(label("Only the restricted non-system app force-stop tool is supported. No arbitrary shell, root, input injection or screen capture. The service is released while this panel is inactive and reconnects on return if you requested it in this session. Force-stop may lose unsaved work.",13f,soft))
         content.addView(action("Open Android Settings App Info"){openAndroidSettingsAppInfo()})
         content.addView(label("If Developer Options says Please enable Developer, open Settings App Info, choose Open, then look for About Headset and Build number. Android's Developer Options must be enabled by you. This does not change settings or request root.",13f,soft))
@@ -373,7 +388,7 @@ class PanelActivity : Activity() {
         titleLine.text=session.activeTitle()
         nativeButton.text=if(session.nativeToolsAllowed)"Native AI tools: "+(if(session.nativeConfirmEach)"Ask" else "Session allowed") else "Native AI tools: Off"
         nativeButton.isEnabled=!session.busy
-        shellButton.text=if(!session.shellToolsAllowed)"Shizuku: permission off" else if(shellControl.ready())"Shizuku: Ready" else "Shizuku: Connect"
+        shellButton.text=if(!session.shellToolsAllowed)"Device control: permission off" else if(LocalWirelessAdb.ready(session.nativePermissionEpoch))"Wireless ADB: Ready" else if(shellControl.ready())"Shizuku: Ready" else "Device control: Connect"
         refreshShellStatus()
         shellButton.isEnabled=!session.busy
         val profile=session.account
@@ -569,7 +584,7 @@ class PanelActivity : Activity() {
                     voice.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
                     apps.isChecked,voice.isChecked,false,shell.isChecked,voice.isChecked,master.isChecked)
                 if(master.isChecked)force.isChecked=false
-                if(!session.shellToolsAllowed)shellControl.disconnect()
+                if(!session.shellToolsAllowed){shellControl.disconnect();LocalWirelessAdb.disconnect()}
                 voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
                 if(voice.isChecked){
                     if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)

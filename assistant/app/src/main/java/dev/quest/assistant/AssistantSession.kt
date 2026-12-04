@@ -266,6 +266,7 @@ internal object AssistantSession {
     }
     fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){setVoiceMode(allowed)}
     fun endOperationalSession(){
+        LocalWirelessAdb.disconnect()
         policy=null;roomAllowed=false;installedAppsAllowed=false;nativeConfirmEach=true;allActionsPreauthorized=false
         voiceModeActive=false;voiceSystemFallback=false;shellToolsAllowed=false;nativePermissionEpoch++
         restoreOrdinaryPreferences();changed()

@@ -34,6 +34,8 @@ jobs:
           key: quiet-model-${{ hashFiles('assistant/scripts/prepare-quiet-speech.sh') }}
       - name: Prepare pinned offline speech engine and English model
         run: bash assistant/scripts/prepare-quiet-speech.sh
+      - name: Prepare pinned local ADB pairing sources
+        run: bash assistant/scripts/prepare-wireless-adb.sh
       - name: Compile, test, lint and package
         run: gradle -p assistant --no-daemon --build-cache :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
       - name: Upload diagnostics

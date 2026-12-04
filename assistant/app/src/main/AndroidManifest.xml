@@ -46,6 +46,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".WirelessAdbActivity" android:exported="false" android:resizeableActivity="true" android:taskAffinity="dev.quest.assistant.wireless" android:windowSoftInputMode="adjustResize" android:excludeFromRecents="true">
+            <layout android:defaultHeight="680dp" android:defaultWidth="520dp"/>
+        </activity>
         <activity android:name=".RoomActivity" android:exported="true" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" android:launchMode="singleTask" android:configChanges="screenSize|screenLayout|orientation|keyboardHidden|keyboard|navigation|uiMode" android:taskAffinity="dev.quest.assistant.room">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

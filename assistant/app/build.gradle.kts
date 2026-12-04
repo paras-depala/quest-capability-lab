@@ -8,12 +8,14 @@ android {
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     sourceSets.getByName("main").assets.srcDir(rootProject.layout.buildDirectory.dir("offline-speech/assets"))
+    sourceSets.getByName("main").java.srcDir(rootProject.layout.buildDirectory.dir("wireless-adb/java"))
+    sourceSets.getByName("main").assets.srcDir(rootProject.layout.buildDirectory.dir("wireless-adb/assets"))
     defaultConfig {
         applicationId = "dev.quest.assistant"
         minSdk = 34
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.8.4"
+        versionCode = 15
+        versionName = "0.9.0"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"); targets += "questquiet" } }
     }
@@ -22,7 +24,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    packaging { resources.excludes.add("META-INF/LICENSE") }
+    packaging { resources.excludes.addAll(listOf("META-INF/LICENSE","META-INF/NOTICE","META-INF/versions/9/OSGI-INF/MANIFEST.MF","META-INF/versions/9/module-info.class")) }
 }
 dependencies {
     val sdk = "0.15.0"
@@ -33,6 +35,10 @@ dependencies {
     implementation("com.meta.spatial:meta-spatial-sdk-mruk:$sdk")
     implementation("com.meta.spatial:meta-spatial-sdk-physics:$sdk")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation(project(":spake2"))
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.87")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.87")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")

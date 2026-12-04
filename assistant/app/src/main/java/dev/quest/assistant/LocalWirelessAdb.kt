@@ -1,0 +1,200 @@
+package dev.quest.assistant
+
+import android.os.SystemClock
+import io.github.muntashirakon.adb.PairingConnectionCtx
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.conscrypt.Conscrypt
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.math.BigInteger
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.Date
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509ExtendedKeyManager
+import javax.net.ssl.X509TrustManager
+
+/** Private, local-only wireless debugging transport. No generic shell API is exposed to callers. */
+internal object LocalWirelessAdb {
+    private const val HOST="127.0.0.1"
+    private data class Identity(val key:KeyPair,val cert:X509Certificate)
+    private data class Grant(val identity:Identity,val epoch:Long,val port:Int?)
+    @Volatile private var grant:Grant?=null
+    private val lock=Any()
+    private var generation=0L
+    private fun freshIdentity():Identity {
+        val key=KeyPairGenerator.getInstance("RSA").apply{initialize(2048)}.generateKeyPair()
+        val subject=X500Name("CN=Quest Assistant")
+        val now=System.currentTimeMillis()
+        val builder=JcaX509v3CertificateBuilder(subject,BigInteger(128,SecureRandom()).abs().add(BigInteger.ONE),
+            Date(now-60_000),Date(now+86_400_000L),subject,key.public)
+        val certificate=JcaX509CertificateConverter().getCertificate(builder.build(
+            JcaContentSignerBuilder("SHA256withRSA").build(key.private)))
+        return Identity(key,certificate)
+    }
+    fun paired(epoch:Long)=grant?.epoch==epoch
+    fun ready(epoch:Long)=grant?.let{it.epoch==epoch&&it.port!=null}==true
+    fun disconnect(){
+        synchronized(lock){generation++;grant=null}
+    }
+    fun pair(port:Int,code:CharArray,epoch:Long,cancelled:AtomicBoolean):Boolean {
+        require(port in 1..65535&&code.size==6&&code.all{it in '0'..'9'})
+        val ticket=synchronized(lock){++generation;grant=null;generation}
+        val identity=freshIdentity()
+        try{
+            if(cancelled.get())return false
+            val bytes=ByteArray(code.size){code[it].code.toByte()}
+            try{
+                PairingConnectionCtx(HOST,port,bytes,identity.key.private,identity.cert,"Quest Assistant").use{it.start()}
+            }finally{bytes.fill(0)}
+            synchronized(lock){
+                if(cancelled.get()||generation!=ticket)return false
+                grant=Grant(identity,epoch,null)
+            }
+            return true
+        }finally{code.fill('\u0000')}
+    }
+    fun connect(port:Int,epoch:Long,cancelled:AtomicBoolean):Boolean {
+        require(port in 1..65535)
+        val current=grant?.takeIf{it.epoch==epoch}?:return false
+        val result=execute(current.identity,port,Operation.Check,cancelled)
+        synchronized(lock){
+            if(grant!==current||cancelled.get())return false
+            if(result.exit==0&&result.stdout.trim()=="2000"){grant=current.copy(port=port);return true}
+            return false
+        }
+    }
+    fun forceStop(target:String,epoch:Long,cancelled:AtomicBoolean):ActionResult {
+        if(!ShellAppPolicy.allowedName(target))return ActionResult("rejected","Protected or invalid target.")
+        val current=grant?.takeIf{it.epoch==epoch&&it.port!=null}
+            ?:return ActionResult("unavailable","Wireless ADB is not connected for this session.")
+        if(cancelled.get())return ActionResult("cancelled","Stopped before dispatch.")
+        return try{
+            // Fresh TLS connection and shell UID verification before the fixed operation.
+            val check=execute(current.identity,current.port!!,Operation.Check,cancelled)
+            if(check.exit!=0||check.stdout.trim()!="2000"||grant!==current||cancelled.get())
+                return ActionResult("unavailable","ADB shell identity or session no longer valid.")
+            val outcome=execute(current.identity,current.port,Operation.Stop(target),cancelled)
+            if(outcome.exit==0)ActionResult("executed","Android accepted the force-stop command for "+target+". Window disappearance is not independently verified.")
+            else ActionResult("failed","Android rejected force-stop (exit "+outcome.exit+").")
+        }catch(_:Exception){
+            synchronized(lock){if(grant===current)grant=current.copy(port=null)}
+            ActionResult("unconfirmed","Wireless debugging disconnected or the command result could not be confirmed. Check the app before retrying.")
+        }
+    }
+    private sealed class Operation{
+        data object Check:Operation()
+        data class Stop(val target:String):Operation()
+        fun destination()=when(this){
+            Check->"shell,v2,raw:id -u"
+            is Stop->{require(ShellAppPolicy.allowedName(target));"shell,v2,raw:am force-stop --user 0 "+target}
+        }
+    }
+    private data class Outcome(val exit:Int,val stdout:String)
+    private data class Packet(val command:Int,val arg0:Int,val arg1:Int,val payload:ByteArray)
+    private fun tag(value:String)=ByteBuffer.wrap(value.toByteArray(Charsets.US_ASCII)).order(ByteOrder.LITTLE_ENDIAN).int
+    private val CNXN=tag("CNXN")
+    private val STLS=tag("STLS")
+    private val OPEN=tag("OPEN")
+    private val OKAY=tag("OKAY")
+    private val WRTE=tag("WRTE")
+    private val CLSE=tag("CLSE")
+    private const val MAX_PACKET=1024*1024
+    private fun checkLive(cancelled:AtomicBoolean,deadline:Long){
+        if(cancelled.get()||SystemClock.elapsedRealtime()>deadline)throw IOException("Local ADB cancelled or timed out")
+    }
+    private fun write(out:DataOutputStream,cmd:Int,a:Int,b:Int,bytes:ByteArray=byteArrayOf()){
+        require(bytes.size<=MAX_PACKET)
+        val sum=bytes.sumOf{it.toInt() and 255}
+        out.write(ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(cmd).putInt(a).putInt(b).putInt(bytes.size).putInt(sum).putInt(cmd.inv()).array())
+        out.write(bytes);out.flush()
+    }
+    private fun read(input:DataInputStream):Packet{
+        val header=ByteArray(24);input.readFully(header)
+        val data=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        val cmd=data.int;val a=data.int;val b=data.int;val size=data.int;val checksum=data.int;val magic=data.int
+        if(magic!=cmd.inv()||size !in 0..MAX_PACKET)throw IOException("Invalid ADB packet")
+        val payload=ByteArray(size);input.readFully(payload)
+        if(checksum!=0&&checksum!=payload.sumOf{it.toInt() and 255})throw IOException("ADB checksum mismatch")
+        return Packet(cmd,a,b,payload)
+    }
+    // Wireless ADB pairs the client through PAKE and uses a self-signed daemon
+    // certificate. Never use this trust policy outside the fixed loopback socket.
+    private fun tls(identity:Identity):SSLContext {
+        val km=object:X509ExtendedKeyManager(){
+            override fun getClientAliases(type:String?,issuers:Array<out Principal>?)=arrayOf("adb")
+            override fun chooseClientAlias(types:Array<out String>?,issuers:Array<out Principal>?,socket:Socket?)="adb"
+            override fun getServerAliases(type:String?,issuers:Array<out Principal>?):Array<String>?=null
+            override fun chooseServerAlias(type:String?,issuers:Array<out Principal>?,socket:Socket?):String?=null
+            override fun getCertificateChain(alias:String?)=if(alias=="adb")arrayOf(identity.cert)else null
+            override fun getPrivateKey(alias:String?):PrivateKey?=if(alias=="adb")identity.key.private else null
+        }
+        val trust=object:X509TrustManager{
+            override fun getAcceptedIssuers()=emptyArray<X509Certificate>()
+            override fun checkClientTrusted(chain:Array<out X509Certificate>?,authType:String?){throw java.security.cert.CertificateException("Client mode only")}
+            @android.annotation.SuppressLint("TrustAllX509TrustManager")
+            override fun checkServerTrusted(chain:Array<out X509Certificate>?,authType:String?){
+                if(chain.isNullOrEmpty())throw java.security.cert.CertificateException("Missing daemon certificate")
+                chain[0].checkValidity()
+            }
+        }
+        return SSLContext.getInstance("TLSv1.3",Conscrypt.newProvider()).apply{init(arrayOf(km),arrayOf(trust),SecureRandom())}
+    }
+    private fun execute(identity:Identity,port:Int,op:Operation,cancelled:AtomicBoolean):Outcome{
+        val deadline=SystemClock.elapsedRealtime()+20_000L
+        checkLive(cancelled,deadline)
+        Socket().use{socket->
+            socket.connect(InetSocketAddress(HOST,port),4000);socket.soTimeout=5000;socket.tcpNoDelay=true
+            val input=DataInputStream(socket.getInputStream());val output=DataOutputStream(socket.getOutputStream())
+            write(output,CNXN,0x01000001,MAX_PACKET,"host::features=shell_v2;\u0000".toByteArray(Charsets.US_ASCII))
+            val start=read(input)
+            if(start.command!=STLS)throw IOException("Wireless TLS required; legacy ADB rejected")
+            write(output,STLS,0x01000000,0)
+            (tls(identity).socketFactory.createSocket(socket,HOST,port,true) as SSLSocket).use{secure->
+                secure.soTimeout=5000;secure.enabledProtocols=arrayOf("TLSv1.3");secure.startHandshake()
+                val i=DataInputStream(secure.inputStream);val o=DataOutputStream(secure.outputStream)
+                checkLive(cancelled,deadline)
+                val cnxn=read(i)
+                if(cnxn.command!=CNXN)throw IOException("Authenticated ADB connection not confirmed")
+                checkLive(cancelled,deadline)
+                write(o,OPEN,1,0,(op.destination()+"\u0000").toByteArray(Charsets.UTF_8))
+                val okay=read(i)
+                if(okay.command!=OKAY||okay.arg1!=1||okay.arg0<=0)throw IOException("Shell service not opened")
+                val remote=okay.arg0
+                val parser=ShellV2Result()
+                while(true){
+                    checkLive(cancelled,deadline)
+                    val packet=read(i)
+                    if(packet.arg0!=remote||packet.arg1!=1)throw IOException("Unexpected ADB stream")
+                    when(packet.command){
+                        WRTE->{
+                            parser.accept(packet.payload)
+                            write(o,OKAY,1,remote)
+                            parser.exit?.let{code->
+                                runCatching{write(o,CLSE,1,remote)}
+                                return Outcome(code,parser.stdout())
+                            }
+                        }
+                        CLSE->throw IOException("Shell closed before exit status")
+                        else->throw IOException("Unexpected ADB packet")
+                    }
+                }
+            }
+        }
+    }
+}

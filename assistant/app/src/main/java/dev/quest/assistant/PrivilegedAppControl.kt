@@ -64,7 +64,8 @@ internal class PrivilegedAppControl(private val activity:Activity,private val pe
             activity.startActivity(target)
         }catch(_:Exception){report("Open Shizuku manually from the headset app library.")}
     }
-    fun ready():Boolean=remote?.isBinderAlive==true&&runCatching{
+    fun ready():Boolean=permitted()&&(LocalWirelessAdb.ready(AssistantSession.nativePermissionEpoch)||shizukuReady())
+    private fun shizukuReady():Boolean=remote?.isBinderAlive==true&&runCatching{
         Shizuku.pingBinder()&&Shizuku.getUid()==2000&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
     fun status():String=try{
@@ -75,7 +76,7 @@ internal class PrivilegedAppControl(private val activity:Activity,private val pe
             Shizuku.getVersion()<13->"Shizuku API 13 or newer is required."
             awaitingPermission->"Waiting for your Shizuku permission decision."
             Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED->"Shizuku is running. Grant Quest Assistant permission."
-            ready()->"Ready — restricted ADB-shell app control is connected for this foreground panel."
+            shizukuReady()->"Ready — restricted Shizuku app control is connected for this foreground panel."
             connecting->"Connecting to the local restricted service."
             else->"Shizuku is available. The restricted service is not connected."
         }
@@ -102,7 +103,7 @@ internal class PrivilegedAppControl(private val activity:Activity,private val pe
                 }else report(status())
                 return
             }
-            if(ready()||connecting){report(status());return}
+            if(shizukuReady()||connecting){report(status());return}
             awaitingPermission=false
             releaseTransport()
             val ticket=epoch.incrementAndGet()
@@ -159,6 +160,18 @@ internal class PrivilegedAppControl(private val activity:Activity,private val pe
         }finally{request.recycle();reply.recycle()}
     }
     fun forceStop(target:String,cancelled:AtomicBoolean,complete:(ActionResult)->Unit){
+        val currentEpoch=AssistantSession.nativePermissionEpoch
+        if(permitted()&&LocalWirelessAdb.ready(currentEpoch)){
+            if(!ShellAppPolicy.allowedName(target)||cancelled.get()){
+                complete(ActionResult("rejected","Invalid or cancelled target."));return
+            }
+            worker.execute{
+                val result=if(cancelled.get()||!LocalWirelessAdb.ready(currentEpoch))ActionResult("cancelled","Wireless authorization ended.")
+                    else LocalWirelessAdb.forceStop(target,currentEpoch,cancelled)
+                ui.post{complete(result)}
+            }
+            return
+        }
         val binder=remote
         val ticket=epoch.get()
         if(!permitted()||!ready()||binder==null||!ShellAppPolicy.allowedName(target)||cancelled.get()){
