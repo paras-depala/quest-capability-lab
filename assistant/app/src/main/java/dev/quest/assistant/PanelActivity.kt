@@ -283,6 +283,25 @@ class PanelActivity : Activity() {
             if(!session.shellToolsAllowed)"\nSession Shizuku permission is OFF." else
                 if(session.allActionsPreauthorized)"\nSession actions pre-authorized." else "\nIndividual force-stop approval required."
     }
+    // Open an OS-owned developer settings screen only. Do not toggle settings,
+    // launch a private pairing activity, or grant debugging permission.
+    private fun openAndroidDeveloperOptions(){
+        if(!foreground)return
+        val packageName="com.android.settings"
+        val action=android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+        val args=Bundle().apply{putString(":settings:fragment_args_key","toggle_adb_wireless")}
+        val intent=Intent(action).setPackage(packageName).putExtra(":settings:show_fragment_args",args)
+        try{
+            val resolved=packageManager.resolveActivity(intent,PackageManager.ResolveInfoFlags.of(0L))?.activityInfo
+            if(resolved==null||!resolved.exported||resolved.packageName!=packageName){
+                session.report("Android Developer Options are not exposed on this headset. Use the authorized USB debugging setup if available.")
+                return
+            }
+            startActivity(intent)
+        }catch(_:Exception){
+            session.report("Horizon OS did not allow Android Developer Options to open. Use authorized USB debugging instead.")
+        }
+    }
     private fun showShellControl(){
         if(shellDialog?.isShowing==true){refreshShellStatus();return}
         val content=column()
@@ -290,6 +309,8 @@ class PanelActivity : Activity() {
         content.addView(shellStatusView)
         content.addView(label("1. Install/open official Shizuku. 2. Start its service using authorized wireless or USB debugging. 3. Enable Shizuku in Permissions (or Allow all). 4. Connect and grant the official Shizuku permission. Return here; the connection continues automatically.",14f,soft))
         content.addView(label("Only the restricted non-system app force-stop tool is supported. No arbitrary shell, root, input injection or screen capture. The service is released while this panel is inactive and reconnects on return if you requested it in this session. Force-stop may lose unsaved work.",13f,soft))
+        content.addView(action("Open Android Developer Options"){openAndroidDeveloperOptions()})
+        content.addView(label("If Wireless Debugging is missing from Quest settings, try this shortcut. It opens Android's own settings, if exposed by Horizon OS. You must enable and pair debugging yourself.",13f,soft))
         content.addView(action("Open Shizuku"){shellControl.openManager()})
         content.addView(action("Official Shizuku downloads"){openBrowser(Uri.parse("https://github.com/RikkaApps/Shizuku/releases"))})
         content.addView(action("Shizuku setup guide"){openBrowser(Uri.parse("https://shizuku.rikka.app/guide/setup/"))})

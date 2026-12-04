@@ -18,6 +18,7 @@
         <package android:name="moe.shizuku.privileged.api"/>
         <!-- Only discover public launcher activities and the documented Meta settings entry. -->
         <package android:name="com.oculus.vrshell"/>
+        <package android:name="com.android.settings"/>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="com.oculus.intent.category.VR_HOME_LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="com.oculus.intent.category.2D"/></intent>
