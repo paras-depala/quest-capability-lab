@@ -1,4 +1,4 @@
-# Quest Assistant v0.3
+# Quest Assistant v0.4
 
 A native, standalone Quest 3 / Quest 3S assistant. This is the actual application, not another diagnostic lab. Separate package ID: dev.quest.assistant. Earlier labs and evidence are untouched.
 
@@ -33,3 +33,12 @@ The callback no longer claims that sign-in is complete before token exchange, id
 ## v0.3 — private MCP pilot
 
 See ../quest-mcp/README.md for Cloudflare and OAuth setup. The panel has a Quest bridge button. Enter the DEVICE_KEY and explicitly enable a 10-minute visible-panel session. It polls every five seconds with TLS and does not persist the key. Each command needs a separate local approval and one-time server claim. Allowed commands display a message, select the local Chat or Work mode, or start the Android browser intent for one of three fixed sites. No background service, capture, camera, microphone, accessibility, input injection, arbitrary links, shell or purchase operations. Leaving the visible panel or disconnecting stops the local session. Actual device operation and Cloudflare/OAuth interoperability require live testing.
+
+
+## v0.4 — native agent pilot
+
+The windowed APK now optionally gives its existing direct ChatGPT-plan inference connection five native function tools in the quest namespace. Enable Native AI tools in Session permissions (off by default). Confirm every native action is on by default. To allow non-financial allowlisted actions without individual popups, deliberately select the optional request policy and uncheck the native confirmation option. The force-approval checkbox on a prompt overrides this. No Cloudflare/device key or custom MCP plugin is needed for native turns; the original separate MCP bridge remains available and always requires its own local approval.
+
+The tools read current battery/avatar/motion, display a plain-text message, select Chat/Work, open a fixed site (Android launch request only), or stop avatar motion. Native and MCP effects share the same main-thread action dispatcher. Only completed, validated function calls are considered. The model sees actual structured results through stateless Responses API continuation (store:false, stream:true, full returned items including encrypted reasoning replayed). Maximum four sequential device calls per user prompt; denied, failed, unconfirmed, malformed, replayed or unexpected calls stop the sequence. The app appends its own actual execution record to the final reply. Pause/stop/permission change blocks further effects. No auto-retry of device actions, no payment operations, no screen or camera monitoring, no arbitrary shell/URL/app input, no close-other-app capability. The app may finish reporting the result of an action already performed even if its panel has lost focus. Existing official ChatGPT project/history synchronization is unchanged and unavailable through the native API.
+
+Test: leave Quest bridge Off, enable native tools, confirm included plan usage settings, and submit "Read my actual headset battery percentage and avatar mode." Approve if asked; verify the local execution record. Then ask "Display the message Native agent online"; approve and observe the local dialog. Finally ask "Switch to the Work avatar, then tell me the active avatar." Verify the actual state and local record. Try denying a request; it must not retry. Try asking to close Stremio; it must explain that function is not supported. If the model/provider rejects the namespaced tool request, disable native tools to resume ordinary text-only conversation; no paid or alternate model fallback is used. Actual model compatibility, lifecycle behavior, and headset execution require device testing.

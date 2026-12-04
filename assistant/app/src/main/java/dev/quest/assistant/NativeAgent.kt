@@ -1,0 +1,174 @@
+package dev.quest.assistant
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** The only operations that may be proposed by the model. No arbitrary intents, URLs or code. */
+internal data class DeviceAction(val name:String,val value:String="")
+
+internal object DeviceTools {
+    const val NAMESPACE="quest"
+    val websites=mapOf("chatgpt" to "https://chatgpt.com/", "youtube" to "https://www.youtube.com/", "meta" to "https://www.meta.com/")
+    private val args=mapOf("get_status" to "", "show_message" to "message", "select_avatar" to "avatar",
+        "open_website" to "site", "stop_avatar_motion" to "")
+    fun valid(action:DeviceAction):Boolean=when(action.name){
+        "get_status","stop_avatar_motion"->action.value.isEmpty()
+        "show_message"->action.value.isNotBlank()&&action.value.length<=160&&
+            action.value.none{it.isISOControl()&&it!='\n'&&it!='\t'}
+        "select_avatar"->action.value in setOf("Chat","Work")
+        "open_website"->websites.containsKey(action.value)
+        else->false
+    }
+    fun bridgeAction(name:String,value:String):DeviceAction? =
+        DeviceAction(name,value).takeIf{it.name in setOf("show_message","select_avatar","open_website")&&valid(it)}
+
+    fun describe(action:DeviceAction):String=when(action.name){
+        "get_status"->"Read battery percentage, current avatar and its movement setting. No screen or account information."
+        "show_message"->"Display this message on your headset:\n\n"+action.value
+        "select_avatar"->"Select the "+action.value+" avatar mode."
+        "open_website"->"Open the following fixed website in the system browser:\n\n"+websites[action.value]
+        "stop_avatar_motion"->"Set avatar movement to Stationary."
+        else->"Unsupported action."
+    }
+    fun definitions():JSONArray {
+        fun schema(key:String="",values:List<String>?=null):JSONObject {
+            val props=JSONObject();val required=JSONArray()
+            if(key.isNotEmpty()){
+                val field=JSONObject().put("type","string")
+                if(values!=null)field.put("enum",JSONArray(values))
+                if(key=="message")field.put("description","Plain text of 1 to 160 characters.")
+                props.put(key,field);required.put(key)
+            }
+            return JSONObject().put("type","object").put("properties",props)
+                .put("required",required).put("additionalProperties",false)
+        }
+        fun tool(name:String,description:String,parameters:JSONObject)=JSONObject()
+            .put("type","function").put("name",name).put("description",description)
+            .put("parameters",parameters).put("strict",true)
+        val functions=JSONArray()
+            .put(tool("get_status","Read the actual headset battery percentage, active avatar, and movement preference. No screen or account data.",schema()))
+            .put(tool("show_message","Display a short plain-text message as a local dialog. Only call when the user requests a visible message.",schema("message")))
+            .put(tool("select_avatar","Select the local Chat or Work avatar. This is not official ChatGPT Work mode.",schema("avatar",listOf("Chat","Work"))))
+            .put(tool("open_website","Ask Android to open one of these fixed websites. Does not verify webpage loading. Cannot close other apps.",schema("site",websites.keys.toList())))
+            .put(tool("stop_avatar_motion","Set the local avatar movement preference to Stationary.",schema()))
+        return JSONArray().put(JSONObject().put("type","namespace").put("name",NAMESPACE)
+            .put("description","Explicitly permitted local Quest Assistant actions. No screen capture, arbitrary input, payments or application closing.")
+            .put("tools",functions))
+    }
+    fun parse(item:JSONObject):DeviceAction? {
+        if(item.optString("type")!="function_call")return null
+        val namespace=item.optString("namespace","")
+        val rawName=item.optString("name")
+        // Providers may omit the optional namespace field when the name is unique.
+        if(namespace.isNotEmpty()&&namespace!=NAMESPACE)return null
+        val name=if(namespace.isEmpty()&&rawName.startsWith("$NAMESPACE."))rawName.removePrefix("$NAMESPACE.") else rawName
+        if(!args.containsKey(name))return null
+        if(item.optBoolean("async",false))return null
+        if(item.optJSONObject("caller")?.optString("type")?.let{it!="direct"}==true)return null
+        val status=item.optString("status","")
+        if(status.isNotEmpty()&&status!="completed")return null
+        val raw=item.opt("arguments") as? String ?: return null
+        if(raw.length>2048)return null
+        val arguments=try{
+            val tokener=JSONTokener(raw)
+            val obj=tokener.nextValue() as? JSONObject ?: return null
+            if(tokener.nextClean()!='\u0000')return null
+            obj
+        }catch(_:Exception){return null}
+        val key=args.getValue(name)
+        val value=if(key.isEmpty()){
+            if(arguments.length()!=0)return null
+            ""
+        }else{
+            if(arguments.length()!=1||!arguments.has(key))return null
+            arguments.opt(key) as? String ?: return null
+        }
+        return DeviceAction(name,value).takeIf(::valid)
+    }
+}
+
+internal data class ActionResult(val status:String,val detail:String,val data:JSONObject?=null) {
+    fun json():JSONObject=JSONObject().put("status",status).put("detail",detail).also{data?.let{d->it.put("data",d)}}
+    val successful:Boolean get()=status=="executed"||status=="observed"
+    fun audit(action:DeviceAction):String {
+        val target=when(action.name){
+            "show_message"->" \""+action.value+"\""
+            "select_avatar","open_website"->" "+action.value
+            else->""
+        }
+        return action.name+target+": "+status+" — "+detail+(data?.let{" "+it.toString()} ?: "")
+    }
+}
+internal data class ModelTurn(val text:String,val output:JSONArray)
+internal data class AgentAnswer(val text:String,val hasToolResults:Boolean)
+internal fun interface NativeExecutor {
+    fun execute(action:DeviceAction,cancelled:AtomicBoolean):ActionResult
+}
+
+/**
+ * Stateless Responses API loop. Only completed output items are dispatched.
+ * All original output items, including encrypted reasoning, are replayed before
+ * the matching function_call_output. No automatic retry of effects.
+ */
+internal object NativeAgent {
+    const val MAX_ACTIONS=4
+    private val validId=Regex("^[A-Za-z0-9_.-]{1,64}$")
+    fun run(initial:JSONArray,cancelled:AtomicBoolean,request:(JSONArray)->ModelTurn,
+            executor:NativeExecutor,onStatus:(String)->Unit={}):AgentAnswer {
+        val input=JSONArray(initial.toString())
+        val usedIds=mutableSetOf<String>()
+        val audit=mutableListOf<String>()
+        fun result(text:String):AgentAnswer {
+            val appendix=if(audit.isEmpty())"" else "\n\nDevice execution record (generated locally):\n"+audit.joinToString("\n"){ "• "+it }
+            return AgentAnswer(text.ifBlank{"No final model text was returned."}+appendix,audit.isNotEmpty())
+        }
+        try{
+            for(round in 0..MAX_ACTIONS){
+                if(cancelled.get()){
+                    if(audit.isEmpty())throw IllegalStateException("Cancelled")
+                    return result("Stopped by you. The actions recorded below have not been undone.")
+                }
+                onStatus(if(round==0)"Native agent is reasoning…" else "Checking actual action result…")
+                val turn=request(input)
+                if(cancelled.get()){
+                    if(audit.isEmpty())throw IllegalStateException("Cancelled")
+                    return result("Stopped by you. The actions recorded below have not been undone.")
+                }
+                val calls=mutableListOf<JSONObject>()
+                for(i in 0 until turn.output.length()){
+                    val item=turn.output.optJSONObject(i) ?: return result("Stopped: invalid model output. No further actions were run.")
+                    when(item.optString("type")){
+                        "function_call"->calls.add(item)
+                        "reasoning","message"->Unit
+                        else->return result("Stopped: an unsupported model output was received. No further actions were run.")
+                    }
+                }
+                if(calls.isEmpty())return result(turn.text)
+                if(round>=MAX_ACTIONS)return result("Stopped at the per-request limit of $MAX_ACTIONS device calls. No further action was run.")
+                // Request sequential calls; if a provider returns a batch, fail closed.
+                if(calls.size!=1)return result("Stopped: the model proposed simultaneous device calls. No action in that batch was run.")
+                val call=calls.single()
+                val id=call.optString("call_id")
+                val action=DeviceTools.parse(call)
+                if(!validId.matches(id)||!usedIds.add(id)||action==null)
+                    return result("Stopped: a device call was invalid or repeated. No action from that call was run.")
+                onStatus("Local device action: "+action.name)
+                val actual=executor.execute(action,cancelled)
+                audit.add(actual.audit(action))
+                if(cancelled.get())return result("Stopped by you. The actions recorded below have not been undone.")
+                // Keep the exact returned items in order, including opaque reasoning state.
+                for(i in 0 until turn.output.length())input.put(turn.output.get(i))
+                input.put(JSONObject().put("type","function_call_output").put("call_id",id).put("output",actual.json().toString()))
+                // A denial, unavailable panel, or failed/unconfirmed result ends the run.
+                // Never let the model retry a denied operation or work around it.
+                if(!actual.successful)return result("The local action did not complete successfully. No further device actions were attempted.")
+            }
+        }catch(e:Exception){
+            if(audit.isEmpty())throw e
+            return result("The model continuation stopped after a device call. Do not automatically retry the actions below.")
+        }
+        return result("Native agent stopped at its execution limit.")
+    }
+}

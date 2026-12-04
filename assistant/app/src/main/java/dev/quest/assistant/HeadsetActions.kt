@@ -1,0 +1,143 @@
+package dev.quest.assistant
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Shared main-thread dispatcher for local model calls and already-approved MCP commands. */
+internal class HeadsetActions(private val activity:Activity){
+    private var messageDialog:AlertDialog?=null
+    fun dismissMessage(){messageDialog?.dismiss();messageDialog=null}
+    fun perform(action:DeviceAction,source:String):ActionResult {
+        check(Looper.myLooper()==Looper.getMainLooper())
+        if(!DeviceTools.valid(action))return ActionResult("rejected","Invalid or unsupported action.")
+        if(activity.isFinishing||activity.isDestroyed)return ActionResult("unavailable","The assistant panel is closed.")
+        return try{
+            when(action.name){
+                "get_status"->{
+                    val battery=(activity.getSystemService(android.content.Context.BATTERY_SERVICE) as? BatteryManager)
+                        ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf{it in 0..100}
+                    val data=JSONObject().put("batteryPercent",battery ?: JSONObject.NULL)
+                        .put("avatar",AssistantSession.mode).put("movement",AssistantSession.movement)
+                        .put("screenCapture",false).put("closeOtherApps",false)
+                    ActionResult("observed","Read current local state.",data)
+                }
+                "show_message"->{
+                    dismissMessage()
+                    messageDialog=AlertDialog.Builder(activity).setTitle("Message from "+source)
+                        .setMessage(action.value).setPositiveButton("Close",null).create().also{it.show()}
+                    ActionResult("executed","Message dialog displayed.")
+                }
+                "select_avatar"->{
+                    AssistantSession.selectMode(action.value)
+                    if(AssistantSession.mode==action.value)ActionResult("executed","Avatar mode is "+action.value+".")
+                    else ActionResult("failed","Avatar selection could not be verified.")
+                }
+                "open_website"->{
+                    activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(DeviceTools.websites.getValue(action.value))))
+                    ActionResult("executed","Android accepted the browser launch request. Page loading is not verified.")
+                }
+                "stop_avatar_motion"->{
+                    AssistantSession.setMotion("Stationary")
+                    if(AssistantSession.movement=="Stationary")ActionResult("executed","Movement preference is Stationary.")
+                    else ActionResult("failed","Movement setting could not be verified.")
+                }
+                else->ActionResult("rejected","Unsupported action.")
+            }
+        }catch(_:Exception){ActionResult("failed","Android could not complete this local action. Check the headset UI before retrying.")}
+    }
+}
+
+/**
+ * Lifecycle-scoped permission/approval gate. All UI and effects are serialized on
+ * the main thread. The inference worker waits for a structured result, not a
+ * prediction. Pause, cancellation, timeout or permission change prevents new effects.
+ */
+internal class LocalActionController(
+    private val activity:Activity,
+    private val actions:HeadsetActions
+){
+    private val ui=Handler(Looper.getMainLooper())
+    private var visible=false
+    private var generation=0L
+    private var pending:Request?=null
+    private var dialog:AlertDialog?=null
+    private data class Request(
+        val action:DeviceAction,val generation:Long,val confirm:Boolean,val permitted:()->Boolean,
+        val cancelled:AtomicBoolean,val deadline:Long,val result:CompletableFuture<ActionResult>
+    )
+    fun onResume(){visible=true}
+    fun onPause(){visible=false;generation++;cancelPending("Panel lost foreground permission.")}
+    fun cancelPending(reason:String="Stopped by you."){
+        pending?.let{finish(it,ActionResult("cancelled",reason))}
+    }
+    fun bind(confirm:Boolean,permitted:()->Boolean):NativeExecutor? {
+        if(!visible||!permitted())return null
+        val captured=generation
+        return NativeExecutor{action,cancelled->awaitAction(action,captured,confirm,permitted,cancelled)}
+    }
+    private fun allowed(r:Request)=visible&&generation==r.generation&&!activity.isFinishing&&!activity.isDestroyed&&
+        !r.cancelled.get()&&!r.result.isDone&&SystemClock.elapsedRealtime()<r.deadline&&r.permitted()
+    private fun finish(r:Request,result:ActionResult){
+        if(pending===r){
+            pending=null
+            val previous=dialog;dialog=null
+            previous?.setOnCancelListener(null);previous?.setOnDismissListener(null);previous?.dismiss()
+        }
+        r.result.complete(result)
+    }
+    private fun perform(r:Request){
+        if(pending!==r||!allowed(r)){finish(r,ActionResult("unavailable","Permission ended before execution."));return}
+        finish(r,actions.perform(r.action,"Quest Assistant"))
+    }
+    private fun present(r:Request){
+        if(!allowed(r)){finish(r,ActionResult("unavailable","The initiating panel is no longer permitted to run actions."));return}
+        if(pending!=null){finish(r,ActionResult("unavailable","Another local action is awaiting a result."));return}
+        pending=r
+        if(!r.confirm){perform(r);return}
+        val d=AlertDialog.Builder(activity).setTitle("Approve native AI action?")
+            .setMessage(DeviceTools.describe(r.action)+"\n\nThis request is from the AI running inside Quest Assistant, not the MCP plugin.")
+            .setPositiveButton("Approve"){_,_->perform(r)}
+            .setNegativeButton("Deny"){_,_->finish(r,ActionResult("denied","You denied the action."))}
+            .setOnCancelListener{finish(r,ActionResult("denied","You dismissed the approval."))}
+            .create()
+        dialog=d
+        d.setOnDismissListener{if(pending===r)finish(r,ActionResult("denied","Approval was closed."))}
+        try{d.show()}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
+    }
+    private fun awaitAction(action:DeviceAction,g:Long,confirm:Boolean,permitted:()->Boolean,cancelled:AtomicBoolean):ActionResult {
+        check(Looper.myLooper()!=Looper.getMainLooper())
+        if(!DeviceTools.valid(action)||cancelled.get())return ActionResult("cancelled","Action not started.")
+        val r=Request(action,g,confirm,permitted,cancelled,SystemClock.elapsedRealtime()+90_000L,CompletableFuture())
+        ui.post{present(r)}
+        var stopPosted=false
+        while(true){
+            try{return r.result.get(150,TimeUnit.MILLISECONDS)}
+            catch(_:TimeoutException){
+                val elapsed=SystemClock.elapsedRealtime()
+                if(!stopPosted&&(cancelled.get()||elapsed>=r.deadline)){
+                    stopPosted=true
+                    ui.post{finish(r,ActionResult(if(cancelled.get())"cancelled" else "expired","Approval or execution was stopped."))}
+                }
+                if(elapsed>r.deadline+5000L){
+                    // Never claim an effect succeeded if the Android main thread cannot confirm it.
+                    return ActionResult("unconfirmed","No local result received. Check the headset before retrying.")
+                }
+            }catch(_:InterruptedException){
+                Thread.currentThread().interrupt();cancelled.set(true)
+                ui.post{finish(r,ActionResult("cancelled","Action interrupted."))}
+                return ActionResult("unconfirmed","Action interrupted. Check the headset before retrying.")
+            }
+        }
+    }
+}

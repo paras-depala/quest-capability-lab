@@ -261,11 +261,20 @@ internal class PlanClient(context: Context) {
     fun cancelResponse() { inference?.disconnect() }
 
     fun respond(model: String, effort: String, instructions: String, history: JSONArray,
-                cancelled: AtomicBoolean, onDelta: (String)->Unit): String {
+                cancelled: AtomicBoolean, onDelta: (String)->Unit): String =
+        respondTurn(model,effort,instructions,history,cancelled,null,onDelta).text
+
+    /** Direct ChatGPT plan Responses requests: stateless, streamed, no API-key fallback. */
+    fun respondTurn(model:String,effort:String,instructions:String,history:JSONArray,
+                    cancelled:AtomicBoolean,tools:JSONArray?,onDelta:(String)->Unit={}):ModelTurn {
         if(cancelled.get())throw ClientError("Cancelled.")
         val token=access()
         val payload=JSONObject().put("model",model).put("instructions",instructions)
             .put("input",history).put("store",false).put("stream",true)
+        if(tools!=null){
+            payload.put("tools",tools).put("tool_choice","auto").put("parallel_tool_calls",false)
+                .put("include",JSONArray().put("reasoning.encrypted_content"))
+        }
         if(effort in setOf("low","medium","high","xhigh"))
             payload.put("reasoning",JSONObject().put("effort",effort))
         val c=connection("$resource/responses","POST",token)
@@ -277,6 +286,7 @@ internal class PlanClient(context: Context) {
             send(c,payload.toString(),"application/json")
             if(c.responseCode !in 200..299)throw error(c)
             val text=StringBuilder(); var completed=false;var data=StringBuilder()
+            var output:JSONArray?=null
             fun event() {
                 if(data.isEmpty())return
                 val raw=data.toString().trim();data=StringBuilder()
@@ -288,7 +298,13 @@ internal class PlanClient(context: Context) {
                         if(text.length+delta.length>200_000)throw ClientError("Response exceeded the local display limit.")
                         text.append(delta); if(!cancelled.get())onDelta(delta)
                     }
-                    "response.completed" -> completed=true
+                    "response.completed" -> {
+                        val response=j.optJSONObject("response")
+                        if(response!=null&&response.optString("status","completed")!="completed")
+                            throw ClientError("Response was not completed.")
+                        output=response?.optJSONArray("output")
+                        completed=true
+                    }
                     "response.failed","response.incomplete","error" ->
                         throw ClientError("Response not completed: "+safeCode(j.optJSONObject("response")?.optJSONObject("error")?.optString("code")
                             ?:j.optString("code","incomplete"))+". No paid fallback.")
@@ -308,8 +324,27 @@ internal class PlanClient(context: Context) {
             }
             if(cancelled.get())throw ClientError("Cancelled.")
             if(!completed)throw ClientError("Stream ended without a completed response. No retry or paid fallback.")
-            if(text.isBlank())throw ClientError("Completed response did not contain text.")
-            return text.toString()
+            val items=output ?: if(tools!=null)throw ClientError("Completed response did not contain the full output required for safe function calling.") else JSONArray()
+            // Most providers stream text deltas; recover completed message text if needed.
+            if(text.isBlank()){
+                for(i in 0 until items.length()){
+                    val item=items.optJSONObject(i) ?: continue
+                    if(item.optString("type")!="message")continue
+                    val content=item.optJSONArray("content") ?: continue
+                    for(k in 0 until content.length()){
+                        val part=content.optJSONObject(k) ?: continue
+                        val value=when(part.optString("type")){
+                            "output_text"->part.optString("text")
+                            "refusal"->part.optString("refusal")
+                            else->""
+                        }
+                        if(text.length+value.length>200_000)throw ClientError("Response exceeded the local display limit.")
+                        text.append(value)
+                    }
+                }
+            }
+            if(tools==null&&text.isBlank())throw ClientError("Completed response did not contain text.")
+            return ModelTurn(text.toString(),items)
         } finally { inference=null;c.disconnect() }
     }
 

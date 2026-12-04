@@ -32,7 +32,10 @@ internal object AssistantSession {
     @Volatile var roomAllowed=false; private set
     var speakReplies=false; private set
     var retainHistory=true; private set
-    var creditsVerified=false; private set
+    @Volatile var creditsVerified=false; private set
+    @Volatile var nativeToolsAllowed=false; private set
+    var nativeConfirmEach=true; private set
+    var nativePermissionEpoch=0L; private set
     var account:PlanClient.Profile?=null; private set
     var accounts:List<PlanClient.Profile> = emptyList(); private set
     var models:List<PlanClient.Model> = emptyList(); private set
@@ -176,9 +179,12 @@ internal object AssistantSession {
     private fun changed(){watchers.toList().forEach{it()}}
     private fun notice(text:String){status=text;changed()}
     fun selectMode(value:String){if(value !in listOf("Chat","Work"))return;mode=value;prefs.edit().putString("mode",value).apply();changed()}
-    fun configure(approval:String,mic:Boolean,room:Boolean,speak:Boolean,remember:Boolean) {
+    fun configure(approval:String,mic:Boolean,room:Boolean,speak:Boolean,remember:Boolean,
+                  nativeTools:Boolean=false,confirmNative:Boolean=true) {
         policy=if(approval=="optional")"optional" else "always"
         microphoneAllowed=mic;roomAllowed=room;speakReplies=speak;retainHistory=remember
+        nativePermissionEpoch++;nativeToolsAllowed=nativeTools
+        nativeConfirmEach=confirmNative||policy!="optional"
         changed()
         if(account?.enabled==true&&models.isEmpty()&&!busy)refreshModels()
     }
@@ -196,6 +202,7 @@ internal object AssistantSession {
     private fun error(e:Exception):String=if(e is PlanClient.ClientError)e.message ?: "Request stopped." else "Operation stopped ("+e.javaClass.simpleName+"). No paid fallback."
     private fun loadAccount() {
         accounts=client.listProfiles();account=client.current();models=emptyList();selectedModel=null;creditsVerified=false
+        nativePermissionEpoch++
         loadThreads()
         authStage="";connectionError=""
         status=when{
@@ -268,7 +275,7 @@ internal object AssistantSession {
         return out.toString().takeLast(70_000).ifBlank{"Choose an avatar, enter a message and send. Your local history is shared by Chat and Work."}
     }
     fun clearHistory(){deleteConversation(activeThread)}
-    fun send(text:String):Boolean {
+    fun send(text:String,nativeExecutor:NativeExecutor?=null):Boolean {
         val prompt=text.trim()
         if(busy||prompt.isBlank()||prompt.length>24_000)return false
         if(policy==null){notice("Choose a session approval policy first.");return false}
@@ -284,7 +291,10 @@ internal object AssistantSession {
             past.put(JSONObject().put("role",row.optString("role")).put("content",row.optString("content").take(40_000)))
         }
         past.put(JSONObject().put("role","user").put("content",prompt))
-        val instruction=if(persona=="Work")
+        val useNative=nativeExecutor!=null&&nativeToolsAllowed
+        val instruction=if(useNative)
+            "You are the "+persona+" specialist in a personal Quest mixed-reality assistant. Use the supplied quest functions only for the user's current explicit request. Call only one function at a time. Read the actual tool output before claiming success. Never retry denied or failed actions or infer unseen screen contents. The supported functions are local state, messages, avatar selection, predefined websites and stopping avatar motion. You cannot close other apps, see the screen, inject input, access accounts/files, perform purchases or run shell commands. Explain unsupported requests. Opening a website confirms only the Android launch request, not that the page loaded. Work here is a local persona, not official ChatGPT Work."
+        else if(persona=="Work")
             "You are the Work specialist in a personal mixed reality assistant. Produce practical, complete text deliverables, plans and code. Explain limitations. No external tools, file modification, payments, account actions or computer control are available. Never claim to have performed them."
         else "You are the conversational Chat companion in a personal mixed reality assistant. Be helpful, clear and natural. No external tools, payments or computer control are available. Never claim to perform them."
         val cancelled=AtomicBoolean(false);stop=cancelled;val attempt=++operation
@@ -293,17 +303,28 @@ internal object AssistantSession {
             try {
                 var lastUpdate=0L
                 val stream=StringBuilder()
-                val answer=client.respond(model,selectedEffort,instruction,past,cancelled){delta->
-                    stream.append(delta)
-                    val now=android.os.SystemClock.elapsedRealtime()
-                    if(now-lastUpdate>=140){
-                        lastUpdate=now;val snapshot=stream.toString()
-                        ui.post{if(attempt==operation&&!cancelled.get()){draftAnswer=snapshot;changed()}}
+                val result=if(useNative){
+                    val exec=requireNotNull(nativeExecutor)
+                    NativeAgent.run(past,cancelled,{input->
+                        if(!creditsVerified)throw PlanClient.ClientError("Included usage confirmation was withdrawn.")
+                        client.respondTurn(model,selectedEffort,instruction,input,cancelled,DeviceTools.definitions())
+                    },exec){stage->ui.post{if(attempt==operation&&!cancelled.get())notice(stage)}}
+                }else{
+                    val answer=client.respond(model,selectedEffort,instruction,past,cancelled){delta->
+                        stream.append(delta)
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(now-lastUpdate>=140){
+                            lastUpdate=now;val snapshot=stream.toString()
+                            ui.post{if(attempt==operation&&!cancelled.get()){draftAnswer=snapshot;changed()}}
+                        }
                     }
+                    AgentAnswer(answer,false)
                 }
+                val answer=result.text
                 ui.post {
-                    if(attempt!=operation||cancelled.get()||account?.id!=currentAccount)return@post
+                    if(attempt!=operation||account?.id!=currentAccount)return@post
                     busy=false;stop=null;draftAnswer="";pendingPrompt=""
+                    if(cancelled.get()&&!result.hasToolResults){notice("Cancelled. Draft retained in the composer.");return@post}
                     val rows=JSONArray()
                     for(i in 0 until history.length())rows.put(history.get(i))
                     rows.put(JSONObject().put("role","user").put("content",prompt))
@@ -315,7 +336,7 @@ internal object AssistantSession {
                     if(thread.optString("title")=="New conversation")thread.put("title",titleFor(rows))
                     var storageWarning=""
                     if(retainHistory)try{saveThreads()}catch(_:Exception){storageWarning=" History could not be saved."}
-                    notice("Completed using the selected ChatGPT plan connection."+storageWarning)
+                    notice((if(cancelled.get())"Stopped. Actual device results retained." else if(useNative)"Native agent finished using the selected ChatGPT plan connection." else "Completed using the selected ChatGPT plan connection.")+storageWarning)
                 }
             }catch(e:Exception){ui.post{if(attempt==operation){busy=false;stop=null;draftAnswer="";pendingPrompt="";notice(if(cancelled.get())"Cancelled. Draft retained in the composer." else error(e)+" Draft retained in the composer.")}}}
         }

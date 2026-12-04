@@ -24,6 +24,9 @@ import java.util.Locale
 class PanelActivity : Activity() {
     private val session=AssistantSession
     private lateinit var bridge:QuestBridge
+    private lateinit var headsetActions:HeadsetActions
+    private lateinit var localActions:LocalActionController
+    private lateinit var nativeButton:Button
     private lateinit var bridgeButton:Button
     private lateinit var accountLine:TextView
     private lateinit var statusLine:TextView
@@ -206,9 +209,12 @@ class PanelActivity : Activity() {
         connectionButton=action("Connect account"){accounts()}
         accountRow.addView(connectionButton)
         root.addView(accountRow)
+        headsetActions=HeadsetActions(this)
+        localActions=LocalActionController(this,headsetActions)
         bridgeButton=action("Quest bridge: Off"){bridge.showSetup()}
-        bridge=QuestBridge(this,{status->bridgeButton.text="Quest bridge: "+status},{avatar->session.selectMode(avatar)})
-        root.addView(bridgeButton)
+        bridge=QuestBridge(this,{status->bridgeButton.text="Quest bridge: "+status},headsetActions)
+        nativeButton=action("Native AI tools: Off"){if(!session.busy)sessionSettings(false)}
+        row(root,nativeButton,bridgeButton)
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
         row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
@@ -229,7 +235,7 @@ class PanelActivity : Activity() {
         box.addView(force)
         talkButton=action("Speak"){startVoice()}
         sendButton=action("Send"){requestSend()}.apply{backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setTextColor(Color.BLACK)}
-        stopButton=action("Stop"){stopVoice();tts?.stop();session.cancel()}
+        stopButton=action("Stop"){stopVoice();tts?.stop();session.cancel();localActions.cancelPending()}
         row(box,talkButton,stopButton,sendButton)
         root.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
         row(root,action("Save reply"){saveAnswer()},action("+ New chat"){session.newConversation()})
@@ -239,18 +245,20 @@ class PanelActivity : Activity() {
     override fun onStart(){super.onStart();if(::bridge.isInitialized)bridge.onVisible()}
     override fun onStop(){if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
     override fun onResume(){
-        super.onResume();foreground=true;session.subscribe(watcher)
+        super.onResume();foreground=true;if(::localActions.isInitialized)localActions.onResume();session.subscribe(watcher)
         if(session.policy==null)sessionSettings(true)
     }
     override fun onPause(){
-        foreground=false;session.unsubscribe(watcher);stopVoice();tts?.stop();super.onPause()
+        foreground=false;if(::localActions.isInitialized)localActions.onPause();session.unsubscribe(watcher);stopVoice();tts?.stop();super.onPause()
     }
     override fun onDestroy(){
-        if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);stopVoice();tts?.shutdown();tts=null;super.onDestroy()
+        if(::localActions.isInitialized)localActions.onPause();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);stopVoice();tts?.shutdown();tts=null;super.onDestroy()
     }
     private fun render(){
         if(!::titleLine.isInitialized)return
         titleLine.text=session.activeTitle()
+        nativeButton.text=if(session.nativeToolsAllowed)"Native AI tools: "+(if(session.nativeConfirmEach||session.policy!="optional")"Ask" else "Session allowed") else "Native AI tools: Off"
+        nativeButton.isEnabled=!session.busy
         val profile=session.account
         val model=session.models.firstOrNull{it.id==session.selectedModel}?.title ?: "No model selected"
         accountLine.text=(profile?.label ?: "Not connected")+" · "+model+" · "+session.effort+"\n"+session.connectionStep()
@@ -288,10 +296,19 @@ class PanelActivity : Activity() {
             session.report("To send, use the setup button above: "+session.connectionStep()+". Your draft is still here.")
             return
         }
-        val submit={tts?.stop();stopVoice();lastSubmittedPrompt=text;if(!session.send(text))lastSubmittedPrompt=""}
+        val submit={
+            tts?.stop();stopVoice()
+            val epoch=session.nativePermissionEpoch
+            val confirm=session.nativeConfirmEach||SubmissionPolicy.requiresApproval(session.policy,force.isChecked)
+            val exec=if(session.nativeToolsAllowed)localActions.bind(confirm){
+                session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
+            }else null
+            if(session.nativeToolsAllowed&&exec==null)session.report("Native tools require the active, permitted assistant panel.")
+            else{lastSubmittedPrompt=text;if(!session.send(text,exec))lastSubmittedPrompt=""}
+        }
         if(SubmissionPolicy.requiresApproval(session.policy,force.isChecked))
             AlertDialog.Builder(this).setTitle("Approve AI request?")
-                .setMessage("Send this message and recent local conversation context to OpenAI using the selected plan connection? No purchase or paid API fallback is available.")
+                .setMessage("Send this message and recent local conversation context to OpenAI using the selected plan connection?"+(if(session.nativeToolsAllowed)" The model may propose allowlisted local device actions. Each action will ask for approval under your current policy." else "")+" No purchase or paid API fallback is available.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Send"){_,_->submit()}.show()
         else submit()
     }
@@ -364,7 +381,7 @@ class PanelActivity : Activity() {
         content.addView(label("Reaction cooldown (milliseconds, 0–180000)"))
         val cooldown=EditText(this).apply{inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(session.cooldownMs.toString())}
         content.addView(cooldown)
-        content.addView(label("Payments are not implemented. No autonomous external operations or background sensor recording."))
+        content.addView(label("Native AI tools are configured in Session permissions. No payment, screen capture, arbitrary UI input, other-app closing or background sensor recording."))
         val d=AlertDialog.Builder(this).setTitle("Avatar preferences").setView(content).setNegativeButton("Cancel",null)
             .setPositiveButton("Save",null).setNeutralButton("Session permissions"){_,_->sessionSettings(false)}.create()
         d.setOnShowListener{d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
@@ -388,10 +405,14 @@ class PanelActivity : Activity() {
         val room=check("Allow explicit room geometry loading",session.roomAllowed)
         val speak=check("Read replies aloud using installed offline voices",session.speakReplies)
         val remember=check("Save local conversation history between sessions",session.retainHistory)
+        val native=check("Allow native AI tools: read battery/status, display messages, select avatar, open fixed websites, stop avatar motion",session.nativeToolsAllowed)
+        val confirmNative=check("Ask before every native device action (recommended)",session.nativeConfirmEach)
+        content.addView(label("Native tools use your existing ChatGPT plan connection directly. No MCP connection is required. Turning action confirmation off only applies with the optional policy above; Stop, panel pause, and session changes still stop further local actions. Device status and action results are sent to OpenAI for the current request. No money operations or hidden/background device control.",13f,soft))
         val d=AlertDialog.Builder(this).setTitle("Session permissions").setView(ScrollView(this).apply{addView(content)})
             .setCancelable(!initial).setPositiveButton("Continue"){_,_->
                 session.configure(if(approvals.checkedRadioButtonId==optional.id)"optional" else "always",
-                    mic.isChecked,room.isChecked,speak.isChecked,remember.isChecked)
+                    mic.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,confirmNative.isChecked)
+                if(::localActions.isInitialized)localActions.cancelPending("Session permissions changed.")
                 if(!mic.isChecked)stopVoice()
                 if(!speak.isChecked)tts?.stop()
             }.create()

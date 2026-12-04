@@ -2,8 +2,6 @@ package dev.quest.assistant
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -25,18 +23,13 @@ import javax.net.ssl.HttpsURLConnection
 internal class QuestBridge(
     private val activity: Activity,
     private val onStatus: (String)->Unit,
-    private val selectAvatar: (String)->Unit
+    private val actions:HeadsetActions
 ) {
     companion object {
         private const val BASE = "https://quest-mcp.evilmuffinface.workers.dev"
         private const val DURATION = 600_000L
         private const val POLL_MS = 5_000L
         private val keyPattern = Regex("^[A-Za-z0-9_-]{43}$")
-        private val websites = mapOf(
-            "chatgpt" to "https://chatgpt.com/",
-            "youtube" to "https://www.youtube.com/",
-            "meta" to "https://www.meta.com/"
-        )
         private fun randomId():String {
             val b=ByteArray(32); SecureRandom().nextBytes(b)
             return Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -53,7 +46,6 @@ internal class QuestBridge(
     private var commandId:String?=null
     private var approval:AlertDialog?=null
     private var setup:AlertDialog?=null
-    private var messageDialog:AlertDialog?=null
     private var latest="Off"
     private val pollTask=Runnable{active?.let{poll(it)}}
 
@@ -66,7 +58,7 @@ internal class QuestBridge(
     fun onHidden(){
         visible=false
         setup?.dismiss(); setup=null
-        messageDialog?.dismiss();messageDialog=null
+        actions.dismissMessage()
         stop("Off · panel closed")
     }
     fun onDestroy(){
@@ -157,12 +149,7 @@ internal class QuestBridge(
         if(!keyPattern.matches(id)||!valid(type,value)){stop("Off · invalid command received");return}
         commandId=id
         setStatus("Connected · approval pending")
-        val text=when(type){
-            "show_message" -> "Display this message from ChatGPT?\n\n"+value
-            "select_avatar" -> "Select the "+value+" avatar mode?"
-            "open_website" -> "Open this predefined site in the headset browser?\n\n"+websites[value]
-            else -> return
-        }
+        val text=DeviceTools.describe(DeviceTools.bridgeAction(type,value) ?: return)
         val d=AlertDialog.Builder(activity).setTitle("Approve Quest action?")
             .setMessage(text+"\n\nThis request came through your private MCP bridge.")
             .setPositiveButton("Approve"){_,_->decide(r,id,type,value,true)}
@@ -171,12 +158,7 @@ internal class QuestBridge(
         approval=d
         if(usable(r))d.show()else stop("Off · session ended")
     }
-    private fun valid(type:String,value:String)=when(type){
-        "show_message"->value.isNotBlank()&&value.length<=160
-        "select_avatar"->value in setOf("Chat","Work")
-        "open_website"->websites.containsKey(value)
-        else->false
-    }
+    private fun valid(type:String,value:String)=DeviceTools.bridgeAction(type,value)!=null
     private fun decide(r:Run,id:String,type:String,value:String,approve:Boolean){
         if(!usable(r)||commandId!=id||actionInFlight)return
         clearApproval();actionInFlight=true;ui.removeCallbacks(pollTask)
@@ -194,18 +176,8 @@ internal class QuestBridge(
                 if(!res.getOrThrow().optBoolean("approved")||!valid(type,value)){
                     stop("Off · command not approved by server");return@post
                 }
-                val success=runCatching{
-                    when(type){
-                        "show_message"->{
-                            messageDialog?.dismiss()
-                            messageDialog=AlertDialog.Builder(activity).setTitle("Message from ChatGPT")
-                                .setMessage(value).setPositiveButton("Close",null).create().also{it.show()}
-                        }
-                        "select_avatar"->selectAvatar(value)
-                        "open_website"->activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(requireNotNull(websites[value]))))
-                        else->error("Invalid command")
-                    }
-                }.isSuccess
+                val action=DeviceTools.bridgeAction(type,value)
+                val success=action!=null&&actions.perform(action,"ChatGPT MCP").successful
                 worker.execute{
                     val finish=runCatching{call(r,"finish",JSONObject().put("id",id).put("success",success))}
                     ui.post{
