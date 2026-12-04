@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import xml.etree.ElementTree as ET
 
 
 path = Path(__file__).parents[1] / "scripts" / "check-stremio-on-quest.py"
@@ -34,6 +35,7 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertEqual("compare-all-streams", self.result(stream_scan="visible-only"))
         self.assertEqual("select-stream", self.result(stream_click_accepted=False))
         self.assertEqual("verify-playback", self.result(playback_observed=False))
+        self.assertEqual("viewport-did-not-change", self.result(stream_selection_issue="viewport-did-not-change"))
         self.assertEqual("choose-stream", self.result(episode_confirmed=False, last_stage="choose-stream"))
 
     def test_output_allowlist_omits_unrecognized_fields_and_values(self):
@@ -54,3 +56,24 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertFalse(check.stremio_session_playing(wrong_app + "\n" + buffering))
         self.assertFalse(check.stremio_session_playing(session.replace("active=true", "active=false")))
         self.assertFalse(check.stremio_session_playing(session + "\n" + session))
+
+    def test_named_approval_rejects_another_episode_in_the_same_dialog(self):
+        import unittest.mock
+
+        quest = check.Quest("adb", "quest")
+        expected = "Play Example season 1 episode 1 in Stremio?"
+        suffix = " The action is limited to the selected app and its supported media controls."
+        title = ET.Element("node", {"resource-id": "android:id/alertTitle", "text": "Approve media navigation?"})
+        message = ET.Element("node", {"resource-id": "android:id/message", "enabled": "true",
+                                      "text": expected.replace("episode 1", "episode 2") + suffix})
+        button = ET.Element("node", {"resource-id": "android:id/button1", "enabled": "true",
+                                     "clickable": "true", "text": "APPROVE"})
+        with unittest.mock.patch.object(quest, "read_report", return_value={}), \
+                unittest.mock.patch.object(quest, "panel_nodes", return_value=[title, message, button]), \
+                unittest.mock.patch.object(quest, "tap_control") as tap:
+            with self.assertRaisesRegex(check.Blocked, "unexpected-media-approval"):
+                quest.approve_named_playback(expected, None)
+            tap.assert_not_called()
+            message.set("text", expected + suffix)
+            self.assertTrue(quest.approve_named_playback(expected, None))
+            tap.assert_called_once_with(button)

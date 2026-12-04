@@ -25,6 +25,7 @@ internal class StremioPlaybackCheck(
     var candidateWithSeeds = false
     var candidateWithQuality = false
     var streamScan = "not-started"
+    var streamSelectionIssue: String? = null
     var streamContainerSeen = false
     var streamScrolls = 0
     var streamScrollsAccepted = 0
@@ -67,6 +68,7 @@ internal class StremioPlaybackCheck(
         .put("seed_counts_seen", candidateWithSeeds)
         .put("quality_seen", candidateWithQuality)
         .put("stream_scan", streamScan)
+        .put("stream_selection_issue", streamSelectionIssue)
         .put("stream_container_seen", streamContainerSeen)
         .put("stream_scrolls_attempted", streamScrolls)
         .put("stream_scrolls_accepted", streamScrollsAccepted)

@@ -12,13 +12,18 @@ internal class StremioStreamScan {
         data object Unresolved : Step
     }
 
-    private val seen = linkedMapOf<String, StremioEpisodeRules.StreamRank>()
+    enum class Issue { RANK_UNRESOLVED, DUPLICATE_WINNER, CHANGED_WINNER, LIST_CHANGED, WINNER_MISSING }
+    private data class Seen(val ranks: MutableSet<StremioEpisodeRules.StreamRank>, var visibleCopies: Int)
+
+    private val seen = linkedMapOf<String, Seen>()
     private var beforeScroll: Viewport? = null
     private var bestKey: String? = null
     private var reachedStart = false
     var pageChanges = 0
         private set
     var complete = false
+        private set
+    var issue: Issue? = null
         private set
 
     fun next(cards: List<Card>, viewport: Viewport): Step {
@@ -31,19 +36,35 @@ internal class StremioStreamScan {
             if (viewport.backward) return scroll(viewport, Step.Backward)
             reachedStart = true
         }
-        if (cards.map { it.key }.toSet().size != cards.size) return Step.Unresolved
         if (!complete) {
-            cards.forEach { seen[it.key] = it.rank }
+            cards.groupBy(Card::key).forEach { (key, visible) ->
+                val entry = seen.getOrPut(key) { Seen(mutableSetOf(), 0) }
+                entry.ranks.addAll(visible.map(Card::rank))
+                entry.visibleCopies = maxOf(entry.visibleCopies, visible.size)
+            }
             if (viewport.forward) return scroll(viewport, Step.Forward)
             complete = true
-            val best = StremioEpisodeRules.bestStream(seen.values.toList()) ?: return Step.Unresolved
-            bestKey = seen.keys.elementAt(best)
-        } else if (cards.any { seen[it.key] != it.rank }) {
-            return Step.Unresolved
+            val candidates = seen.flatMap { (key, entry) -> entry.ranks.map { Card(key, it) } }
+            val best = StremioEpisodeRules.bestStream(candidates.map(Card::rank))
+                ?: return unresolved(Issue.RANK_UNRESOLVED)
+            val winner = candidates[best].key
+            val entry = seen.getValue(winner)
+            if (entry.visibleCopies > 1) return unresolved(Issue.DUPLICATE_WINNER)
+            if (entry.ranks.size != 1) return unresolved(Issue.CHANGED_WINNER)
+            bestKey = winner
+        } else if (cards.any { seen[it.key]?.ranks?.contains(it.rank) != true }) {
+            return unresolved(Issue.LIST_CHANGED)
         }
-        val best = bestKey ?: return Step.Unresolved
-        if (cards.any { it.key == best }) return Step.Play(best)
-        return if (viewport.backward) scroll(viewport, Step.Backward) else Step.Unresolved
+        val best = bestKey ?: return unresolved(Issue.WINNER_MISSING)
+        val winners = cards.count { it.key == best }
+        if (winners > 1) return unresolved(Issue.DUPLICATE_WINNER)
+        if (winners == 1) return Step.Play(best)
+        return if (viewport.backward) scroll(viewport, Step.Backward) else unresolved(Issue.WINNER_MISSING)
+    }
+
+    private fun unresolved(reason: Issue): Step {
+        issue = reason
+        return Step.Unresolved
     }
 
     private fun scroll(viewport: Viewport, step: Step): Step {

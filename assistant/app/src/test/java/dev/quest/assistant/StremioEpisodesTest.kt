@@ -170,6 +170,30 @@ class StremioEpisodesTest {
         assertEquals(Step.Unresolved,scan.next(listOf(stream("two",2160,50)),page("two",backward=true)))
     }
 
+    @Test fun duplicateLowerRankedCardsDoNotBlockAUniqueWinnerAcrossPages() {
+        val scan=StremioStreamScan()
+        val lower=stream("repeated",1080,900)
+        val winner=stream("high quality",2160,12)
+        assertEquals(Step.Forward,scan.next(listOf(lower,lower),page("duplicate group",forward=true)))
+        assertEquals(Step.Play("high quality"),scan.next(listOf(winner,lower),page("last",backward=true)))
+        assertNull(scan.issue)
+    }
+
+    @Test fun duplicateTopCardsRemainAmbiguousEvenWhenOnlyOneIsVisibleAtTheEnd() {
+        val scan=StremioStreamScan()
+        val winner=stream("repeated",2160,12)
+        assertEquals(Step.Forward,scan.next(listOf(winner,winner),page("duplicate group",forward=true)))
+        assertEquals(Step.Unresolved,scan.next(listOf(winner),page("last",backward=true)))
+        assertEquals(StremioStreamScan.Issue.DUPLICATE_WINNER,scan.issue)
+    }
+
+    @Test fun changingRankForTheSameWouldBeWinnerMustBeRecheckedInANewScan() {
+        val scan=StremioStreamScan()
+        assertEquals(Step.Forward,scan.next(listOf(stream("same",2160,40)),page("one",forward=true)))
+        assertEquals(Step.Unresolved,scan.next(listOf(stream("same",2160,45)),page("last",backward=true)))
+        assertEquals(StremioStreamScan.Issue.CHANGED_WINNER,scan.issue)
+    }
+
     private fun page(label:String,forward:Boolean=false,backward:Boolean=false) =
         StremioStreamScan.Viewport(listOf(label),forward,backward)
 

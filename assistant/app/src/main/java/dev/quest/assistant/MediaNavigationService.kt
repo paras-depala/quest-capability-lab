@@ -72,11 +72,14 @@ class MediaNavigationService:AccessibilityService(){
         var clickedEpisode:Boolean=false,var observed:StremioEpisodeCursor?=null,
         var chosenStream:StremioEpisodeRules.StreamRank?=null,
         var streamScan:StremioStreamScan?=null,var scrollContainer:AccessibilityNodeInfo?=null,
-        var episodeWindow:Int?=null,var streamScanStarted:Long=0L
+        var episodeWindow:Int?=null,var streamScanStarted:Long=0L,var streamScrollPendingAt:Long=0L
     )
     private data class StremioStream(val index:Int,val card:StremioStreamScan.Card)
     private val stremioForward=listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id)
     private val stremioBackward=listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id)
+    private val stremioScanTimeoutMs=120_000L
+    private val stremioMaxScrolls=160
+    private val stremioViewportTimeoutMs=4_000L
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
         val permitted:()->Boolean,val complete:(MediaOutcome)->Unit,val deadline:Long,
@@ -117,7 +120,8 @@ class MediaNavigationService:AccessibilityService(){
     internal fun begin(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
                        complete:(MediaOutcome)->Unit):Boolean{
         if(task!=null||playback!=null||stremioDiscovery.active||target !in request.app.packages||!permitted())return false
-        task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+75_000L)
+        val timeout=if(request.app==MediaApp.STREMIO&&request.episode!=null)165_000L else 75_000L
+        task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+timeout)
         filter(target)
         status("Media navigation: waiting for "+request.app.title+" to become active.")
         ui.postDelayed(tick,900L)
@@ -475,7 +479,7 @@ class MediaNavigationService:AccessibilityService(){
                 if(t.activeSeen){
                     if(t.missingSince==0L)t.missingSince=now
                     if(now-t.missingSince>2500L){cancelTask("Media navigation stopped because the selected app lost focus.",MediaEvidence.INTERRUPTED);return}
-                }else if(now>t.deadline-55_000L){
+                }else if(now-t.stageAt>20_000L){
                     cancelTask("No active accessible "+t.request.app.title+" window was exposed. Open/focus its 2D window and try again.");return
                 }
             }else{
@@ -701,9 +705,12 @@ class MediaNavigationService:AccessibilityService(){
         val check=run.check
         val scan=requireNotNull(run.streamScan)
         check.stopAt="scan-streams"
-        if(now-run.streamScanStarted>=35_000L||check.streamScrolls>=24){
+        if(now-run.streamScanStarted>=stremioScanTimeoutMs){
             val noScrollAction=check.streamScan=="scroll-actions-unavailable"
-            if(!noScrollAction)check.streamScan="incomplete"
+            if(!noScrollAction){
+                check.streamScan="incomplete"
+                check.streamSelectionIssue="scan-time-budget"
+            }
             cancelTask(if(noScrollAction)"Stremio exposed a scroll container without usable scroll actions."
                 else "Stremio's stream list could not be compared within the scan limit.")
             return
@@ -742,17 +749,32 @@ class MediaNavigationService:AccessibilityService(){
         check.streamPageChanges=scan.pageChanges
         if(scan.complete)check.streamScan=if(container==null)"visible-only" else "complete"
         when(step){
-            StremioStreamScan.Step.Wait->Unit
+            StremioStreamScan.Step.Wait->{
+                if(run.streamScrollPendingAt!=0L&&now-run.streamScrollPendingAt>=stremioViewportTimeoutMs){
+                    check.streamScan="incomplete"
+                    check.streamSelectionIssue="viewport-did-not-change"
+                    cancelTask("Stremio accepted a scroll but Android did not expose a changed viewport.")
+                }
+            }
             StremioStreamScan.Step.Forward,StremioStreamScan.Step.Backward->{
+                if(check.streamScrolls>=stremioMaxScrolls){
+                    check.streamScan="incomplete"
+                    check.streamSelectionIssue="scroll-count-budget"
+                    cancelTask("Stremio's stream list exceeded the bounded scroll count.")
+                    return
+                }
                 check.stopAt=if(step==StremioStreamScan.Step.Forward)"scroll-streams-forward" else "scroll-streams-backward"
                 val action=requireNotNull(if(step==StremioStreamScan.Step.Forward)forward else backward)
                 check.streamScrolls++
                 if(act(t,requireNotNull(container),action)){
                     check.streamScrollsAccepted++
-                    t.waitUntil=now+700L
+                    run.streamScrollPendingAt=now
+                    // The next poll is 650 ms away. Re-observe then and wait if the viewport has not changed.
+                    t.waitUntil=now+550L
                 }
             }
             StremioStreamScan.Step.Unresolved->{
+                check.streamSelectionIssue=scan.issue?.name?.lowercase()?.replace('_','-')
                 cancelTask("Stremio did not expose a unique highest-ranked stream we could select.")
             }
             is StremioStreamScan.Step.Play->{

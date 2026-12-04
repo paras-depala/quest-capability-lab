@@ -13,7 +13,8 @@ ASSISTANT = "dev.quest.assistant"
 STREMIO = "com.stremio.twod"
 PANEL = ASSISTANT + "/.PanelActivity"
 REPORT = "files/stremio-playback-check.json"
-JOBS = ("preflight", "panel-readiness", "exact", "earliest-unwatched", "next", "next-season")
+JOBS = ("preflight", "panel-readiness", "session-media-setup", "exact",
+        "earliest-unwatched", "next", "next-season")
 COMPOSER = {"class": "android.widget.EditText", "content-desc": "Message"}
 NUMBER_FIELDS = (
     "episode_season", "episode_number", "maximum_rankable_streams_seen",
@@ -33,6 +34,10 @@ STAGES = {
     "resolve-watch-order", "confirm-episode", "choose-stream", "scan-streams",
     "scroll-streams-forward", "scroll-streams-backward", "select-stream",
     "verify-playback", "playback-observed",
+}
+SCAN_ISSUES = {
+    "rank-unresolved", "duplicate-winner", "changed-winner", "list-changed", "winner-missing",
+    "scan-time-budget", "scroll-count-budget", "viewport-did-not-change",
 }
 
 
@@ -139,20 +144,55 @@ class Quest:
         self.call("shell", "input", "-d", "0", "tap", str((left + right)//2),
                   str((top + bottom)//2), stage="assistant-input")
 
-    def open_panel(self):
+    def launch_panel(self):
         launch = self.call("shell", "am", "start", "-W", "--activity-single-top", "-n", PANEL,
                            stage="assistant-launch")
         if "Error:" in launch:
             raise Blocked("assistant-launch")
-        nodes = self.panel_nodes()
-        if any(node.get("resource-id") == "android:id/alertTitle"
-               and node.get("text", "").casefold() == "permissions" for node in nodes):
+
+    @staticmethod
+    def permissions_visible(nodes):
+        return any(node.get("resource-id") == "android:id/alertTitle"
+                   and node.get("text", "").casefold() == "permissions" for node in nodes)
+
+    def ready_composer(self, nodes):
+        if self.permissions_visible(nodes):
             raise Blocked("session-permissions-required")
         field = self.control(nodes, **COMPOSER)
         if field.get("text") not in ("", "Message the selected avatar"):
             raise Blocked("composer-has-draft")
         self.control(nodes, text="Send", clickable="true")
         return field
+
+    def open_panel(self):
+        self.launch_panel()
+        return self.ready_composer(self.panel_nodes())
+
+    def configure_media_session(self):
+        self.launch_panel()
+        nodes = self.panel_nodes()
+        if not self.permissions_visible(nodes):
+            self.ready_composer(nodes)
+            self.tap_control(self.control(nodes, text="Permissions", clickable="true"))
+
+        def permission_nodes():
+            nodes = self.panel_nodes()
+            if not self.permissions_visible(nodes):
+                raise Blocked("assistant-permissions-dialog")
+            return nodes
+
+        for label, stage in (("Native tools", "native-tools"), ("Installed apps", "installed-apps")):
+            role = {"class": "android.widget.CheckBox", "content-desc": label, "clickable": "true"}
+            node = self.control(permission_nodes(), **role)
+            if node.get("checked") == "false":
+                self.tap_control(node)
+            if self.control(permission_nodes(), **role).get("checked") != "true":
+                raise Blocked(f"session-{stage}-not-selected")
+        submit = self.control(permission_nodes(), **{"resource-id": "android:id/button1", "clickable": "true"})
+        if submit.get("text", "").casefold() != "continue":
+            raise Blocked("assistant-continue-control")
+        self.tap_control(submit)
+        self.ready_composer(self.panel_nodes())
 
     def submit(self, phrase):
         field = self.open_panel()
@@ -167,6 +207,27 @@ class Quest:
             raise Blocked("composer-text-unverified")
         self.tap_control(self.control(nodes, text="Send", clickable="true"))
 
+    def approve_named_playback(self, summary, prior_attempt):
+        message = summary + " The action is limited to the selected app and its supported media controls."
+        for _ in range(4):
+            report = self.read_report()
+            if report.get("attempt") != prior_attempt:
+                return False  # The app already accepted the request under its existing policy.
+            nodes = self.panel_nodes()
+            titles = [node.get("text") for node in nodes if node.get("resource-id") == "android:id/alertTitle"]
+            if not titles:
+                time.sleep(0.5)
+                continue
+            if titles != ["Approve media navigation?"] or self.control(
+                    nodes, **{"resource-id": "android:id/message"}).get("text") != message:
+                raise Blocked("unexpected-media-approval")
+            approval = self.control(nodes, **{"resource-id": "android:id/button1", "clickable": "true"})
+            if approval.get("text", "").casefold() != "approve":
+                raise Blocked("media-approval-control")
+            self.tap_control(approval)
+            return True
+        raise Blocked("expected-media-approval")
+
 
 def redacted(report):
     safe = {key: report[key] for key in NUMBER_FIELDS if type(report.get(key)) is int}
@@ -177,6 +238,8 @@ def redacted(report):
         "not-started", "scanning", "complete", "visible-only", "incomplete", "scroll-actions-unavailable",
     ):
         safe["stream_scan"] = report["stream_scan"]
+    if report.get("stream_selection_issue") in SCAN_ISSUES:
+        safe["stream_selection_issue"] = report["stream_selection_issue"]
     return safe
 
 
@@ -204,6 +267,8 @@ def check_result(report, job, version, episode, rank):
         return report.get("last_stage") if report.get("last_stage") in STAGES else "confirm-episode"
     if (report.get("episode_season"), report.get("episode_number")) != episode:
         return "unexpected-episode"
+    if report.get("stream_selection_issue") in SCAN_ISSUES:
+        return report["stream_selection_issue"]
     if report.get("stream_scan") != "complete" or not (
         report.get("stream_scrolls_accepted", 0) > 0 and report.get("stream_page_changes", 0) > 0
     ):
@@ -225,13 +290,17 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--apk-sha256", required=True)
     parser.add_argument("--permitted-fixture", action="store_true")
+    parser.add_argument("--approve-app-session-media", action="store_true",
+                        help="Apply the user's fresh consent for Quest Assistant's two local media capabilities.")
+    parser.add_argument("--approve-named-playback", action="store_true",
+                        help="Apply the user's explicit approval to this one matching app-owned playback prompt.")
     parser.add_argument("--observe", action="store_true", help="Wait for the operator's normal voice request.")
     parser.add_argument("--series")
     parser.add_argument("--expect-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
     parser.add_argument("--previous-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
     parser.add_argument("--expect-rank", nargs=2, type=int, metavar=("RESOLUTION", "SEEDS"))
     args = parser.parse_args()
-    playback_job = args.job not in ("preflight", "panel-readiness")
+    playback_job = args.job not in ("preflight", "panel-readiness", "session-media-setup")
     if not (re.fullmatch(r"[A-Za-z0-9._-]+", args.serial)
             and re.fullmatch(r"\d+\.\d+\.\d+", args.version)
             and re.fullmatch(r"[0-9a-fA-F]{64}", args.apk_sha256)):
@@ -240,6 +309,10 @@ def main():
                                          and args.expect_rank and min(args.expect_episode) > 0
                                          and args.expect_rank[0] > 0 and args.expect_rank[1] >= 0):
         parser.error("Playback jobs require an operator-approved fixture and expected episode and rank.")
+    if args.job == "session-media-setup" and not args.approve_app_session_media:
+        parser.error("Session setup requires the user's explicit consent for native tools and installed-app access.")
+    if args.approve_named_playback and (not playback_job or args.observe):
+        parser.error("Named playback approval applies only to a composer playback job.")
     if args.job in ("exact", "earliest-unwatched") and not re.fullmatch(
             r"[A-Za-z0-9]+(?: [A-Za-z0-9]+)*", args.series or ""):
         parser.error("Supply the permitted fixture's catalogue title using letters, digits and spaces.")
@@ -258,6 +331,11 @@ def main():
         evidence["installed_candidate_verified"] = True
         if args.job == "panel-readiness":
             quest.open_panel()
+        if args.job == "session-media-setup":
+            quest.configure_media_session()
+            evidence["native_tools_selected"] = True
+            evidence["installed_apps_selected"] = True
+            evidence["main_panel_ready"] = True
         if playback_job:
             prior = quest.read_report()
             if prior and prior.get("finished") is not True:
@@ -271,16 +349,21 @@ def main():
             if args.job == "exact":
                 season, episode = args.expect_episode
                 phrase = f"Play {args.series} season {season} episode {episode} in Stremio 2D"
+                summary = f"Play {args.series} season {season} episode {episode} in Stremio?"
             elif args.job == "earliest-unwatched":
                 phrase = f"Play {args.series} in Stremio 2D"
+                summary = f"Play the earliest unwatched episode of {args.series} in Stremio?"
             else:
                 phrase = "Play the next episode"
+                summary = "Play the next episode for the last identified Stremio series?"
             evidence["input"] = "operator-request" if args.observe else "composer"
             if args.observe:
                 print("Ready. Issue the named request and approve it in Quest Assistant if prompted.", file=sys.stderr)
             else:
                 quest.submit(phrase)
-            deadline = time.monotonic() + 110
+                if args.approve_named_playback:
+                    evidence["named_approval_clicked"] = quest.approve_named_playback(summary, prior.get("attempt"))
+            deadline = time.monotonic() + 185
             pending = "request-or-approval-not-observed"
             while time.monotonic() < deadline:
                 report = quest.read_report()
