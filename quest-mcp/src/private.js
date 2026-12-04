@@ -1,0 +1,160 @@
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { code,digest,validCommand } from "./bridge-state.js";
+
+const BASE="https://quest-mcp.evilmuffinface.workers.dev";
+const RESOURCE=BASE+"/device-mcp";
+const META=BASE+"/.well-known/oauth-protected-resource/device-mcp";
+const CLIENT="quest-assistant-chatgpt";
+const REDIRECT="https://chatgpt.com/connector_platform_oauth_redirect";
+const SCOPE="quest.control";
+const secretOK=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s);
+const configured=e=>[e.OWNER_KEY,e.DEVICE_KEY,e.OAUTH_CLIENT_SECRET].every(secretOK)&&new Set([e.OWNER_KEY,e.DEVICE_KEY,e.OAUTH_CLIENT_SECRET]).size===3;
+const json=(v,status=200,extra={})=>Response.json(v,{status,headers:{"Cache-Control":"no-store",...extra}});
+const fail=(error,status=400)=>json({error},status);
+const bearer=r=>r.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1]??"";
+const equal=async(a,b)=>{const x=await digest(a),y=await digest(b);let diff=0;for(let i=0;i<x.length;i++)diff|=x.charCodeAt(i)^y.charCodeAt(i);return diff===0;};
+const epoch=e=>digest(e.OWNER_KEY+"."+e.OAUTH_CLIENT_SECRET+"."+e.DEVICE_KEY);
+const rpc=async(e,path,body)=>{
+  const stub=e.PRIVATE_BRIDGE.get(e.PRIVATE_BRIDGE.idFromName("single-owner-v1"));
+  const r=await stub.fetch("https://internal.invalid/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  return {ok:r.ok,status:r.status,data:await r.json()};
+};
+const unauth=()=>json({error:"invalid_token"},401,{"WWW-Authenticate":'Bearer resource_metadata="'+META+'", scope="'+SCOPE+'"'});
+const safeResponse=(res)=>json(res.data,res.status);
+const resourceMetadata={resource:RESOURCE,authorization_servers:[BASE],scopes_supported:[SCOPE],bearer_methods_supported:["header"]};
+const authMetadata={issuer:BASE,authorization_endpoint:BASE+"/oauth/authorize",token_endpoint:BASE+"/oauth/token",
+  revocation_endpoint:BASE+"/oauth/revoke",response_types_supported:["code"],grant_types_supported:["authorization_code","refresh_token"],
+  token_endpoint_auth_methods_supported:["client_secret_basic","client_secret_post"],revocation_endpoint_auth_methods_supported:["client_secret_basic","client_secret_post"],
+  code_challenge_methods_supported:["S256"],scopes_supported:[SCOPE,"offline_access"],authorization_response_iss_parameter_supported:true};
+const requestedScope=s=>{
+  const parts=(s||SCOPE).split(/\s+/).filter(Boolean);
+  return parts.includes(SCOPE)&&parts.every(x=>[SCOPE,"offline_access"].includes(x))?
+    SCOPE+(parts.includes("offline_access")?" offline_access":""):null;
+};
+const html=(body,status=200)=>new Response("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Quest Assistant authorization</title></head><body>"+body+"</body></html>",{
+  status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff"}});
+async function form(request){
+  if(!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded"))throw Error("form_required");
+  const raw=await request.text();if(raw.length>8192)throw Error("too_large");
+  const p=new URLSearchParams(raw);for(const k of p.keys())if(p.getAll(k).length!==1)throw Error("duplicate_parameter");
+  return p;
+}
+async function clientOK(request,p,e){
+  let id=p.get("client_id"),secret=p.get("client_secret");
+  const auth=request.headers.get("Authorization");
+  if(auth){
+    if(!auth.startsWith("Basic ")||secret)return false;
+    try{const raw=atob(auth.slice(6));const i=raw.indexOf(":");if(i<0)return false;const basicId=decodeURIComponent(raw.slice(0,i));if(id&&id!==basicId)return false;id=basicId;secret=decodeURIComponent(raw.slice(i+1));}catch{return false;}
+  }
+  return id===CLIENT&&secretOK(secret)&&await equal(secret,e.OAUTH_CLIENT_SECRET);
+}
+async function authorize(request,e,url){
+  if(request.method==="GET"){
+    const p=url.searchParams;
+    for(const k of p.keys())if(p.getAll(k).length!==1)return fail("invalid_request");
+    const scope=requestedScope(p.get("scope"));
+    if(p.get("client_id")!==CLIENT||p.get("response_type")!=="code"||p.get("redirect_uri")!==REDIRECT||
+      p.get("resource")!==RESOURCE||p.get("code_challenge_method")!=="S256"||!secretOK(p.get("code_challenge"))||
+      !scope||!p.get("state")||p.get("state").length>1024)return fail("invalid_request");
+    const tx=code();
+    const r=await rpc(e,"auth-start",{hash:await digest(tx),epoch:await epoch(e),state:p.get("state"),redirect:REDIRECT,resource:RESOURCE,challenge:p.get("code_challenge"),scope});
+    if(!r.ok)return fail("authorization_unavailable",503);
+    return html("<h1>Connect your Quest Assistant</h1><p>Authorize the official ChatGPT plugin to request limited actions on your headset. Each command still requires local approval. No screen access is enabled.</p><p>Enter the OWNER_KEY you created in Cloudflare. Never enter your OpenAI password here.</p><form method=post action='/oauth/authorize'><input type=hidden name=tx value='"+tx+"'><label>Owner key <input type=password name=owner autocomplete=off required minlength=43 maxlength=43></label><button type=submit>Authorize</button></form>");
+  }
+  if(request.method!=="POST")return fail("method_not_allowed",405);
+  if(request.headers.get("Origin")!==BASE)return fail("invalid_origin",403);
+  const p=await form(request),tx=p.get("tx"),owner=p.get("owner");
+  if(!secretOK(tx)||!secretOK(owner)||!await equal(owner,e.OWNER_KEY))return html("<h1>Authorization denied</h1><p>Incorrect owner key. Use Back to retry or reconnect from ChatGPT.</p>",403);
+  const grant=code();
+  const r=await rpc(e,"auth-approve",{hash:await digest(tx),epoch:await epoch(e),codeHash:await digest(grant)});
+  if(!r.ok)return fail("invalid_or_expired_authorization");
+  const callback=new URL(REDIRECT);callback.searchParams.set("code",grant);callback.searchParams.set("state",r.data.state);callback.searchParams.set("iss",BASE);
+  return new Response(null,{status:303,headers:{Location:callback.toString(),"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+}
+async function token(request,e,revoke=false){
+  if(request.method!=="POST")return fail("method_not_allowed",405);
+  const p=await form(request);
+  if(!await clientOK(request,p,e))return json({error:"invalid_client"},401,{"WWW-Authenticate":"Basic realm=\"Quest Assistant\""});
+  const ep=await epoch(e);
+  if(revoke){
+    const t=p.get("token");if(secretOK(t))await rpc(e,"auth-revoke",{hash:await digest(t),epoch:ep});
+    return new Response(null,{status:200,headers:{"Cache-Control":"no-store"}});
+  }
+  if(p.get("resource")!==RESOURCE)return fail("invalid_target");
+  const grant=p.get("grant_type");
+  let supplied,action,scopeResult,extras={};
+  if(grant==="authorization_code"){
+    supplied=p.get("code");const verifier=p.get("code_verifier");
+    if(!secretOK(supplied)||typeof verifier!=="string"||! /^[A-Za-z0-9._~-]{43,128}$/.test(verifier)||p.get("redirect_uri")!==REDIRECT)return fail("invalid_grant");
+    action="auth-exchange";scopeResult="auth-grant-scope";
+    extras={challenge:await digest(verifier),redirect:REDIRECT,resource:RESOURCE};
+  }else if(grant==="refresh_token"){
+    supplied=p.get("refresh_token");if(!secretOK(supplied))return fail("invalid_grant");
+    action="auth-refresh";scopeResult="auth-refresh-scope";
+  }else return fail("unsupported_grant_type");
+  const hash=await digest(supplied);
+  const sc=await rpc(e,scopeResult,{hash,epoch:ep});
+  if(!sc.ok)return fail("invalid_grant");
+  const scope=sc.data.scope;
+  if(p.get("scope")&&requestedScope(p.get("scope"))!==scope)return fail("invalid_scope");
+  const access=code(),refresh=scope.includes("offline_access")?code():null;
+  const r=await rpc(e,action,{hash,epoch:ep,scope,access:await digest(access),refresh:refresh?await digest(refresh):null,...extras});
+  if(!r.ok)return fail(r.data.error||"invalid_grant");
+  return json({access_token:access,token_type:"Bearer",expires_in:3600,scope,...(refresh?{refresh_token:refresh}:{})});
+}
+const output=(r)=>({...(r.ok?{}:{isError:true}),content:[{type:"text",text:JSON.stringify(r.data)}]});
+function createPrivateServer(e,identity){
+  const server=new McpServer({name:"Quest Assistant — private",version:"0.3.0"});
+  const schemes=[{type:"oauth2",scopes:[SCOPE]}];
+  const register=(name,description,inputSchema,read,fn)=>server.registerTool(name,{description,inputSchema,
+    annotations:{readOnlyHint:read,destructiveHint:false,idempotentHint:read,openWorldHint:name==="request_open_website"},
+    _meta:{securitySchemes:schemes}},fn);
+  const call=(path,body={})=>rpc(e,path,{...body,...identity}).then(output);
+  register("get_headset_status","Read live session status; no screen, identity, camera or file data.",z.object({}),true,()=>call("mcp-status"));
+  const command=(type,value)=>validCommand(type,value)?call("mcp-command",{id:code(),type,value}):Promise.resolve(output({ok:false,data:{error:"invalid_command"}}));
+  register("request_headset_message","Request a short visible test message on the headset. Requires explicit local approval. Returns a pending command ID, not proof of execution.",z.object({message:z.string().min(1).max(160)}),false,a=>command("show_message",a.message));
+  register("request_select_avatar","Request selecting the Chat or Work avatar mode. Requires explicit local headset approval.",z.object({avatar:z.enum(["Chat","Work"])}),false,a=>command("select_avatar",a.avatar));
+  register("request_open_website","Request opening a fixed official website in the headset browser. No arbitrary URL, purchase or input. Requires explicit local approval.",z.object({site:z.enum(["chatgpt","youtube","meta"])}),false,a=>command("open_website",a.site));
+  const id=z.object({id:z.string().regex(/^[A-Za-z0-9_-]{43}$/)});
+  register("get_command_result","Check whether a requested command was actually approved and executed, denied, cancelled, expired or failed.",id,true,a=>call("mcp-result",a));
+  register("cancel_headset_command","Cancel a command that is still awaiting local approval. Does not undo a command that has been claimed.",id,false,a=>call("mcp-cancel",a));
+  return server;
+}
+async function device(request,e,path){
+  if(request.method!=="POST")return fail("method_not_allowed",405);
+  const key=bearer(request);
+  if(!key||!await equal(key,e.DEVICE_KEY))return fail("invalid_device_key",401);
+  if(!["start","poll","claim","finish","stop"].includes(path))return fail("not_found",404);
+  const raw=await request.text();if(raw.length>4096)return fail("too_large",413);
+  const p=JSON.parse(raw);
+  if(!secretOK(p.session))return fail("invalid_session");
+  if(["claim","finish"].includes(path)&&!secretOK(p.id))return fail("invalid_command");
+  // Device token never grants MCP access. Strip any unrecognized parameters.
+  return safeResponse(await rpc(e,"device-"+path,{session:p.session,id:p.id,approve:p.approve===true,success:p.success===true}));
+}
+export async function privateFetch(request,e){
+  const url=new URL(request.url),path=url.pathname;
+  if(url.origin!==BASE)return fail("invalid_host",403);
+  if(path==="/.well-known/oauth-protected-resource/device-mcp"||path==="/.well-known/oauth-protected-resource")return json(resourceMetadata);
+  if(path==="/.well-known/oauth-authorization-server")return json(authMetadata);
+  if(!configured(e))return fail("private_bridge_not_configured",503);
+  try{
+    if(path==="/oauth/authorize")return await authorize(request,e,url);
+    if(path==="/oauth/token")return await token(request,e);
+    if(path==="/oauth/revoke")return await token(request,e,true);
+    if(path.startsWith("/device/"))return await device(request,e,path.slice(8));
+    if(path!=="/device-mcp")return fail("not_found",404);
+    const origin=request.headers.get("Origin");
+    if(origin!==null&&![BASE,"https://chatgpt.com","https://chat.openai.com"].includes(origin))return fail("invalid_origin",403);
+    const t=bearer(request);if(!t)return unauth();
+    const identity={hash:await digest(t),epoch:await epoch(e)};
+    const verified=await rpc(e,"auth-verify",identity);
+    if(!verified.ok||!verified.data.scope.split(" ").includes(SCOPE))return unauth();
+    const handler=createMcpHandler(()=>createPrivateServer(e,identity));
+    return await handler.fetch(request);
+  }catch{
+    // Never log or echo credentials, OAuth forms, prompts or request payloads.
+    return fail("request_failed",400);
+  }
+}

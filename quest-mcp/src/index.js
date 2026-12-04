@@ -1,6 +1,8 @@
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { z } from "zod";
 export { TestState } from "./state.js";
+export { BridgeState } from "./bridge-state.js";
+import { privateFetch } from "./private.js";
 
 const status = Object.freeze({
   service: "quest-mcp",
@@ -49,7 +51,7 @@ export default {
     if (request.method === "GET" && ["/", "/health"].includes(url.pathname)) {
       return Response.json(status, { headers: { "Cache-Control": "no-store" } });
     }
-    if (url.pathname !== "/mcp") return new Response("Not found", { status: 404 });
+    if (url.pathname !== "/mcp") return privateFetch(request,env);
     const origin = request.headers.get("Origin");
     const allowed = new Set([url.origin, "https://chatgpt.com", "https://chat.openai.com"]);
     if (origin !== null && !allowed.has(origin)) return new Response("Forbidden origin", { status: 403 });

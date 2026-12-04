@@ -15,6 +15,10 @@
       {
         "name": "TEST_STATE",
         "class_name": "TestState"
+      },
+      {
+        "name": "PRIVATE_BRIDGE",
+        "class_name": "BridgeState"
       }
     ]
   },
@@ -23,6 +27,12 @@
       "tag": "v1",
       "new_sqlite_classes": [
         "TestState"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "BridgeState"
       ]
     }
   ]
