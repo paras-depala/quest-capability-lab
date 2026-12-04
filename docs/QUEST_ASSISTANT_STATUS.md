@@ -8,6 +8,8 @@ Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b7
 
 The native YouTube navigator now recognizes the observed invitation in a bounded accessibility subtree, dispatches one explicit Close or Dismiss action in the active YouTube window, and verifies that the invitation disappears before continuing. The flow uses the supported accessibility action and leaves sign-in and unrelated prompts outside the effect scope. It can verify a visible matching result without a click target, then require a safe control tied to the matching card for playback. Title verification and the exposed player state gate the YouTube playback result. [Android accessibility actions](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction)
 
+Code commit `64d79bd0f1691efe07f62c352d64e963e0e2a2c9` is **CI_PASS**. Unit tests cover matching the named invitation, distinguishing unrelated Close controls, declining ambiguous or protected prompts, matching titles with sibling duration text, and binding playback to the selected title. Android lint, APK assembly and signing passed with the existing certificate. The next unattended device run will verify whether YouTube exposes the prompt's Close or Dismiss control and a safe matching video control. [CI run 47372406673](https://github.com/paras-depala/quest-capability-lab/actions/runs/47372406673) · [Signed APK artifact](https://github.com/paras-depala/quest-capability-lab/actions/runs/47372406673/artifacts/15858089707)
+
 ## v0.12.4 native media discovery
 
 The user's v0.12.3 headset report shows **Media accessibility service · Connected**. This verifies the service connection. The unattended run reached native launcher lookup for YouTube, Stremio and Netflix, found no supported launcher, and dispatched no search or playback checks. The microphone grant was present and background voice was off during that run.
@@ -58,7 +60,7 @@ Physical acceptance is pending. The user reported the headset was connected. The
 
 ### Next actionable implementation
 
-Run the unattended Checks suite with the corrected launcher list. Record app discovery, search, playback, Pause and Resume separately. Use any local Stremio launcher diagnostics to verify the Quest Store package before extending its supported variants. Foreground microphone readiness and background voice behavior can be verified independently.
+Run the unattended Checks suite on v0.12.5. Record YouTube prompt dismissal, search verification, video selection, playback, Pause and Resume separately, and verify that the Stremio 2D package exposes a searchable window. Foreground microphone readiness and background voice behavior can be verified independently.
 
 ### Account and Work route review
 
