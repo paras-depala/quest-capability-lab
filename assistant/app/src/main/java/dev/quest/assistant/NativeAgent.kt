@@ -12,13 +12,17 @@ internal object DeviceTools {
     const val NAMESPACE="quest"
     val websites=mapOf("chatgpt" to "https://chatgpt.com/", "youtube" to "https://www.youtube.com/", "meta" to "https://www.meta.com/")
     private val args=mapOf("get_status" to "", "show_message" to "message", "select_avatar" to "avatar",
-        "open_website" to "site", "stop_avatar_motion" to "")
+        "open_website" to "site", "stop_avatar_motion" to "", "find_installed_apps" to "query",
+        "launch_installed_app" to "package", "open_app_settings" to "package")
+    fun isAppTool(action:DeviceAction)=action.name in setOf("find_installed_apps","launch_installed_app","open_app_settings")
     fun valid(action:DeviceAction):Boolean=when(action.name){
         "get_status","stop_avatar_motion"->action.value.isEmpty()
         "show_message"->action.value.isNotBlank()&&action.value.length<=160&&
             action.value.none{it.isISOControl()&&it!='\n'&&it!='\t'}
         "select_avatar"->action.value in setOf("Chat","Work")
         "open_website"->websites.containsKey(action.value)
+        "find_installed_apps"->InstalledAppSearch.validQuery(action.value)
+        "launch_installed_app","open_app_settings"->InstalledAppSearch.validPackage(action.value)
         else->false
     }
     fun bridgeAction(name:String,value:String):DeviceAction? =
@@ -30,9 +34,12 @@ internal object DeviceTools {
         "select_avatar"->"Select the "+action.value+" avatar mode."
         "open_website"->"Open the following fixed website in the system browser:\n\n"+websites[action.value]
         "stop_avatar_motion"->"Set avatar movement to Stationary."
+        "find_installed_apps"->"Search OS-visible installed launcher entries for: "+action.value+". Matching app labels and package IDs will be sent to the AI for this request."
+        "launch_installed_app"->"Launch the installed app with package "+action.value+". No browser or store fallback."
+        "open_app_settings"->"Open system settings for "+action.value+". No settings will be changed and the app will not be closed."
         else->"Unsupported action."
     }
-    fun definitions():JSONArray {
+    fun definitions(includeApps:Boolean=false):JSONArray {
         fun schema(key:String="",values:List<String>?=null):JSONObject {
             val props=JSONObject();val required=JSONArray()
             if(key.isNotEmpty()){
@@ -53,6 +60,11 @@ internal object DeviceTools {
             .put(tool("select_avatar","Select the local Chat or Work avatar. This is not official ChatGPT Work mode.",schema("avatar",listOf("Chat","Work"))))
             .put(tool("open_website","Ask Android to open one of these fixed websites. Does not verify webpage loading. Cannot close other apps.",schema("site",websites.keys.toList())))
             .put(tool("stop_avatar_motion","Set the local avatar movement preference to Stationary.",schema()))
+        if(includeApps){
+            functions.put(tool("find_installed_apps","Search the headset's OS-visible installed app launcher entries by specific app name, such as YouTube or StreamYard, or exact package ID. Do not search unrelated applications. Does not reveal running apps, screen or browser tabs. Returns selectable:true only for a unique match.",schema("query")))
+                .put(tool("launch_installed_app","Launch a real installed app using the exact package identifier of a selectable:true match returned by find_installed_apps earlier in THIS request. Never guess a package, choose an ambiguous match, substitute a website or open an app store. Success confirms only that the OS accepted the launcher request.",schema("package")))
+                .put(tool("open_app_settings","Open the system app details/settings for a selectable:true package discovered earlier in THIS request, only when the user explicitly wants app settings or agrees to a manual app-management step. Does NOT close, force stop or change settings.",schema("package")))
+        }
         return JSONArray().put(JSONObject().put("type","namespace").put("name",NAMESPACE)
             .put("description","Explicitly permitted local Quest Assistant actions. No screen capture, arbitrary input, payments or application closing.")
             .put("tools",functions))
@@ -95,7 +107,7 @@ internal data class ActionResult(val status:String,val detail:String,val data:JS
     fun audit(action:DeviceAction):String {
         val target=when(action.name){
             "show_message"->" \""+action.value+"\""
-            "select_avatar","open_website"->" "+action.value
+            "select_avatar","open_website","find_installed_apps","launch_installed_app","open_app_settings"->" "+action.value
             else->""
         }
         return action.name+target+": "+status+" — "+detail+(data?.let{" "+it.toString()} ?: "")

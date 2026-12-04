@@ -300,7 +300,7 @@ class PanelActivity : Activity() {
             tts?.stop();stopVoice()
             val epoch=session.nativePermissionEpoch
             val confirm=session.nativeConfirmEach||SubmissionPolicy.requiresApproval(session.policy,force.isChecked)
-            val exec=if(session.nativeToolsAllowed)localActions.bind(confirm){
+            val exec=if(session.nativeToolsAllowed)localActions.bind(confirm,session.installedAppsAllowed){
                 session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
             }else null
             if(session.nativeToolsAllowed&&exec==null)session.report("Native tools require the active, permitted assistant panel.")
@@ -407,11 +407,13 @@ class PanelActivity : Activity() {
         val remember=check("Save local conversation history between sessions",session.retainHistory)
         val native=check("Allow native AI tools: read battery/status, display messages, select avatar, open fixed websites, stop avatar motion",session.nativeToolsAllowed)
         val confirmNative=check("Ask before every native device action (recommended)",session.nativeConfirmEach)
+        val apps=check("Allow installed-app search and launching",session.installedAppsAllowed)
+        content.addView(label("App tools search only OS-visible launcher entries matching the requested app. Results (app labels and package IDs) are sent to the AI and may be kept in local chat history. Launching a real app is separate from opening a website. App settings do not close an app; system-wide window control is not available.",13f,soft))
         content.addView(label("Native tools use your existing ChatGPT plan connection directly. No MCP connection is required. Turning action confirmation off only applies with the optional policy above; Stop, panel pause, and session changes still stop further local actions. Device status and action results are sent to OpenAI for the current request. No money operations or hidden/background device control.",13f,soft))
         val d=AlertDialog.Builder(this).setTitle("Session permissions").setView(ScrollView(this).apply{addView(content)})
             .setCancelable(!initial).setPositiveButton("Continue"){_,_->
                 session.configure(if(approvals.checkedRadioButtonId==optional.id)"optional" else "always",
-                    mic.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,confirmNative.isChecked)
+                    mic.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,confirmNative.isChecked,apps.isChecked)
                 if(::localActions.isInitialized)localActions.cancelPending("Session permissions changed.")
                 if(!mic.isChecked)stopVoice()
                 if(!speak.isChecked)tts?.stop()

@@ -17,11 +17,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Shared main-thread dispatcher for local model calls and already-approved MCP commands. */
 internal class HeadsetActions(private val activity:Activity){
     private var messageDialog:AlertDialog?=null
+    private val installedApps=InstalledApps(activity)
     fun dismissMessage(){messageDialog?.dismiss();messageDialog=null}
-    fun perform(action:DeviceAction,source:String):ActionResult {
+    fun perform(action:DeviceAction,source:String,appScope:AppActionScope?=null):ActionResult {
         check(Looper.myLooper()==Looper.getMainLooper())
         if(!DeviceTools.valid(action))return ActionResult("rejected","Invalid or unsupported action.")
         if(activity.isFinishing||activity.isDestroyed)return ActionResult("unavailable","The assistant panel is closed.")
+        if(DeviceTools.isAppTool(action)&&appScope==null)return ActionResult("unavailable","Installed-app permission was not granted for this native request.")
         return try{
             when(action.name){
                 "get_status"->{
@@ -29,7 +31,7 @@ internal class HeadsetActions(private val activity:Activity){
                         ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf{it in 0..100}
                     val data=JSONObject().put("batteryPercent",battery ?: JSONObject.NULL)
                         .put("avatar",AssistantSession.mode).put("movement",AssistantSession.movement)
-                        .put("screenCapture",false).put("closeOtherApps",false)
+                        .put("screenCapture",false).put("closeOtherApps",false).put("installedAppTools",appScope!=null)
                     ActionResult("observed","Read current local state.",data)
                 }
                 "show_message"->{
@@ -46,6 +48,11 @@ internal class HeadsetActions(private val activity:Activity){
                 "open_website"->{
                     activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(DeviceTools.websites.getValue(action.value))))
                     ActionResult("executed","Android accepted the browser launch request. Page loading is not verified.")
+                }
+                "find_installed_apps"->installedApps.find(action.value,requireNotNull(appScope))
+                "launch_installed_app","open_app_settings"->{
+                    val target=appScope?.get(action.value) ?: return ActionResult("rejected","This package was not uniquely discovered in the current request. Search for the exact app first.")
+                    if(action.name=="launch_installed_app")installedApps.launch(target)else installedApps.openSettings(target)
                 }
                 "stop_avatar_motion"->{
                     AssistantSession.setMotion("Stationary")
@@ -73,7 +80,7 @@ internal class LocalActionController(
     private var pending:Request?=null
     private var dialog:AlertDialog?=null
     private data class Request(
-        val action:DeviceAction,val generation:Long,val confirm:Boolean,val permitted:()->Boolean,
+        val action:DeviceAction,val generation:Long,val confirm:Boolean,val permitted:()->Boolean,val appScope:AppActionScope?,
         val cancelled:AtomicBoolean,val deadline:Long,val result:CompletableFuture<ActionResult>
     )
     fun onResume(){visible=true}
@@ -81,10 +88,11 @@ internal class LocalActionController(
     fun cancelPending(reason:String="Stopped by you."){
         pending?.let{finish(it,ActionResult("cancelled",reason))}
     }
-    fun bind(confirm:Boolean,permitted:()->Boolean):NativeExecutor? {
+    fun bind(confirm:Boolean,includeApps:Boolean=false,permitted:()->Boolean):NativeExecutor? {
         if(!visible||!permitted())return null
         val captured=generation
-        return NativeExecutor{action,cancelled->awaitAction(action,captured,confirm,permitted,cancelled)}
+        val appScope=if(includeApps)AppActionScope() else null
+        return NativeExecutor{action,cancelled->awaitAction(action,captured,confirm,permitted,appScope,cancelled)}
     }
     private fun allowed(r:Request)=visible&&generation==r.generation&&!activity.isFinishing&&!activity.isDestroyed&&
         !r.cancelled.get()&&!r.result.isDone&&SystemClock.elapsedRealtime()<r.deadline&&r.permitted()
@@ -98,15 +106,23 @@ internal class LocalActionController(
     }
     private fun perform(r:Request){
         if(pending!==r||!allowed(r)){finish(r,ActionResult("unavailable","Permission ended before execution."));return}
-        finish(r,actions.perform(r.action,"Quest Assistant"))
+        finish(r,actions.perform(r.action,"Quest Assistant",r.appScope))
     }
     private fun present(r:Request){
         if(!allowed(r)){finish(r,ActionResult("unavailable","The initiating panel is no longer permitted to run actions."));return}
         if(pending!=null){finish(r,ActionResult("unavailable","Another local action is awaiting a result."));return}
+        if(DeviceTools.isAppTool(r.action)&&r.appScope==null){
+            finish(r,ActionResult("unavailable","Installed-app tools are not enabled."));return
+        }
+        val target=if(r.action.name in setOf("launch_installed_app","open_app_settings"))r.appScope?.get(r.action.value) else null
+        if(r.action.name in setOf("launch_installed_app","open_app_settings")&&target==null){
+            finish(r,ActionResult("rejected","No uniquely discovered app matches this package in the current request."));return
+        }
         pending=r
         if(!r.confirm){perform(r);return}
+        val description=if(target!=null)DeviceTools.describe(r.action)+"\\n\\nVerified app: "+target.label else DeviceTools.describe(r.action)
         val d=AlertDialog.Builder(activity).setTitle("Approve native AI action?")
-            .setMessage(DeviceTools.describe(r.action)+"\n\nThis request is from the AI running inside Quest Assistant, not the MCP plugin.")
+            .setMessage(description+"\\n\\nThis request is from the AI running inside Quest Assistant, not the MCP plugin.")
             .setPositiveButton("Approve"){_,_->perform(r)}
             .setNegativeButton("Deny"){_,_->finish(r,ActionResult("denied","You denied the action."))}
             .setOnCancelListener{finish(r,ActionResult("denied","You dismissed the approval."))}
@@ -115,10 +131,10 @@ internal class LocalActionController(
         d.setOnDismissListener{if(pending===r)finish(r,ActionResult("denied","Approval was closed."))}
         try{d.show()}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
     }
-    private fun awaitAction(action:DeviceAction,g:Long,confirm:Boolean,permitted:()->Boolean,cancelled:AtomicBoolean):ActionResult {
+    private fun awaitAction(action:DeviceAction,g:Long,confirm:Boolean,permitted:()->Boolean,appScope:AppActionScope?,cancelled:AtomicBoolean):ActionResult {
         check(Looper.myLooper()!=Looper.getMainLooper())
         if(!DeviceTools.valid(action)||cancelled.get())return ActionResult("cancelled","Action not started.")
-        val r=Request(action,g,confirm,permitted,cancelled,SystemClock.elapsedRealtime()+90_000L,CompletableFuture())
+        val r=Request(action,g,confirm,permitted,appScope,cancelled,SystemClock.elapsedRealtime()+90_000L,CompletableFuture())
         ui.post{present(r)}
         var stopPosted=false
         while(true){
