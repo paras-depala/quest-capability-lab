@@ -36,6 +36,11 @@ jobs:
         run: bash assistant/scripts/prepare-quiet-speech.sh
       - name: Prepare pinned local ADB pairing sources
         run: bash assistant/scripts/prepare-wireless-adb.sh
+      - name: Verify native SPAKE2 agreement and mismatched-password rejection
+        run: |
+          dir=assistant/build/wireless-adb/native
+          cc -std=gnu11 -O2 -I"$dir/include" "$dir/spake2.c" "$dir/sha512.c" assistant/tests/spake2-native-test.c -o /tmp/quest-spake2-test
+          /tmp/quest-spake2-test
       - name: Compile, test, lint and package
         run: gradle -p assistant --no-daemon --build-cache :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
       - name: Upload diagnostics

@@ -14,10 +14,10 @@ android {
         applicationId = "dev.quest.assistant"
         minSdk = 34
         targetSdk = 34
-        versionCode = 16
-        versionName = "0.9.1"
+        versionCode = 17
+        versionName = "0.9.2"
         ndk { abiFilters += "arm64-v8a" }
-        externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"); targets += "questquiet" } }
+        externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"); targets += listOf("questquiet", "spake2") } }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -35,7 +35,6 @@ dependencies {
     implementation("com.meta.spatial:meta-spatial-sdk-mruk:$sdk")
     implementation("com.meta.spatial:meta-spatial-sdk-physics:$sdk")
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation(project(":spake2"))
     implementation("org.conscrypt:conscrypt-android:2.10.0")
     implementation("org.bouncycastle:bcprov-jdk15to18:1.87")
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.87")

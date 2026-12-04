@@ -19,3 +19,13 @@ add_subdirectory("${WHISPER_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/whisper-build" EX
 add_library(questquiet SHARED quiet_jni.cpp)
 target_compile_options(questquiet PRIVATE -O2 -fvisibility=hidden)
 target_link_libraries(questquiet PRIVATE whisper log android)
+
+# Native SPAKE2 is required for Android pairing interoperability. Sources are
+# pinned, prepared and security-patched before Gradle configuration.
+set(SPAKE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../build/wireless-adb/native")
+if(NOT EXISTS "${SPAKE_DIR}/spake2.c")
+    message(FATAL_ERROR "Run bash assistant/scripts/prepare-wireless-adb.sh before building")
+endif()
+add_library(spake2 SHARED "${SPAKE_DIR}/spake2.c" "${SPAKE_DIR}/sha512.c" "${SPAKE_DIR}/spake2_jni.cpp")
+target_include_directories(spake2 PRIVATE "${SPAKE_DIR}/include")
+target_compile_options(spake2 PRIVATE -O2 -fvisibility=hidden)

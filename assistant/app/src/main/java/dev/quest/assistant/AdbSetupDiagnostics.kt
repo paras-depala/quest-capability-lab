@@ -14,7 +14,7 @@ internal object AdbSetupDiagnostics{
             chain.any{it is LinkageError}->"A required cryptography component could not load."
             chain.any{it is java.security.GeneralSecurityException}->"Cryptographic initialization failed."
             chain.any{it is java.io.EOFException}->"The headset closed the connection."
-            stage=="SPAKE2"||stage=="PEER_INFO"->"Pairing exchange rejected. Check the fresh six-digit code."
+            stage=="SPAKE2"||stage=="PEER_INFO"->"Pairing exchange rejected or disconnected. This can mean an incorrect code or a protocol compatibility problem."
             else->"Setup operation failed."
         }
         val type=root.javaClass.simpleName.take(70).filter{it.isLetterOrDigit()||it=='_'}

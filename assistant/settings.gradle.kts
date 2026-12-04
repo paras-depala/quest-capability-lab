@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "QuestAssistant"
-include(":app", ":spake2")
+include(":app")
