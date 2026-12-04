@@ -604,8 +604,9 @@ class PanelActivity : Activity() {
             session.report("Enable native tools and installed-app tools in Permissions first.");sessionSettings(false);return null
         }
         val apps=InstalledApps(this)
-        val target=apps.mediaTarget(app)
-        if(target==null){localVoiceResult("Install a supported native "+app.title+" app to use this command.");return null}
+        val launcher=apps.mediaLauncher(app)
+        val target=launcher.target
+        if(target==null){localVoiceResult(launcher.detail);return null}
         return apps to target
     }
     private fun localVoiceResult(detail:String){

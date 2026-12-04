@@ -4,11 +4,14 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal data class MediaLauncher(val target:AppTarget?,val detail:String="")
 
 /** Only query public launcher entries the current Android user can actually see. */
 internal class InstalledApps(private val context:Context){
@@ -19,26 +22,47 @@ internal class InstalledApps(private val context:Context){
             val query=Intent(Intent.ACTION_MAIN).addCategory(category)
             if(packageName!=null)query.setPackage(packageName)
             for(row in pm.queryIntentActivities(query,PackageManager.ResolveInfoFlags.of(0L))){
-                val info=row.activityInfo ?: continue
-                if(!info.exported||!info.enabled||!info.applicationInfo.enabled||
-                    info.packageName==context.packageName||info.packageName=="com.oculus.vrshell"||
-                    !InstalledAppSearch.validPackage(info.packageName))continue
-                val permission=info.permission
-                if(!permission.isNullOrBlank()&&context.checkSelfPermission(permission)!=PackageManager.PERMISSION_GRANTED)continue
-                val label=InstalledAppSearch.safeLabel(info.applicationInfo.loadLabel(pm).toString()).ifBlank{info.packageName}
-                found.add(AppTarget(label,info.packageName,info.name,category))
+                row.activityInfo?.let{eligibleLauncher(it,category)}?.let(found::add)
             }
         }
         return found
     }
 
-    fun mediaTarget(app:MediaApp):AppTarget? {
+    private fun eligibleLauncher(info:ActivityInfo,category:String):AppTarget?{
+        if(!info.exported||!info.enabled||!info.applicationInfo.enabled||
+            info.packageName==context.packageName||info.packageName=="com.oculus.vrshell"||
+            !InstalledAppSearch.validPackage(info.packageName))return null
+        val permission=info.permission
+        if(!permission.isNullOrBlank()&&context.checkSelfPermission(permission)!=PackageManager.PERMISSION_GRANTED)return null
+        val label=InstalledAppSearch.safeLabel(info.applicationInfo.loadLabel(pm).toString()).ifBlank{info.packageName}
+        return AppTarget(label,info.packageName,info.name,category)
+    }
+
+    private fun androidMediaLauncher(pkg:String):AppTarget?=runCatching{
+        val intent=pm.getLaunchIntentForPackage(pkg)?:return null
+        val component=intent.component?.takeIf{it.packageName==pkg}?:return null
+        val category=intent.categories?.singleOrNull()?:return null
+        if(intent.action!=Intent.ACTION_MAIN||category !in setOf(Intent.CATEGORY_INFO,Intent.CATEGORY_LAUNCHER))return null
+        val info=pm.getActivityInfo(component,PackageManager.ComponentInfoFlags.of(0L))
+        eligibleLauncher(info,category)
+    }.getOrNull()
+
+    fun mediaLauncher(app:MediaApp):MediaLauncher {
         // The app family and package priority are fixed, not supplied by a model.
         for(pkg in app.packages){
-            val match=InstalledAppSearch.select(visibleTargets(pkg),pkg).unique
-            if(match!=null&&match.packageName==pkg)return match
+            val targets=visibleTargets(pkg).filter{it.packageName==pkg}
+            val match=InstalledAppSearch.select(targets,pkg).unique?:androidMediaLauncher(pkg)
+            if(match!=null)return MediaLauncher(match)
         }
-        return null
+        val visibleKnown=app.packages.filter{pkg->
+            runCatching{pm.getApplicationInfo(pkg,PackageManager.ApplicationInfoFlags.of(0L))}.isSuccess
+        }
+        if(visibleKnown.isNotEmpty())return MediaLauncher(null,"Android sees "+visibleKnown.joinToString()+
+            " but exposes no eligible launcher activity.")
+        val other=visibleTargets().asSequence().filter{app.recognizableLabel(it.label)}.map{it.packageName}.distinct().take(3).toList()
+        if(other.isNotEmpty())return MediaLauncher(null,"Android exposes these "+app.title+"-named launchers outside the supported package list: "+
+            other.joinToString()+".")
+        return MediaLauncher(null,app.missingLauncherDetail)
     }
     fun find(query:String,scope:AppActionScope):ActionResult{
         val matches=InstalledAppSearch.select(visibleTargets(),query)
@@ -60,7 +84,8 @@ internal class InstalledApps(private val context:Context){
     }
 
     private fun stillInstalled(target:AppTarget):Boolean =
-        visibleTargets(target.packageName).any{it.packageName==target.packageName&&it.activityName==target.activityName&&it.category==target.category&&it.label==target.label}
+        visibleTargets(target.packageName).contains(target)||
+            (MediaApp.entries.any{target.packageName in it.packages}&&androidMediaLauncher(target.packageName)==target)
 
     fun forceStopEligible(target:AppTarget):Boolean {
         if(!ShellAppPolicy.allowedName(target.packageName)||!stillInstalled(target))return false

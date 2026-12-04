@@ -47,4 +47,17 @@ class InstalledAppSearchTest {
         assertNull(r.unique)
         assertTrue(InstalledAppSearch.select(listOf(other.copy(category="untrusted")),"Video").entries.isEmpty())
     }
+    @Test fun questYouTubePackageResolvesTheHorizonLauncher(){
+        val packageName="com.google.android.apps.youtube.vr.oculus"
+        val questEntry=AppTarget("YouTube VR",packageName,"Main",home)
+        assertEquals(packageName,MediaApp.YOUTUBE.packages.first())
+        assertEquals(questEntry,InstalledAppSearch.select(listOf(questEntry,music),packageName).unique)
+    }
+    @Test fun diagnosticNamesMatchOnlyThePublishedMediaAppLabels(){
+        assertTrue(MediaApp.STREMIO.recognizableLabel("Stremio 2D"))
+        assertTrue(MediaApp.STREMIO.recognizableLabel("Stremio VR"))
+        assertFalse(MediaApp.STREMIO.recognizableLabel("Stremio companion"))
+        assertFalse(MediaApp.YOUTUBE.recognizableLabel("YouTube Music"))
+        assertTrue(MediaApp.NETFLIX.missingLauncherDetail.contains("Meta Quest Browser"))
+    }
 }

@@ -2,6 +2,12 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.4 native media discovery
+
+The user's v0.12.3 headset report shows **Media accessibility service · Connected**. This verifies the service connection. The unattended run reached native launcher lookup for YouTube, Stremio and Netflix, found no supported launcher, and dispatched no search or playback checks. The microphone grant was present and background voice was off during that run.
+
+The application now includes the Quest Store YouTube package `com.google.android.apps.youtube.vr.oculus`, declares exact visibility for supported media packages, and validates Android's front-door launch intent when launcher category lookup has no match. For an unavailable app, the report distinguishes a known package without an eligible launcher from an alternate package carrying the published app name. Alternate labels provide local diagnostics only. Netflix documents the Meta Quest Browser as its supported Quest playback route. [Meta's YouTube listing](https://www.meta.com/experiences/youtube/2002317119880945/) · [SideQuest package index](https://github.com/the-expanse/SideQuestRepos/blob/master/app-index.json) · [Stremio 2D listing](https://www.meta.com/experiences/stremio-2d/25376081685388277/) · [Netflix on Quest](https://help.netflix.com/en/node/110502)
+
 ## v0.12.3 media accessibility setup
 
 Device evidence from the user shows the unattended v0.12.2 suite executed its setup checks. The microphone permission was granted and the background voice session was enabled. The native media checks were unavailable at that point. Android initially displayed **Restricted setting** for **Quest Assistant media navigation** under Accessibility.
@@ -10,7 +16,7 @@ The Checks dialog now distinguishes a connected service from an enabled service 
 
 Code commit `0eafcae615123824bd22e6604c1b6cb895b63508` is **CI_PASS**. Unit tests cover service state classification and the setup queue's expiry and permission context. Android lint, APK assembly and signing passed, with the previous signing certificate. The user verified the App info destination on the headset. [CI run 47310299550](https://github.com/paras-depala/quest-capability-lab/actions/runs/47310299550) · [Signed APK artifact](https://github.com/paras-depala/quest-capability-lab/actions/runs/47310299550/artifacts/15828092356)
 
-The earlier platform-block conclusion was premature. The user reported finding the restricted-settings approval under **Quest Assistant App info** and reached the **Quest Assistant media navigation** system page. The new screenshot shows **Use Quest Assistant media navigation** off and the optional shortcut off. The next device action is to enable **Use Quest Assistant media navigation**, approve Android's prompt if shown, and return to Checks. Service connection and media outcomes for MEDIA-01 through MEDIA-04 and NAV-01 remain pending device evidence.
+The earlier platform-block conclusion was premature. The user found the restricted-settings approval under **Quest Assistant App info**, reached the **Quest Assistant media navigation** system page, and later supplied a Checks report showing the service connected. Media outcomes for MEDIA-01 through MEDIA-04 and NAV-01 remain pending device evidence.
 
 ## v0.12.2 unattended checks
 
@@ -44,7 +50,7 @@ Physical acceptance is pending. The user reported the headset was connected. The
 
 ### Next actionable implementation
 
-Return to Quest Assistant after the system toggle is enabled. Confirm **Media: ready** and run the unattended Checks suite if it hasn't started. Record actual service, search, playback, Pause and Resume results. Foreground microphone readiness and background voice behavior can be verified independently.
+Run the unattended Checks suite with the corrected launcher list. Record app discovery, search, playback, Pause and Resume separately. Use any local Stremio launcher diagnostics to verify the Quest Store package before extending its supported variants. Foreground microphone readiness and background voice behavior can be verified independently.
 
 ### Account and Work route review
 

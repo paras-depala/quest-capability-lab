@@ -2,10 +2,17 @@ package dev.quest.assistant
 
 import java.util.Locale
 
-internal enum class MediaApp(val title:String,val packages:List<String>){
-    YOUTUBE("YouTube",listOf("com.google.android.youtube.vr","com.google.android.youtube","com.google.android.youtube.tv")),
-    STREMIO("Stremio",listOf("com.stremio.one","com.stremio.one.tv")),
-    NETFLIX("Netflix",listOf("com.netflix.mediaclient","com.netflix.ninja"))
+internal enum class MediaApp(val title:String,val packages:List<String>,private val launcherLabels:Set<String>){
+    YOUTUBE("YouTube",listOf("com.google.android.apps.youtube.vr.oculus","com.google.android.youtube.vr",
+        "com.google.android.youtube","com.google.android.youtube.tv"),setOf("youtube","youtubevr")),
+    STREMIO("Stremio",listOf("com.stremio.one","com.stremio.one.tv"),setOf("stremio","stremio2d","stremiovr")),
+    NETFLIX("Netflix",listOf("com.netflix.mediaclient","com.netflix.ninja"),setOf("netflix"));
+
+    fun recognizableLabel(label:String)=InstalledAppSearch.normalized(label) in launcherLabels
+
+    val missingLauncherDetail:String get()=if(this==NETFLIX)
+        "No supported native Netflix launcher is visible. Netflix supports Quest through Meta Quest Browser."
+    else "Android did not expose a supported native "+title+" launcher."
 }
 internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean)
 internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED }

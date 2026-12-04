@@ -493,9 +493,10 @@ internal object AssistantSession {
             finishUnavailableAcceptanceProbe(probe,detail)
             return
         }
-        val target=InstalledApps(app).mediaTarget(request.app)
+        val launcher=InstalledApps(app).mediaLauncher(request.app)
+        val target=launcher.target
         if(target==null){
-            finishUnavailableAcceptanceProbe(probe,"Android did not expose a supported native launcher.")
+            finishUnavailableAcceptanceProbe(probe,launcher.detail)
             return
         }
         if(!startMedia("Acceptance check: "+probe.check.label,request,target,probe){
