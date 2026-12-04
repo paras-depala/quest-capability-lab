@@ -14,7 +14,6 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.widget.Toast
 import java.util.Locale
 
 /**
@@ -82,7 +81,7 @@ internal class VoiceApprovals(private val activity:Activity,
                 report("No offline speech voice. Listening for your decision on the visible approval.")
                 beginListening();return
             }
-            t.voice=local
+            t.setVoice(local)
             val id="approval-"+ticket
             t.setOnUtteranceProgressListener(object:UtteranceProgressListener(){
                 override fun onStart(utteranceId:String?){}

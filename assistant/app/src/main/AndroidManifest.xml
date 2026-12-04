@@ -15,6 +15,7 @@
     <uses-permission android:name="com.oculus.permission.RENDER_MODEL"/>
     <uses-feature android:name="com.oculus.feature.RENDER_MODEL" android:required="false"/>
     <queries>
+        <package android:name="moe.shizuku.privileged.api"/>
         <!-- Only discover public launcher activities and the documented Meta settings entry. -->
         <package android:name="com.oculus.vrshell"/>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
@@ -32,6 +33,9 @@
         <meta-data android:name="com.oculus.vr.focusaware" android:value="true"/>
         <meta-data android:name="com.oculus.ossplash.background" android:value="passthrough-contextual"/>
         <uses-native-library android:name="libossdk.oculus.so" android:required="true"/>
+        <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false" android:enabled="true" android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
         <activity android:name=".PanelActivity" android:exported="true" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize" android:taskAffinity="dev.quest.assistant.panel">
             <layout android:defaultHeight="720dp" android:defaultWidth="960dp"/>
             <intent-filter>

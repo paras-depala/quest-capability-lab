@@ -1,0 +1,120 @@
+package dev.quest.assistant
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
+import android.os.Parcel
+import rikka.shizuku.Shizuku
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/** Explicitly connected, foreground-scoped Shizuku experiment. No generic execution surface. */
+internal class PrivilegedAppControl(private val activity:Activity,private val permitted:()->Boolean,
+                                  private val report:(String)->Unit){
+    private val ui=Handler(Looper.getMainLooper())
+    private val worker=Executors.newSingleThreadExecutor()
+    private val epoch=AtomicLong(0L)
+    @Volatile private var remote:IBinder?=null
+    private var connection:ServiceConnection?=null
+    private var args:Shizuku.UserServiceArgs?=null
+    private var closed=false
+    private var connecting=false
+    fun ready():Boolean=remote?.isBinderAlive==true&&runCatching{
+        Shizuku.pingBinder()&&Shizuku.getUid()==2000&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+    fun status():String=try{
+        when{
+            !Shizuku.pingBinder()->"Shizuku is not running. Start the official app using authorized debugging."
+            Shizuku.getUid()!=2000->"Only the ADB-shell Shizuku backend is supported. Root is not used."
+            Shizuku.getVersion()<13->"Shizuku API 13 or newer is required."
+            Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED->"Shizuku app permission has not been granted."
+            ready()->"ADB-shell app control is connected for this foreground panel."
+            connecting->"Connecting to the local restricted service."
+            else->"Shizuku is available. The restricted service is not connected."
+        }
+    }catch(_:Exception){"Shizuku status is unavailable."}
+    fun connect(){
+        if(closed||!permitted()){report("Enable experimental app force-stop in session permissions first.");return}
+        try{
+            if(!Shizuku.pingBinder()||Shizuku.getUid()!=2000||Shizuku.getVersion()<13){report(status());return}
+            if(Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED){
+                Shizuku.requestPermission(603)
+                report("Grant Quest Assistant permission in Shizuku, then return and press Connect again.")
+                return
+            }
+            if(ready()||connecting){report(status());return}
+            disconnect()
+            val ticket=epoch.incrementAndGet()
+            val serviceArgs=Shizuku.UserServiceArgs(ComponentName(activity,QuestShellService::class.java))
+                .tag("quest-stop-"+UUID.randomUUID().toString()).processNameSuffix("quest_stop").daemon(false).version(6)
+            val conn=object:ServiceConnection{
+                override fun onServiceConnected(name:ComponentName?,binder:IBinder?){
+                    ui.post{
+                        if(closed||epoch.get()!=ticket||!permitted()||binder==null){return@post}
+                        // Check backend identity and caller ownership before enabling the model tool.
+                        worker.execute{
+                            val ok=runCatching{invoke(binder,QuestShellService.CHECK,null)==0}.getOrDefault(false)
+                            ui.post{
+                                if(closed||epoch.get()!=ticket)return@post
+                                connecting=false
+                                if(ok&&permitted()){remote=binder;report("Restricted ADB-shell app control ready.")}
+                                else{disconnect();report("Shizuku service identity check failed. Elevated tools remain disabled.")}
+                            }
+                        }
+                    }
+                }
+                override fun onServiceDisconnected(name:ComponentName?){
+                    ui.post{if(epoch.get()==ticket){disconnect();report("Shizuku disconnected. Elevated tools disabled.")}}
+                }
+            }
+            connection=conn;args=serviceArgs;connecting=true
+            Shizuku.bindUserService(serviceArgs,conn)
+            report("Connecting to restricted Shizuku service…")
+            ui.postDelayed({
+                if(epoch.get()==ticket&&connecting){disconnect();report("Shizuku service connection timed out. Normal tools remain available.")}
+            },15_000)
+        }catch(_:Exception){disconnect();report("Shizuku connection failed. Normal tools remain available.")}
+    }
+    fun disconnect(){
+        epoch.incrementAndGet();remote=null;connecting=false
+        val a=args;val c=connection;args=null;connection=null
+        if(a!=null)runCatching{Shizuku.unbindUserService(a,c,true)}
+    }
+    fun destroy(){closed=true;disconnect();worker.shutdown();ui.removeCallbacksAndMessages(null)}
+    private fun invoke(binder:IBinder,code:Int,name:String?):Int{
+        val request=Parcel.obtain();val reply=Parcel.obtain()
+        try{
+            request.writeInterfaceToken(QuestShellService.DESCRIPTOR)
+            if(name!=null)request.writeString(name)
+            if(!binder.transact(code,request,reply,0))error("Unsupported service transaction")
+            reply.readException();return reply.readInt()
+        }finally{request.recycle();reply.recycle()}
+    }
+    fun forceStop(target:String,cancelled:AtomicBoolean,complete:(ActionResult)->Unit){
+        val binder=remote
+        val ticket=epoch.get()
+        if(!permitted()||!ready()||binder==null||!ShellAppPolicy.allowedName(target)||cancelled.get()){
+            complete(ActionResult("unavailable","The restricted shell service or permission is not available."));return
+        }
+        worker.execute{
+            val result=if(epoch.get()!=ticket||cancelled.get()||!ready())
+                ActionResult("cancelled","Shell permission ended before dispatch.")
+            else try{
+                when(invoke(binder,QuestShellService.FORCE_STOP,target)){
+                    0->ActionResult("executed","The Android force-stop command completed for "+target+". The window disappearance is not independently verified.")
+                    1->ActionResult("rejected","System, protected, non-primary-user or non-launchable packages cannot be force-stopped.")
+                    2->ActionResult("unavailable","The target could not be verified by the shell service.")
+                    3->ActionResult("failed","The shell command failed or Horizon OS rejected it. No fallback was attempted.")
+                    else->ActionResult("unconfirmed","The force-stop result was not confirmed. Check the headset before retrying.")
+                }
+            }catch(_:Exception){ActionResult("unconfirmed","The shell service disconnected or rejected the transaction. Check the app before retrying.")}
+            ui.post{complete(result)}
+        }
+    }
+}

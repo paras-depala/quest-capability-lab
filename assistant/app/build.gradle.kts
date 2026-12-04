@@ -29,6 +29,8 @@ dependencies {
     implementation("com.meta.spatial:meta-spatial-sdk-mruk:$sdk")
     implementation("com.meta.spatial:meta-spatial-sdk-physics:$sdk")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

@@ -54,6 +54,14 @@ internal class InstalledApps(private val activity:Activity){
     private fun stillInstalled(target:AppTarget):Boolean =
         visibleTargets(target.packageName).any{it.packageName==target.packageName&&it.activityName==target.activityName&&it.category==target.category&&it.label==target.label}
 
+    fun forceStopEligible(target:AppTarget):Boolean {
+        if(!ShellAppPolicy.allowedName(target.packageName)||!stillInstalled(target))return false
+        return runCatching{
+            val info=pm.getApplicationInfo(target.packageName,PackageManager.ApplicationInfoFlags.of(0L))
+            info.enabled&&info.uid>=10000&&info.uid/100000==0&&ShellAppPolicy.allowedFlags(info.flags)
+        }.getOrDefault(false)
+    }
+
     fun launch(target:AppTarget):ActionResult{
         if(!stillInstalled(target))return ActionResult("unavailable","The verified app or launcher entry changed. Search again before launching.")
         val intent=Intent(Intent.ACTION_MAIN).addCategory(target.category)

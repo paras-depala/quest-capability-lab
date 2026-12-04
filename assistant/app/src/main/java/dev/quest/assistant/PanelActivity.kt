@@ -27,6 +27,8 @@ class PanelActivity : Activity() {
     private lateinit var headsetActions:HeadsetActions
     private lateinit var localActions:LocalActionController
     private lateinit var voiceApprovals:VoiceApprovals
+    private lateinit var shellControl:PrivilegedAppControl
+    private lateinit var shellButton:Button
     private var submitDialog:AlertDialog?=null
     private var enteringRoom=false
     private lateinit var nativeButton:Button
@@ -214,13 +216,16 @@ class PanelActivity : Activity() {
         root.addView(accountRow)
         voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceApprovalAllowed},{session.voiceSystemFallback},
             {stopVoice();tts?.stop()},{message->session.report(message)})
+        shellControl=PrivilegedAppControl(this,{foreground&&session.shellToolsAllowed},{message->session.report(message)})
         headsetActions=HeadsetActions(this)
-        localActions=LocalActionController(this,headsetActions,voiceApprovals)
+        localActions=LocalActionController(this,headsetActions,voiceApprovals,shellControl)
         bridgeButton=action("Quest bridge: Off"){bridge.showSetup()}
         bridge=QuestBridge(this,{status->bridgeButton.text="Quest bridge: "+status},headsetActions,voiceApprovals,
             {!session.busy&&submitDialog?.isShowing!=true&&sessionDialog?.isShowing!=true})
         nativeButton=action("Native AI tools: Off"){if(!session.busy)sessionSettings(false)}
         row(root,nativeButton,bridgeButton)
+        shellButton=action("Shell app control"){showShellControl()}
+        root.addView(shellButton)
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
         row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
@@ -248,6 +253,16 @@ class PanelActivity : Activity() {
         setContentView(shell)
         render()
     }
+    private fun showShellControl(){
+        if(!session.shellToolsAllowed){sessionSettings(false);return}
+        val connected=shellControl.ready()
+        AlertDialog.Builder(this).setTitle("Experimental Shizuku app control")
+            .setMessage(shellControl.status()+"\n\nThis uses only the ADB-shell backend, not root. It can request a force-stop of an explicitly selected non-system app. Every force-stop requires a separate approval. No arbitrary shell, input injection or screen capture. The service disconnects when this panel loses foreground.")
+            .setNegativeButton("Close",null)
+            .setPositiveButton(if(connected)"Disconnect" else "Connect / grant permission"){_,_->
+                if(connected){shellControl.disconnect();session.report("Shell app control disconnected.")}else shellControl.connect()
+            }.show()
+    }
     override fun onStart(){super.onStart();if(::bridge.isInitialized)bridge.onVisible()}
     override fun onStop(){if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
     override fun onResume(){
@@ -255,10 +270,10 @@ class PanelActivity : Activity() {
         if(session.policy==null)sessionSettings(true)
     }
     override fun onPause(){
-        foreground=false;if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();if(::localActions.isInitialized)localActions.onPause();session.unsubscribe(watcher);stopVoice();tts?.stop();super.onPause()
+        foreground=false;if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.disconnect();session.unsubscribe(watcher);stopVoice();tts?.stop();super.onPause()
     }
     override fun onDestroy(){
-        if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);stopVoice();tts?.shutdown();tts=null
+        if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);stopVoice();tts?.shutdown();tts=null
         if(isFinishing&&!enteringRoom)session.endOperationalSession()
         super.onDestroy()
     }
@@ -267,6 +282,8 @@ class PanelActivity : Activity() {
         titleLine.text=session.activeTitle()
         nativeButton.text=if(session.nativeToolsAllowed)"Native AI tools: "+(if(session.nativeConfirmEach||session.policy!="optional")"Ask" else "Session allowed") else "Native AI tools: Off"
         nativeButton.isEnabled=!session.busy
+        shellButton.text=if(!session.shellToolsAllowed)"Shell app control: Off" else if(shellControl.ready())"Shell app control: Ready" else "Shell app control: Connect"
+        shellButton.isEnabled=!session.busy
         val profile=session.account
         val model=session.models.firstOrNull{it.id==session.selectedModel}?.title ?: "No model selected"
         accountLine.text=(profile?.label ?: "Not connected")+" · "+model+" · "+session.effort+"\n"+session.connectionStep()
@@ -310,11 +327,12 @@ class PanelActivity : Activity() {
             tts?.stop();stopVoice()
             val epoch=session.nativePermissionEpoch
             val confirm=session.nativeConfirmEach||SubmissionPolicy.requiresApproval(session.policy,force.isChecked)
-            val exec=if(session.nativeToolsAllowed)localActions.bind(confirm,session.installedAppsAllowed){
+            val elevated=session.shellToolsAllowed&&shellControl.ready()
+            val exec=if(session.nativeToolsAllowed)localActions.bind(confirm,session.installedAppsAllowed,elevated){
                 session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
             }else null
             if(session.nativeToolsAllowed&&exec==null)session.report("Native tools require the active, permitted assistant panel.")
-            else{lastSubmittedPrompt=text;if(!session.send(text,exec))lastSubmittedPrompt=""}
+            else{lastSubmittedPrompt=text;if(!session.send(text,exec,elevated))lastSubmittedPrompt=""}
         }
         if(SubmissionPolicy.requiresApproval(session.policy,force.isChecked)){
             val d=AlertDialog.Builder(this).setTitle("Approve AI request?")
@@ -424,13 +442,15 @@ class PanelActivity : Activity() {
         val apps=check("Allow installed-app search and launching",session.installedAppsAllowed)
         val voice=check("Hands-free voice approvals (listen only during an approval)",session.voiceApprovalAllowed)
         val fallback=check("Allow system speech fallback if on-device recognition is unavailable (may send speech to the OS provider)",session.voiceSystemFallback)
+        val shell=check("Allow experimental Shizuku force-stop of non-system installed apps (separate approval every time)",session.shellToolsAllowed)
         content.addView(label("For voice decisions, say only Approve, Deny, Cancel, Stop or Repeat. Nearby speech may be recognized; this is not speaker authentication. Voice permissions are not saved for the next session.",13f,soft))
         content.addView(label("App tools search only OS-visible launcher entries matching the requested app. Results (app labels and package IDs) are sent to the AI and may be kept in local chat history. Launching a real app is separate from opening a website. App settings do not close an app; system-wide window control is not available.",13f,soft))
         content.addView(label("Native tools use your existing ChatGPT plan connection directly. No MCP connection is required. Turning action confirmation off only applies with the optional policy above; Stop, panel pause, and session changes still stop further local actions. Device status and action results are sent to OpenAI for the current request. No money operations or hidden/background device control.",13f,soft))
         val d=AlertDialog.Builder(this).setTitle("Session permissions").setView(ScrollView(this).apply{addView(content)})
             .setCancelable(!initial).setPositiveButton("Continue"){_,_->
                 session.configure(if(approvals.checkedRadioButtonId==optional.id)"optional" else "always",
-                    mic.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,confirmNative.isChecked,apps.isChecked,voice.isChecked,fallback.isChecked)
+                    mic.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,confirmNative.isChecked,apps.isChecked,voice.isChecked,fallback.isChecked,shell.isChecked)
+                if(!session.shellToolsAllowed)shellControl.disconnect()
                 voiceApprovals.stopAll()
                 if(voice.isChecked&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),22)
                 if(::localActions.isInitialized)localActions.cancelPending("Session permissions changed.")
