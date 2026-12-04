@@ -51,7 +51,11 @@ internal class HeadsetActions(private val activity:Activity,private val ownDialo
                     activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(DeviceTools.websites.getValue(action.value))))
                     ActionResult("executed","Android accepted the browser launch request. Page loading is not verified.")
                 }
-                "find_installed_apps"->installedApps.find(action.value,requireNotNull(appScope))
+                "find_installed_apps"->{
+                    if(VoiceUiWords.key(action.value)==VoiceUiWords.key(HeadsetAcceptance.TITLE))
+                        ActionResult("unavailable","Acceptance checks is a page inside Quest Assistant. Select Checks in the assistant panel.")
+                    else installedApps.find(action.value,requireNotNull(appScope))
+                }
                 "launch_installed_app","open_app_settings"->{
                     val target=appScope?.get(action.value) ?: return ActionResult("rejected","This package was not uniquely discovered in the current request. Search for the exact app first.")
                     if(action.name=="launch_installed_app")installedApps.launch(target)else installedApps.openSettings(target)

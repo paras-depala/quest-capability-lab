@@ -2,6 +2,10 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.1 acceptance entry point
+
+The user supplied an on-device result showing that an Acceptance Checks request reached installed-app discovery. The new candidate opens the checklist directly from the panel's **Checks** button, local Voice Mode, or an exact “Open Acceptance Checks” message in the composer. The composer handles the command before any AI or device-tool request. The installed-app tool also gives the in-app location if it receives the checklist name from another request. The installed version and the input path that produced the user's result are unconfirmed.
+
 ## v0.12.0 voice candidate
 
 Working branch `codex/quest-voice-runtime`, based on `d7b8055`. Candidate code commit `cf3c5c6743e2f9ed8cf657717e180c0a4cb1a4a5` is **CI_PASS**. GitHub Actions ran JVM unit tests, Android lint, APK assembly, native SPAKE2 verification and Android ARM64 preflight. The signed APK was uploaded with the same SHA-256 signing certificate fingerprint as v0.11.0 (`4a52c898855fdad9c74c3aaaf143962027f6ff2a107374f19ca5f569c988169e`). [Workflow 47303219573](https://github.com/paras-depala/quest-capability-lab/actions/runs/47303219573) · [Signed APK artifact](https://github.com/paras-depala/quest-capability-lab/actions/runs/47303219573/artifacts/15823989436)

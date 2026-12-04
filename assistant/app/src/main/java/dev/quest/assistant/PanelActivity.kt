@@ -115,7 +115,7 @@ class PanelActivity : Activity() {
         layout.addView(label("QUEST ASSISTANT",13f,soft).apply{typeface=Typeface.DEFAULT_BOLD})
         layout.addView(navButton("+  New local chat"){session.newConversation();navDialog?.dismiss()})
         layout.addView(navButton("Open official ChatGPT ↗"){official()})
-        layout.addView(navButton("Acceptance checks"){navDialog?.dismiss();showAcceptance()})
+        layout.addView(navButton(HeadsetAcceptance.TITLE){navDialog?.dismiss();showAcceptance()})
         layout.addView(label("CHATGPT ACCOUNT  ·  BROWSER",11f,soft))
         layout.addView(navButton("Projects, recents, maps & sites ↗"){official()})
         layout.addView(navButton("GPTs ↗"){openBrowser(Uri.parse("https://chatgpt.com/gpts"))})
@@ -260,7 +260,8 @@ class PanelActivity : Activity() {
         shellButton=action("Device control: Connect"){showShellControl()}.apply{contentDescription="Device control"}
         visionButton=action("Vision: capture"){openVision()}.apply{contentDescription="Vision"}
         mediaButton=action("Media navigation"){showMediaSetup()}.apply{contentDescription="Media navigation"}
-        row(root,shellButton,visionButton,mediaButton)
+        val checksButton=action("Checks"){showAcceptance()}.apply{contentDescription=HeadsetAcceptance.TITLE}
+        row(root,shellButton,visionButton,mediaButton,checksButton)
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
         row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
@@ -588,6 +589,10 @@ class PanelActivity : Activity() {
         if(text.isBlank())return
         if(session.busy||submitDialog!=null)return
         if(bridge.hasPendingApproval()){session.report("Resolve the pending MCP approval first.");return}
+        if(VoiceUiWords.opensAcceptanceChecks(text)){
+            if(showAcceptance())composer.setText("")
+            return
+        }
         if(session.policy==null){sessionSettings(true);return}
         MediaRules.parse(text)?.let{requestMedia(text,it);return}
         if(!session.canChat()){
@@ -767,8 +772,8 @@ class PanelActivity : Activity() {
         val base=session.activeThreadId()+"|"+session.account?.id+"|"+session.mode+"|"+session.nativePermissionEpoch+"|"+session.operationToken()
         return if(interrupting())base+"|stop-only" else base+"|"+composer.text.toString()
     }
-    private fun showAcceptance(){
-        if(!foreground||session.busy||voiceApprovals.isActive())return
+    private fun showAcceptance():Boolean{
+        if(!foreground||session.busy||submitDialog!=null||voiceApprovals.isActive()||bridge.hasPendingApproval())return false
         HeadsetAcceptance.begin()
         val check=HeadsetAcceptance.current()
         val step=HeadsetAcceptance.step
@@ -803,6 +808,7 @@ class PanelActivity : Activity() {
         })
         owned(dialog)
         if(check!=null)speak(check.instructions,true)
+        return true
     }
     private fun updateVoiceLine(){
         if(!::voiceLine.isInitialized)return
@@ -920,7 +926,7 @@ class PanelActivity : Activity() {
                 "settings","avatar settings"->{if(!session.busy)settings();return true}
                 "permissions","session permissions"->{if(!session.busy)sessionSettings(false);return true}
                 "media","media navigation","media setup"->{if(!session.busy)showMediaSetup();return true}
-                "acceptance checks"->{showAcceptance();return true}
+                "checks","acceptance checks"->{showAcceptance();return true}
                 "new chat","new conversation"->{session.newConversation();return true}
                 "chat","chat avatar"->{session.selectMode("Chat");localVoiceResult("Chat selected.");return true}
                 "work","work avatar"->{session.selectMode("Work");localVoiceResult("Work selected.");return true}

@@ -4,7 +4,9 @@ import java.util.Locale
 
 internal data class UiSpeech(val verb:String,val target:String="",val value:String="")
 internal object VoiceUiWords{
+    private val acceptanceCommand=Regex("(?:(?:hey )?(?:quest )?assistant )?(?:(?:please )?(?:open|show) (?:the )?)?acceptance checks")
     fun key(s:String)=s.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+")," ").trim()
+    fun opensAcceptanceChecks(s:String)=acceptanceCommand.matches(key(s))
     fun parse(s:String):UiSpeech?{
         val raw=s.trim().trimEnd('.','!','?').trim()
         val prefix=Regex("^(?:hey\\s+)?(?:quest\\s+)?assistant\\s*[, :]?\\s+",RegexOption.IGNORE_CASE).find(raw)?:return null
@@ -32,6 +34,7 @@ internal object VoiceUiWords{
     }
     fun natural(s:String,modal:Boolean):UiSpeech?{
         AbortWords.command(s)?.let{return it}
+        if(opensAcceptanceChecks(s))return UiSpeech("click",HeadsetAcceptance.TITLE)
         parse(s)?.let{return it}
         val k=key(s)
         val fixed=mapOf(
@@ -45,8 +48,6 @@ internal object VoiceUiWords{
             "open permissions" to UiSpeech("click","Permissions"),
             "show permissions" to UiSpeech("click","Permissions"),
             "open account" to UiSpeech("click","Account"),
-            "open acceptance checks" to UiSpeech("click","Acceptance checks"),
-            "acceptance checks" to UiSpeech("click","Acceptance checks"),
             "record pass" to UiSpeech("click","Record pass"),
             "record fail" to UiSpeech("click","Record fail"),
             "skip check" to UiSpeech("click","Skip check"),

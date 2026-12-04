@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 class VoiceTurnRouterTest {
     private fun heard(text:String,score:Float=.90f,noSpeech:Float=.10f)=QuietTranscript(text,score,noSpeech)
+    @Test fun acceptanceOpensLocallyWithoutAnAccount(){
+        val phrase="Open Acceptance Checks"
+        assertEquals(VoiceTurn.Control(UiSpeech("click",HeadsetAcceptance.TITLE)),
+            VoiceTurnRouter.route(heard(phrase),false,false,false))
+        assertTrue(VoiceTurnRouter.route(heard(phrase,.65f),false,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard(phrase),false,false,true,true) is VoiceTurn.Ignored)
+    }
     @Test fun conversationalSpeechDoesNotNeedWakeWord(){
         assertEquals(VoiceTurn.Prompt("What is two plus two?"),VoiceTurnRouter.route(heard("What is two plus two?",.65f),false,false,true))
         assertTrue(VoiceTurnRouter.route(heard("What is two plus two?",.3f),false,false,true) is VoiceTurn.Ignored)

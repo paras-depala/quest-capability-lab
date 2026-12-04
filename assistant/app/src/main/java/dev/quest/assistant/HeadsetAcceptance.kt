@@ -2,6 +2,7 @@ package dev.quest.assistant
 
 /** In-memory checklist for one device run. Signals and user observations are separate. */
 internal object HeadsetAcceptance {
+    const val TITLE = "Acceptance checks"
     enum class Observation(val label: String) { PASSED("Passed"), FAILED("Failed"), SKIPPED("Skipped") }
     enum class Signal(val label: String) {
         APPROVAL_ARMED("Spoken decision armed for the focused dialog"),
