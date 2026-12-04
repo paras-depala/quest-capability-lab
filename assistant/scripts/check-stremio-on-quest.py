@@ -1,0 +1,309 @@
+"""Run one named Stremio acceptance job through the Quest Assistant composer."""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+
+ASSISTANT = "dev.quest.assistant"
+STREMIO = "com.stremio.twod"
+PANEL = ASSISTANT + "/.PanelActivity"
+REPORT = "files/stremio-playback-check.json"
+JOBS = ("preflight", "panel-readiness", "exact", "earliest-unwatched", "next", "next-season")
+COMPOSER = {"class": "android.widget.EditText", "content-desc": "Message"}
+NUMBER_FIELDS = (
+    "episode_season", "episode_number", "maximum_rankable_streams_seen",
+    "stream_scrolls_attempted", "stream_scrolls_accepted", "stream_page_changes",
+    "selected_resolution", "selected_seed_count",
+)
+FLAG_FIELDS = (
+    "active_window_seen", "episode_confirmed", "stream_container_seen",
+    "quality_seen", "seed_counts_seen", "unique_ranked_stream_seen",
+    "stream_click_attempted", "stream_click_accepted", "player_controls_seen",
+    "playback_observed",
+)
+STAGES = {
+    "catalogue", "catalogue-ambiguous", "catalogue-missing", "catalogue-unavailable",
+    "catalogue-cancelled", "context-changed", "episode-not-in-catalogue",
+    "media-service-unavailable", "launch-episode", "waiting-for-stremio-window",
+    "resolve-watch-order", "confirm-episode", "choose-stream", "scan-streams",
+    "scroll-streams-forward", "scroll-streams-backward", "select-stream",
+    "verify-playback", "playback-observed",
+}
+
+
+class Blocked(Exception):
+    """A fixed failure stage safe to include in the diagnostic output."""
+
+
+class Quest:
+    def __init__(self, adb, serial):
+        self.adb = adb
+        self.serial = serial
+
+    def call(self, *command, stage, use_serial=True, allow_failure=False):
+        target = ["-s", self.serial] if use_serial else []
+        try:
+            result = subprocess.run(
+                [self.adb, *target, *command], capture_output=True, timeout=12,
+                encoding="utf-8", errors="replace", check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Blocked(stage) from error
+        if result.returncode and not allow_failure:
+            raise Blocked(stage)
+        return result.stdout + result.stderr if allow_failure else result.stdout
+
+    def verify_candidate(self, version, digest):
+        devices = self.call("devices", "-l", stage="adb-devices", use_serial=False)
+        entry = next((line.split() for line in devices.splitlines()
+                      if line.split()[:1] == [self.serial]), [])
+        if len(entry) < 2 or entry[1] != "device":
+            raise Blocked("adb-unauthorized" if "unauthorized" in entry else "adb-device-unavailable")
+        if "model:Quest_3" not in entry:
+            raise Blocked("adb-not-quest-3")
+        state = self.call("shell", "dumpsys", "package", ASSISTANT, stage="installed-version")
+        if re.search(r"^\s+versionName=" + re.escape(version) + r"\s*$", state, re.M) is None:
+            raise Blocked("installed-version-mismatch")
+        paths = self.call("shell", "pm", "path", ASSISTANT, stage="installed-apk").splitlines()
+        if len(paths) != 1 or not re.fullmatch(r"package:/data/app/[-\w/+=~.]+/base\.apk", paths[0]):
+            raise Blocked("installed-apk-path")
+        actual = self.call("shell", "sha256sum", paths[0][8:], stage="candidate-digest").split()
+        if not actual or actual[0].lower() != digest.lower():
+            raise Blocked("candidate-digest-mismatch")
+
+    def read_report(self):
+        raw = self.call("exec-out", "run-as", ASSISTANT, "cat", REPORT,
+                        stage="report-read", allow_failure=True)
+        if "No such file or directory" in raw:
+            return {}
+        try:
+            result = json.loads(raw) if len(raw) <= 8192 else None
+        except ValueError as error:
+            raise Blocked("report-unavailable") from error
+        if not isinstance(result, dict) or result.get("schema_version") != 3:
+            raise Blocked("report-schema")
+        if not re.fullmatch(r"[0-9a-f-]{36}", str(result.get("attempt"))):
+            raise Blocked("report-attempt")
+        return result
+
+    def verify_playback(self):
+        for _ in range(4):
+            state = self.call("shell", "dumpsys", "media_session", stage="android-media-session")
+            if stremio_session_playing(state):
+                return
+            time.sleep(1.0)
+        raise Blocked("device-playback-unverified")
+
+    def require_panel_focus(self):
+        state = self.call("shell", "dumpsys", "window", "displays", stage="assistant-focus")
+        main_display = re.split(r"^\s*Display: mDisplayId=", state, flags=re.M)
+        if not any(block.startswith("0\n") and re.search(
+                r"^\s*mCurrentFocus=Window\{[^\n]+\bdev\.quest\.assistant/\S*PanelActivity\b", block, re.M)
+                   for block in main_display):
+            raise Blocked("assistant-focus")
+
+    def panel_nodes(self):
+        self.require_panel_focus()
+        raw = self.call("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty",
+                        stage="assistant-hierarchy")
+        match = re.search(r"<hierarchy\b[\s\S]+?</hierarchy>", raw)
+        if match is None:
+            raise Blocked("assistant-hierarchy")
+        try:
+            root = ET.fromstring(match.group())
+        except ET.ParseError as error:
+            raise Blocked("assistant-hierarchy") from error
+        return [node for node in root.iter("node") if node.get("package") == ASSISTANT]
+
+    @staticmethod
+    def control(nodes, **attributes):
+        matches = [node for node in nodes if node.get("enabled") == "true"
+                   and all(node.get(key) == value for key, value in attributes.items())]
+        if len(matches) != 1:
+            raise Blocked("assistant-control-not-unique")
+        return matches[0]
+
+    def tap_control(self, node):
+        match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+        if match is None:
+            raise Blocked("assistant-control-bounds")
+        left, top, right, bottom = map(int, match.groups())
+        if right <= left or bottom <= top:
+            raise Blocked("assistant-control-bounds")
+        self.require_panel_focus()
+        self.call("shell", "input", "-d", "0", "tap", str((left + right)//2),
+                  str((top + bottom)//2), stage="assistant-input")
+
+    def open_panel(self):
+        launch = self.call("shell", "am", "start", "-W", "--activity-single-top", "-n", PANEL,
+                           stage="assistant-launch")
+        if "Error:" in launch:
+            raise Blocked("assistant-launch")
+        nodes = self.panel_nodes()
+        if any(node.get("resource-id") == "android:id/alertTitle"
+               and node.get("text", "").casefold() == "permissions" for node in nodes):
+            raise Blocked("session-permissions-required")
+        field = self.control(nodes, **COMPOSER)
+        if field.get("text") not in ("", "Message the selected avatar"):
+            raise Blocked("composer-has-draft")
+        self.control(nodes, text="Send", clickable="true")
+        return field
+
+    def submit(self, phrase):
+        field = self.open_panel()
+        self.tap_control(field)
+        self.control(self.panel_nodes(), **COMPOSER, focused="true")
+        self.require_panel_focus()
+        # ADB's input tool accepts %s for spaces. Titles are validated before reaching this call.
+        self.call("shell", "input", "-d", "0", "text", phrase.replace(" ", "%s"),
+                  stage="composer-text-entry")
+        nodes = self.panel_nodes()
+        if self.control(nodes, **COMPOSER).get("text") != phrase:
+            raise Blocked("composer-text-unverified")
+        self.tap_control(self.control(nodes, text="Send", clickable="true"))
+
+
+def redacted(report):
+    safe = {key: report[key] for key in NUMBER_FIELDS if type(report.get(key)) is int}
+    safe.update({key: report[key] for key in FLAG_FIELDS if type(report.get(key)) is bool})
+    if report.get("last_stage") in STAGES:
+        safe["last_stage"] = report["last_stage"]
+    if report.get("stream_scan") in (
+        "not-started", "scanning", "complete", "visible-only", "incomplete", "scroll-actions-unavailable",
+    ):
+        safe["stream_scan"] = report["stream_scan"]
+    return safe
+
+
+def stremio_session_playing(dump):
+    # AOSP prints one block per session. Do not use another app's active session.
+    states = []
+    for block in re.split(r"\n[ \t]*\n", dump):
+        if re.findall(r"^[ \t]*package=(\S+)[ \t]*$", block, re.M) != [STREMIO]:
+            continue
+        if not re.search(r"^[ \t]*active=true[ \t]*$", block, re.M):
+            continue
+        state = re.search(r"^[ \t]*state=PlaybackState \{state=(\d+), position=(-?\d+),"
+                          r" buffered position=-?\d+, speed=(-?\d+(?:\.\d+)?),", block, re.M)
+        if state:
+            states.append(state.groups())
+    return len(states) == 1 and states[0][0] == "3" and int(states[0][1]) > 0 and float(states[0][2]) > 0
+
+
+def check_result(report, job, version, episode, rank):
+    kind = "next" if job == "next-season" else job
+    if (report.get("request_kind"), report.get("assistant_version"), report.get("stremio_package")) != (
+            kind, version, STREMIO):
+        return "report-context-mismatch"
+    if report.get("episode_confirmed") is not True:
+        return report.get("last_stage") if report.get("last_stage") in STAGES else "confirm-episode"
+    if (report.get("episode_season"), report.get("episode_number")) != episode:
+        return "unexpected-episode"
+    if report.get("stream_scan") != "complete" or not (
+        report.get("stream_scrolls_accepted", 0) > 0 and report.get("stream_page_changes", 0) > 0
+    ):
+        return "compare-all-streams"
+    if report.get("stream_click_accepted") is not True:
+        return "select-stream"
+    if (report.get("selected_resolution"), report.get("selected_seed_count")) != rank:
+        return "unexpected-stream-rank"
+    if report.get("playback_observed") is not True:
+        return "verify-playback"
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("job", choices=JOBS)
+    parser.add_argument("--adb", required=True)
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--apk-sha256", required=True)
+    parser.add_argument("--permitted-fixture", action="store_true")
+    parser.add_argument("--observe", action="store_true", help="Wait for the operator's normal voice request.")
+    parser.add_argument("--series")
+    parser.add_argument("--expect-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
+    parser.add_argument("--previous-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
+    parser.add_argument("--expect-rank", nargs=2, type=int, metavar=("RESOLUTION", "SEEDS"))
+    args = parser.parse_args()
+    playback_job = args.job not in ("preflight", "panel-readiness")
+    if not (re.fullmatch(r"[A-Za-z0-9._-]+", args.serial)
+            and re.fullmatch(r"\d+\.\d+\.\d+", args.version)
+            and re.fullmatch(r"[0-9a-fA-F]{64}", args.apk_sha256)):
+        parser.error("Use an exact USB serial, app version and CI APK SHA-256.")
+    if playback_job and not (args.permitted_fixture and args.expect_episode
+                                         and args.expect_rank and min(args.expect_episode) > 0
+                                         and args.expect_rank[0] > 0 and args.expect_rank[1] >= 0):
+        parser.error("Playback jobs require an operator-approved fixture and expected episode and rank.")
+    if args.job in ("exact", "earliest-unwatched") and not re.fullmatch(
+            r"[A-Za-z0-9]+(?: [A-Za-z0-9]+)*", args.series or ""):
+        parser.error("Supply the permitted fixture's catalogue title using letters, digits and spaces.")
+    if args.job in ("next", "next-season") and not (
+        args.previous_episode and min(args.previous_episode) > 0
+        and (args.expect_episode == [args.previous_episode[0], args.previous_episode[1] + 1]
+             if args.job == "next" else
+             args.expect_episode == [args.previous_episode[0] + 1, 1])
+    ):
+        parser.error("Supply the previously verified episode and the expected episode in the requested season.")
+
+    quest = Quest(args.adb, args.serial)
+    evidence = {"job": args.job, "candidate_version": args.version}
+    try:
+        quest.verify_candidate(args.version, args.apk_sha256)
+        evidence["installed_candidate_verified"] = True
+        if args.job == "panel-readiness":
+            quest.open_panel()
+        if playback_job:
+            prior = quest.read_report()
+            if prior and prior.get("finished") is not True:
+                raise Blocked("another-request-in-progress")
+            if args.job in ("next", "next-season") and (
+                not prior.get("finished") or not prior.get("playback_observed")
+                or prior.get("stremio_package") != STREMIO or prior.get("assistant_version") != args.version
+                or [prior.get("episode_season"), prior.get("episode_number")] != args.previous_episode
+            ):
+                raise Blocked("previous-episode-unverified")
+            if args.job == "exact":
+                season, episode = args.expect_episode
+                phrase = f"Play {args.series} season {season} episode {episode} in Stremio 2D"
+            elif args.job == "earliest-unwatched":
+                phrase = f"Play {args.series} in Stremio 2D"
+            else:
+                phrase = "Play the next episode"
+            evidence["input"] = "operator-request" if args.observe else "composer"
+            if args.observe:
+                print("Ready. Issue the named request and approve it in Quest Assistant if prompted.", file=sys.stderr)
+            else:
+                quest.submit(phrase)
+            deadline = time.monotonic() + 110
+            pending = "request-or-approval-not-observed"
+            while time.monotonic() < deadline:
+                report = quest.read_report()
+                if report and report.get("attempt") != prior.get("attempt"):
+                    evidence.update(redacted(report))
+                    pending = "request-did-not-finish"
+                    if report.get("finished") is True:
+                        failed = check_result(report, args.job, args.version, tuple(args.expect_episode),
+                                              tuple(args.expect_rank))
+                        if failed:
+                            raise Blocked(failed)
+                        quest.verify_playback()
+                        evidence["android_playing_session_verified"] = True
+                        break
+                time.sleep(1.5)
+            else:
+                raise Blocked(pending)
+    except Blocked as error:
+        print(json.dumps({**evidence, "result": "FAIL", "failure_stage": str(error)}))
+        return 1
+    print(json.dumps({**evidence, "result": "PASS"}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
