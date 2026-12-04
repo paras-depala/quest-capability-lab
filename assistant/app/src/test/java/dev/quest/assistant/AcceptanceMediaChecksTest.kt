@@ -15,11 +15,12 @@ class AcceptanceMediaChecksTest {
     @Test fun sweepUsesTheVerifiedPlayerAndLeavesItPaused() {
         assertTrue(checks.start(3))
         assertFalse(checks.start(3))
-        val search = next(Check.YOUTUBE_SEARCH)
-        assertNull(checks.next(3))
-        assertTrue(checks.finish(search, MediaOutcome("Matching results.", MediaEvidence.MATCHING_RESULTS)))
         val play = next(Check.YOUTUBE_PLAY)
-        assertTrue(checks.finish(play, MediaOutcome("Pause exposed.", MediaEvidence.PLAYER_CONTROL, youtube)))
+        assertNull(checks.next(3))
+        assertTrue(checks.summary().contains("YouTube search · Running"))
+        assertTrue(checks.finish(play, MediaOutcome("Pause exposed.", MediaEvidence.PLAYER_CONTROL, youtube,
+            searchObserved = true)))
+        assertTrue(checks.summary().contains("YouTube search · Observed"))
         val pause = next(Check.YOUTUBE_PAUSE)
         assertSame(youtube, pause.player)
         checks.finish(pause, MediaOutcome("Play exposed.", MediaEvidence.PAUSED))
@@ -31,7 +32,6 @@ class AcceptanceMediaChecksTest {
 
     @Test fun launchAcceptanceAloneCannotEnablePlayerControlsOrPassSearch() {
         checks.start(3)
-        checks.finish(next(Check.YOUTUBE_SEARCH), MediaOutcome("Launch accepted."))
         checks.finish(next(Check.YOUTUBE_PLAY), MediaOutcome("Launch accepted."))
         assertNull(next(Check.YOUTUBE_PAUSE).player)
         assertTrue(checks.summary().contains("YouTube search · Unverified"))
@@ -39,7 +39,6 @@ class AcceptanceMediaChecksTest {
 
     @Test fun failedPausePreventsResumeButStillAllowsTheCleanupProbe() {
         checks.start(3)
-        checks.finish(next(Check.YOUTUBE_SEARCH), MediaOutcome("Matching results.", MediaEvidence.MATCHING_RESULTS))
         checks.finish(next(Check.YOUTUBE_PLAY), MediaOutcome("Pause exposed.", MediaEvidence.PLAYER_CONTROL, youtube))
         checks.finish(next(Check.YOUTUBE_PAUSE), MediaOutcome("No unique Pause control."))
         val resume = next(Check.YOUTUBE_RESUME)
@@ -48,14 +47,31 @@ class AcceptanceMediaChecksTest {
         assertSame(youtube, next(Check.YOUTUBE_END_PAUSED).player)
     }
 
+    @Test fun matchingSearchCanBeObservedEvenIfPlaybackIsNotVerified() {
+        checks.start(3)
+        val play = next(Check.YOUTUBE_PLAY)
+        checks.finish(play, MediaOutcome("Android exposed no safe control for opening a result.", searchObserved = true))
+        assertTrue(checks.summary().contains("YouTube search · Observed"))
+        assertTrue(checks.summary().contains("YouTube playback · Unverified"))
+        assertNull(next(Check.YOUTUBE_PAUSE).player)
+    }
+
+    @Test fun unavailableYouTubeFinishesBothRowsAndContinues() {
+        checks.start(3)
+        checks.finish(next(Check.YOUTUBE_PLAY), AcceptanceMediaChecks.Result(AcceptanceMediaChecks.Status.UNAVAILABLE))
+        assertTrue(checks.summary().contains("YouTube search · Unavailable"))
+        assertTrue(checks.summary().contains("YouTube playback · Unavailable"))
+        assertNull(next(Check.YOUTUBE_PAUSE).player)
+    }
+
     @Test fun permissionChangesAndStopDiscardQueuedWorkAndCallbacks() {
         checks.start(3)
-        val oldSearch = next(Check.YOUTUBE_SEARCH)
+        val oldSearch = next(Check.YOUTUBE_PLAY)
         assertNull(checks.next(4))
         assertFalse(checks.running())
         assertFalse(checks.finish(oldSearch, MediaOutcome("Late callback.", MediaEvidence.MATCHING_RESULTS)))
         assertTrue(checks.start(3))
-        val newSearch = next(Check.YOUTUBE_SEARCH)
+        val newSearch = next(Check.YOUTUBE_PLAY)
         assertFalse(checks.finish(oldSearch, MediaOutcome("Stale callback.", MediaEvidence.MATCHING_RESULTS)))
         checks.cancel()
         assertFalse(checks.finish(newSearch, MediaOutcome("Late callback.", MediaEvidence.MATCHING_RESULTS)))

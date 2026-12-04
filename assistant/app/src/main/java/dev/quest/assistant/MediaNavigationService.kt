@@ -51,7 +51,8 @@ class MediaNavigationService:AccessibilityService(){
         var openedSearch:Boolean=false,var selected:Boolean=false,var fingerprint:Int=0,
         var waitUntil:Long=0L,var selectedTitle:String="",var launchAccepted:Boolean=false,
         var promptSeenAt:Long=0L,var promptCloseAt:Long=0L,var promptClosed:Boolean=false,
-        var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L
+        var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
+        var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false
     )
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
@@ -129,7 +130,7 @@ class MediaNavigationService:AccessibilityService(){
         val t=task?:return
         task=null;ui.removeCallbacks(tick);filter(null)
         HeadsetAcceptance.noteMedia(t.request,evidence)
-        t.complete(MediaOutcome(reason,evidence,player))
+        t.complete(MediaOutcome(reason,evidence,player,t.searchObserved))
     }
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
     internal fun cancelByUser(){
@@ -419,17 +420,19 @@ class MediaNavigationService:AccessibilityService(){
         when(t.stage){
             Stage.SEARCH->{
                 if(editor(nodes,t)!=null){move(t,Stage.ENTER,"search field found.",0);return}
-                val candidates=nodes.filter{node->node.safe&&!node.info.isEditable&&
+                val namedButtons=nodes.filter{node->node.safe&&!node.info.isEditable&&
                     (node.labels.any(MediaRules::searchButton)||
                         t.request.app==MediaApp.STREMIO&&node.labels.isEmpty()&&MediaRules.stremioSearchButtonId(node.id))}
-                    .mapNotNull{clickTarget(it,t.target)}.distinct()
+                val candidates=namedButtons.mapNotNull{clickTarget(it,t.target)}.distinct()
                 val button=candidates.singleOrNull()
                 if(button!=null&&act(t,button,AccessibilityNodeInfo.ACTION_CLICK)){
                     t.openedSearch=true;move(t,Stage.ENTER,"search opened.")
                 }else if(button==null&&now-t.searchWindowAt>=20_000L){
                     val detail=if(candidates.isEmpty())"Android exposed no usable Search field or button."
                         else "Android exposed more than one Search button."
-                    cancelTask(t.request.app.title+" became active. "+detail)
+                    val capabilities=" Editable nodes: "+nodes.count{it.info.isEditable}+
+                        ". Search-labelled or Search-ID nodes: "+namedButtons.size+"."
+                    cancelTask(t.request.app.title+" became active. "+detail+capabilities)
                 }
             }
             Stage.ENTER->{
@@ -441,25 +444,47 @@ class MediaNavigationService:AccessibilityService(){
             }
             Stage.SUBMIT->{
                 val field=editor(nodes,t)
-                if(field!=null&&field.info.text?.toString()!=t.request.query)return
+                if(field!=null&&field.info.text?.toString()!=t.request.query){
+                    if(now-t.stageAt>8_000L)cancelTask("Android did not confirm the search text in the active field.")
+                    return
+                }
                 if(now-t.stageAt>=1400L&&matchingResults(nodes,t).isNotEmpty()){
+                    t.searchObserved=true
                     move(t,Stage.RESULT,"matching search results visible.",0);return
                 }
                 val enter=AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
-                if(field!=null&&supports(field.info,enter)){
+                if(field!=null&&field.info.isFocused&&supports(field.info,enter)){
                     if(act(t,field.info,enter))move(t,Stage.RESULT,"search submitted.",1200)
                     return
                 }
                 if(t.request.app==MediaApp.YOUTUBE&&now-t.stageAt<1400L)return
-                val button=unique(nodes.filter{it.safe&&!it.info.isEditable&&it.labels.any(MediaRules::searchButton)},t)
+                val button=unique(nodes.filter{node->node.safe&&!node.info.isEditable&&
+                    !MediaRules.suggestion(node.id)&&node.labels.any{MediaRules.submitSearchButton(it,t.request.query)}},t)
                 if(field!=null&&button!=null){
                     if(act(t,button,AccessibilityNodeInfo.ACTION_CLICK))move(t,Stage.RESULT,"search submitted.",1200)
                     return
                 }
-                if(now-t.stageAt>8_000L)cancelTask("Search text entered. Android exposed no safe submit control or matching result.")
+                // Android can expose IME Enter only when the search editor has input focus.
+                if(field!=null&&!field.info.isFocused&&!t.searchFocusRequested&&
+                    MediaRules.searchField(field.hint+" "+field.description,field.id)&&
+                    supports(field.info,AccessibilityNodeInfo.ACTION_FOCUS)){
+                    t.searchFocusRequested=true
+                    if(act(t,field.info,AccessibilityNodeInfo.ACTION_FOCUS))
+                        t.status("Media navigation: checking the focused search field for Submit.")
+                    return
+                }
+                if(now-t.stageAt>8_000L){
+                    val state=when{
+                        field==null -> "Android no longer exposed the search field."
+                        field.info.isFocused -> "The search field was focused without a unique submit action."
+                        else -> "The search field did not have input focus or a unique submit action."
+                    }
+                    cancelTask("Search text entered. "+state+" No matching result was verified.")
+                }
             }
             Stage.RESULT->{
                 val matches=matchingResults(nodes,t)
+                if(matches.isNotEmpty())t.searchObserved=true
                 if(!t.request.play){
                     if(matches.isNotEmpty())cancelTask("Search completed. Matching results are visible in "+t.request.app.title+".",MediaEvidence.MATCHING_RESULTS)
                     else if(now-t.stageAt>15_000L)cancelTask("Search was submitted; matching results could not be independently verified.")
@@ -471,7 +496,8 @@ class MediaNavigationService:AccessibilityService(){
                     if(now-t.stageAt>15_000L)cancelTask(when{
                         !t.request.topic&&matches.size>1 -> "More than one matching result. Choose a specific title in the app."
                         matches.isNotEmpty() -> "Matching videos are visible. Android exposed no safe control for opening one."
-                        else -> "No safe matching result was exposed."
+                        t.searchObserved -> "Matching results disappeared before a video could be selected."
+                        else -> "Search was submitted, but Android did not expose a verifiable matching result."
                     })
                     return
                 }

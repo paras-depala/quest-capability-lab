@@ -86,6 +86,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
             val cardTitles = card.mapNotNull { matchingTitle(request, nodes[it]) }.map(::key).distinct()
             if (cardTitles.size != 1) break
             val durations = card.asSequence().flatMap { nodes[it].labels.asSequence() }.flatMap { it.lineSequence() }
+                .flatMap { it.split('•', '·').asSequence() }
                 .map(String::trim).filter(duration::matches).map(::key).distinct().count()
             val namedVideoTiles = card.count { resource(nodes[it].id) == "video_title" }
             if (durations > 1 || namedVideoTiles > 1) break
@@ -102,13 +103,19 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         val expected = key(title)
         if (expected.isEmpty() || nodes.any { node -> node.labels.any { playerAdLabel(it) } }) return false
         return nodes.any { node -> node.safe && !MediaRules.suggestion(node.id) &&
-            node.labels.any { it.lineSequence().any { label -> key(label) == expected } } }
+            node.labels.any { titleLines(it).any { label -> key(label) == expected } } }
     }
 
     private fun matchingTitle(request: MediaRequest, node: Node): String? =
-        node.labels.asSequence().flatMap { it.lineSequence() }.map(String::trim).firstOrNull { label ->
+        node.labels.asSequence().flatMap(::titleLines).firstOrNull { label ->
             MediaRules.matches(request, label) && !key(label).startsWith("search ")
         }
+
+    // Some cards put the title and duration in one accessibility label.
+    private fun titleLines(label: String): Sequence<String> = label.lineSequence().map { line ->
+        val parts = line.split('•', '·').map(String::trim)
+        if (parts.drop(1).any(duration::matches)) parts.first() else line.trim()
+    }
 
     private fun thumbnail(node: Node) = node.safe && node.clickable &&
         (resource(node.id) in thumbnailIds || node.labels.any { key(it) in setOf("thumbnail", "video thumbnail") })

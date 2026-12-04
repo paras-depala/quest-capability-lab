@@ -18,7 +18,7 @@ internal enum class MediaApp(val title:String,val packages:List<String>,private 
 internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean)
 internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED }
 internal data class MediaOutcome(val detail:String,val evidence:MediaEvidence=MediaEvidence.UNVERIFIED,
-                                 val player:PlaybackTarget?=null)
+                                 val player:PlaybackTarget?=null,val searchObserved:Boolean=false)
 internal data class PlaybackTarget(val app:MediaApp,val packageName:String,val windowId:Int)
 internal enum class PlaybackControl(val title:String,val visibleTitle:String) {
     PAUSE("Pause","Pause"), RESUME("Resume","Play or Resume");
@@ -48,6 +48,11 @@ internal object MediaRules{
     private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payment|billing|credit card|debit card|purchase|buy|rent|subscribe|subscription|upgrade|free trial|confirm purchase|checkout|donate|join membership|sponsored|advertisement|ad choices)\b""")
     fun unsafe(label:String,id:String="")=sensitive.containsMatchIn(normalized(label+" "+id))
     fun searchButton(label:String)=normalized(label) in setOf("search","search videos","search movies","search for videos","search for movies","search titles","search youtube","search stremio","search netflix","open search")
+    fun submitSearchButton(label:String,query:String):Boolean{
+        val key=normalized(label)
+        return searchButton(label)&&key!="open search"||
+            key in setOf("submit search","run search")||key=="search for "+normalized(query)
+    }
     fun stremioSearchButtonId(id:String):Boolean{
         val name=id.substringAfterLast('/')
         if(name==id)return false
