@@ -15,10 +15,12 @@ internal enum class MediaApp(val title:String,val packages:List<String>,private 
         "No supported native Netflix launcher is visible. Netflix supports Quest through Meta Quest Browser."
     else "Android did not expose a supported native "+title+" launcher."
 }
-internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean)
+internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean,
+                                 val episode:EpisodeSelection?=null)
 internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED }
 internal data class MediaOutcome(val detail:String,val evidence:MediaEvidence=MediaEvidence.UNVERIFIED,
-                                 val player:PlaybackTarget?=null,val searchObserved:Boolean=false)
+                                 val player:PlaybackTarget?=null,val searchObserved:Boolean=false,
+                                 val episode:StremioEpisodeCursor?=null)
 internal data class PlaybackTarget(val app:MediaApp,val packageName:String,val windowId:Int)
 internal enum class PlaybackControl(val title:String,val visibleTitle:String) {
     PAUSE("Pause","Pause"), RESUME("Resume","Play or Resume");
@@ -31,6 +33,8 @@ internal object MediaRules{
     fun normalized(s:String)=s.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+""")," ").trim()
     fun parse(text:String):MediaRequest?{
         val cleaned=text.trim()
+        if(StremioEpisodeRules.nextCommand(cleaned))
+            return MediaRequest(MediaApp.STREMIO,"",play=true,topic=false,episode=EpisodeSelection.Next)
         val first=commands.matchEntire(cleaned)
         val second=if(first==null)search.matchEntire(cleaned) else null
         if(first==null&&second==null)return null
@@ -43,6 +47,10 @@ internal object MediaRules{
         if(query.length !in 2..160||query.any{it.isISOControl()}||normalized(query).isBlank())return null
         // Do not interpret compound tasks or account/payment commands as media titles.
         if(Regex("""\b(?:then|and then|after that)\b""",RegexOption.IGNORE_CASE).containsMatchIn(query))return null
+        if(app==MediaApp.STREMIO&&verb=="play"){
+            val (title,episode)=StremioEpisodeRules.parseTitle(query)
+            return MediaRequest(app,title,play=true,topic=false,episode=episode)
+        }
         return MediaRequest(app,query,verb=="play",about!=null)
     }
     private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payment|billing|credit card|debit card|purchase|buy|rent|subscribe|subscription|upgrade|free trial|confirm purchase|checkout|donate|join membership|sponsored|advertisement|ad choices)\b""")

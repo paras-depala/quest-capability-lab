@@ -1,7 +1,7 @@
 package dev.quest.assistant
 
 internal class PlaybackApproval(
-    val control: PlaybackControl,
+    val control: PlaybackControl?,
     val target: PlaybackTarget,
     val permissionEpoch: Long,
     private val operation: Long,

@@ -1,0 +1,73 @@
+package dev.quest.assistant
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.Instant
+
+class StremioEpisodesTest {
+    private val first = StremioEpisode(EpisodeNumber(1, 1), "Pilot")
+    private val second = StremioEpisode(EpisodeNumber(1, 2), "Second")
+    private val nextSeason = StremioEpisode(EpisodeNumber(2, 1), "New season")
+
+    @Test fun exactAndNextUseTypedRequestsWithoutPuttingEpisodeWordsInTheTitle() {
+        for (text in listOf("Play Breaking Bad season one episode one on Stremio",
+            "Play Breaking Bad season 1 episode 1 on Stremio", "Play Breaking Bad S01E01 on Stremio")) {
+            val request = MediaRules.parse(text)!!
+            assertEquals("Breaking Bad", request.query)
+            assertEquals(EpisodeSelection.Exact(first.number), request.episode)
+        }
+        assertEquals(EpisodeSelection.Next, MediaRules.parse("Play the next episode")?.episode)
+        assertEquals(EpisodeSelection.Incomplete, MediaRules.parse("Play Breaking Bad season 1 on Stremio")?.episode)
+        assertNull(MediaRules.parse("Search Stremio for Breaking Bad")?.episode)
+    }
+
+    @Test fun catalogueOrderCanAdvanceAcrossSeasonsWithoutAssumingAnUnknownEpisodeWasWatched() {
+        val episodes = listOf(nextSeason, first, second)
+        assertEquals(nextSeason, StremioEpisodeRules.next(episodes, second.number))
+        assertNull(StremioEpisodeRules.next(episodes, nextSeason.number))
+        val earlierUnknown = mapOf(second.number to StremioEpisodeRules.WatchStatus.WATCHED)
+        assertEquals(first, StremioEpisodeRules.firstNotKnownWatched(episodes,earlierUnknown))
+        assertEquals(nextSeason, StremioEpisodeRules.firstNotKnownWatched(episodes,
+            earlierUnknown + (first.number to StremioEpisodeRules.WatchStatus.WATCHED)))
+        assertNull(StremioEpisodeRules.watchStatus(listOf("Completed", "Play")))
+        assertNull(StremioEpisodeRules.watchStatus(listOf("Watched", "Mark as watched")))
+        assertEquals(StremioEpisodeRules.WatchStatus.UNWATCHED,StremioEpisodeRules.watchStatus(listOf("Mark as watched")))
+    }
+
+    @Test fun intentUsesTheEpisodeIdAndNeverRequestsAutoplay() {
+        assertEquals("stremio:///detail/series/tt0903747/tt0903747:1:1",
+            StremioEpisodeRules.detailUri("tt0903747",first.number))
+        assertNull(StremioEpisodeRules.detailUri("invalid/tt0903747",first.number))
+        assertEquals(first.number,StremioEpisodeRules.episodeNumber("Breaking Bad S01E01 · Pilot"))
+        assertNull(StremioEpisodeRules.episodeNumber("Season 1"))
+    }
+
+    @Test fun visibleStreamRankingPrefersSeedCountThenResolutionAndLeavesTiesUnresolved() {
+        val goodHd = StremioEpisodeRules.streamRank(listOf("1080p", "1,234 seeders"))
+        assertEquals(StremioEpisodeRules.StreamRank(1234,1080), goodHd)
+        val good4k = StremioEpisodeRules.streamRank(listOf("4K", "👤 1234"))!!
+        val slow4k = StremioEpisodeRules.streamRank(listOf("4K", "12 seeders"))!!
+        assertEquals(1, StremioEpisodeRules.bestStream(listOf(requireNotNull(goodHd),good4k,slow4k)))
+        assertEquals(0, StremioEpisodeRules.bestStream(listOf(goodHd,slow4k)))
+        assertNull(StremioEpisodeRules.bestStream(listOf(good4k,good4k)))
+        assertNull(StremioEpisodeRules.streamRank(listOf("4K • Rent • 90 seeders")))
+        assertNull(StremioEpisodeRules.streamRank(listOf("1080p • 40 seeders", "4K • 90 seeders")))
+    }
+
+    @Test fun catalogueExcludesSpecialsFutureEpisodesAndForeignIds() {
+        val meta=JSONObject("""{
+            "id":"tt0903747","type":"series","name":"Breaking Bad",
+            "videos":[
+                {"id":"tt0903747:2:1","season":2,"episode":1,"name":"Seven Thirty-Seven"},
+                {"id":"tt0903747:1:1","season":1,"episode":1,"name":"Pilot"},
+                {"id":"tt0903747:0:1","season":0,"episode":1,"name":"Special"},
+                {"id":"tt0903747:2:2","season":2,"episode":2,"name":"Future","released":"2099-01-01T00:00:00Z"},
+                {"id":"tt0012345:1:2","season":1,"episode":2,"name":"Unrelated"}
+            ]
+        }""")
+        val series=StremioCatalog.parse("tt0903747",meta,Instant.parse("2026-12-04T00:00:00Z"))!!
+        assertEquals(listOf(first.number,nextSeason.number),series.episodes.map{it.number})
+        assertEquals("Pilot",series.episodes.first().title)
+    }
+}

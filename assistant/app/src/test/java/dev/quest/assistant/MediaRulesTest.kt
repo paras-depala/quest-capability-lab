@@ -6,7 +6,7 @@ class MediaRulesTest{
         val request=MediaRules.parse("Play a video about the solar system on YouTube")!!
         assertEquals(MediaApp.YOUTUBE,request.app)
         assertEquals("solar system",request.query);assertTrue(request.play);assertTrue(request.topic)
-        assertEquals(MediaRequest(MediaApp.STREMIO,"Breaking Bad",true,false),MediaRules.parse("Play Breaking Bad on Stremio"))
+        assertEquals(MediaRequest(MediaApp.STREMIO,"Breaking Bad",true,false,EpisodeSelection.EarliestUnwatched),MediaRules.parse("Play Breaking Bad on Stremio"))
         assertEquals(MediaRequest(MediaApp.YOUTUBE,"solar system",false,false),MediaRules.parse("Search YouTube for solar system"))
     }
     @Test fun rejectsUnsupportedAndCompoundRequests(){

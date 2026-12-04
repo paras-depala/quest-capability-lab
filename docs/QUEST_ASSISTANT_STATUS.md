@@ -2,11 +2,21 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.10 Stremio episode order and selection
+
+On v0.12.9 the user reported that the voice request opened Breaking Bad in Stremio with season one visible. No episode was selected. The v0.12.10 candidate resolves exact series titles and released episodes through Stremio's public Cinemeta catalogue, which returned Breaking Bad and episode S1E1 Pilot in verification. It sends Stremio's documented episode-specific link to the selected installed package without requesting autoplay. A unique safely identifiable episode row can be used when that route opens the series view.
+
+A named season and episode selects that exact episode. A series-only command checks for the earliest regular episode whose unwatched state is exposed after all earlier episodes are confirmed watched. Specials and future episodes are excluded from the regular sequence. The scanner cannot infer progress from an absent or unlabeled control. Next uses the last episode confirmed in the current assistant session. It follows catalogue order into the next season and does not modify watch history. The background next command requires the active Stremio window and follows the existing preauthorization or spoken approval path.
+
+Once the expected episode and its stream choices can be identified, the candidate ranks eligible visible stream rows by disclosed seed count, with resolution as the tiebreaker. An unavailable, unreadable or tied selection remains for the user to choose. After a click, the app checks for playback evidence instead of treating dispatch as playback. The headset still needs to verify visible episode and watched-state labels, candidate stream rows, selection, playback, and confirmed Next behaviour. [Stremio episode links](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/deep-links.md)
+
 ## v0.12.9 Stremio search through its documented route
 
 The Quest 3 / Android 14 discovery scan verified that Stremio 2D 2.1.5 handled all five probe requests and showed an active Stremio window. Board had the same structural inventory as the launcher, while Discover, Library, Search and the detail probe produced different inventories. Search and detail exposed the public sample title Friends. All pages through Search exposed a unique editable control with Set text and IME Enter but no recognised Search label or resource ID. The scan observed click and scroll actions but did not exercise title selection or playback.
 
 Regular Stremio search now sends the encoded query through the same fixed package-scoped link dispatcher as discovery, with the existing permission checks. The original native UI route remains available if no matching link handler accepts the request. On the linked route, confirming the requested text in the unique safe editor and seeing an exact result title are separate checks. An exact result can be reported as visible for search without a click target. Playback continues to require a safe action and independent player evidence. The acceptance sweep uses the same search path. Verify with a fresh title, such as Breaking Bad or Friends, on the headset.
+
+**CI_PASS.** Implementation commit `302cd56ea266a29a790e8afb5c8deda6b57a2818` was tested with an identical application tree on verification commit `596e2a4963eaa6cf5a0c039372306004f537c93d`. Eleven focused tests passed, followed by Android tests, lint, native preflight, assembly and signing in GitHub Actions. The APK uses the same signing certificate as v0.12.8. The scanner results verify the Stremio routes on the reported device version. The new voice and acceptance paths still need one headset run. [Android build](https://github.com/paras-depala/quest-capability-lab/actions/runs/47385913918) · [Signed APK](https://github.com/paras-depala/quest-capability-lab/actions/runs/47385913918/artifacts/15869276432)
 
 ## v0.12.8 Stremio action discovery
 

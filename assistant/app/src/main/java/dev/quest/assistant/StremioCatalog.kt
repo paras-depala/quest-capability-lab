@@ -1,0 +1,80 @@
+package dev.quest.assistant
+
+import org.json.JSONObject
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.time.Instant
+import javax.net.ssl.HttpsURLConnection
+
+/** Public Cinemeta series metadata. It carries no Stremio credentials or viewing history. */
+internal object StremioCatalog {
+    sealed interface Match {
+        data class Found(val series: StremioSeries) : Match
+        data object Missing : Match
+        data object Ambiguous : Match
+        data object Unavailable : Match
+    }
+
+    fun find(title: String): Match {
+        if (title.length !in 2..160 || title.any(Char::isISOControl)) return Match.Missing
+        val query = URLEncoder.encode(title, StandardCharsets.UTF_8).replace("+", "%20")
+        return try {
+            val results = fetch("/catalog/series/top/search=$query.json").getJSONArray("metas")
+            val ids = (0 until minOf(results.length(), 100)).mapNotNull { index ->
+                val row = results.optJSONObject(index) ?: return@mapNotNull null
+                row.optString("id").takeIf { StremioEpisodeRules.validId(it) && row.optString("type") == "series" &&
+                    MediaRules.normalized(row.optString("name")) == MediaRules.normalized(title) }
+            }.distinct()
+            when (ids.size) {
+                0 -> Match.Missing
+                1 -> get(ids.single())?.let { Match.Found(it) } ?: Match.Unavailable
+                else -> Match.Ambiguous
+            }
+        } catch (_: Exception) {
+            Match.Unavailable
+        }
+    }
+
+    fun get(id: String): StremioSeries? {
+        if (!StremioEpisodeRules.validId(id)) return null
+        return runCatching { parse(id, fetch("/meta/series/$id.json").getJSONObject("meta"), Instant.now()) }.getOrNull()
+    }
+
+    fun parse(seriesId: String, meta: JSONObject, now: Instant): StremioSeries? {
+        if (meta.optString("id") != seriesId || meta.optString("type") != "series") return null
+        val title = meta.optString("name").trim().takeIf { it.length in 2..160 && it.none(Char::isISOControl) } ?: return null
+        val videos = meta.getJSONArray("videos")
+        val episodes = (0 until minOf(videos.length(), 5000)).mapNotNull { index ->
+            val video = videos.optJSONObject(index) ?: return@mapNotNull null
+            val season = video.optInt("season")
+            val episode = video.optInt("episode")
+            if (season !in 1..9999 || episode !in 1..9999 || video.optString("id") != "$seriesId:$season:$episode")
+                return@mapNotNull null
+            val released = runCatching { Instant.parse(video.optString("released")) }.getOrNull()
+            if (released != null && released > now) return@mapNotNull null
+            val name = video.optString("title", "").ifBlank { video.optString("name", "") }
+                .take(200).replace(Regex("[\\p{Cntrl}]"), " ").trim()
+            StremioEpisode(EpisodeNumber(season, episode), name)
+        }.distinct().sortedBy { it.number }
+        if (episodes.isEmpty() || episodes.map { it.number }.distinct().size != episodes.size) return null
+        return StremioSeries(seriesId, title, episodes)
+    }
+
+    private fun fetch(path: String): JSONObject {
+        val connection = URL("https://v3-cinemeta.strem.io"+path).openConnection() as HttpsURLConnection
+        return try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 6_000
+            connection.setRequestProperty("Accept", "application/json")
+            check(connection.responseCode == 200)
+            val content = connection.inputStream.use { input ->
+                input.readNBytes(1_500_001).also { check(it.size <= 1_500_000) }
+            }
+            JSONObject(String(content, StandardCharsets.UTF_8))
+        } finally {
+            connection.disconnect()
+        }
+    }
+}

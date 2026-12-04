@@ -206,7 +206,7 @@ class BackgroundVoiceService : Service() {
                 VoiceDecision.APPROVE -> {
                     HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_GRANTED)
                     pendingApproval = null
-                    session.controlPlayback(approval.control, approval.target, true, ::canListen)
+                    runPlaybackAction(approval.control, approval.target, true)
                 }
                 VoiceDecision.DENY -> {
                     HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_DENIED)
@@ -230,7 +230,7 @@ class BackgroundVoiceService : Service() {
         when (command) {
             BackgroundVoiceWindow.Command.WAKE -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.WAKE)
-                speak("I'm listening. Say status, switch to Work or Chat, Pause, Resume, or go to sleep.")
+                speak("I'm listening. Say status, Pause, Resume, Play the next episode, or go to sleep.")
             }
             BackgroundVoiceWindow.Command.SLEEP -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.SLEEP)
@@ -264,27 +264,34 @@ class BackgroundVoiceService : Service() {
             BackgroundVoiceWindow.Command.WORK -> select("Work")
             BackgroundVoiceWindow.Command.PAUSE -> playback(PlaybackControl.PAUSE)
             BackgroundVoiceWindow.Command.RESUME -> playback(PlaybackControl.RESUME)
+            BackgroundVoiceWindow.Command.NEXT_EPISODE -> playback(null)
         }
     }
 
-    private fun playback(control: PlaybackControl) {
+    private fun playback(control: PlaybackControl?) {
         if (!session.nativeToolsAllowed || !session.installedAppsAllowed || !MediaNavigation.available()) {
-            speak("Enable native app tools and the media navigation service to use Pause or Resume.")
+            speak("Enable native app tools and the media navigation service to use playback commands.")
             return
         }
         val target = MediaNavigation.playbackTarget()
-        if (target == null) {
-            speak("Focus a supported native player to use " + control.title + ".")
+        if (target == null || control == null && target.app != MediaApp.STREMIO) {
+            speak(if (control == null) "Focus Stremio to play the next episode."
+                else "Focus a supported native player to use " + control.title + ".")
             return
         }
         if (session.allActionsPreauthorized) {
-            session.controlPlayback(control, target, false, ::canListen)
+            runPlaybackAction(control, target, false)
         } else if (session.voiceApprovalAllowed) {
             val approval = PlaybackApproval(control, target, session.nativePermissionEpoch,
                 session.operationToken(), SystemClock.elapsedRealtime())
             pendingApproval = approval
             askApproval(approval)
         } else speak("Enable spoken approvals in Permissions or use the player's controls.")
+    }
+
+    private fun runPlaybackAction(control: PlaybackControl?, target: PlaybackTarget, approved: Boolean) {
+        if (control == null) session.startStremioNext(target, approved, ::canListen)
+        else session.controlPlayback(control, target, approved, ::canListen)
     }
 
     private fun validApproval(approval: PlaybackApproval, now: Long) =
@@ -294,7 +301,9 @@ class BackgroundVoiceService : Service() {
 
     private fun askApproval(approval: PlaybackApproval) {
         approval.waitForPrompt()
-        val prompt = approval.control.title + " playback in " + approval.target.app.title + "? Say Approve or Deny."
+        val action = approval.control?.let { it.title + " playback in " + approval.target.app.title }
+            ?: "Play the next episode in Stremio"
+        val prompt = action + "? Say Approve or Deny."
         speak(prompt) { spoken ->
             if (pendingApproval === approval) {
                 if (spoken) approval.promptSpoken(SystemClock.elapsedRealtime())

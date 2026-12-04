@@ -625,7 +625,16 @@ class PanelActivity : Activity() {
             lastSubmittedPrompt=text.takeIf{it==composer.text.toString().trim()}.orEmpty()
             if(!session.startMedia(text,request,target){apps.launch(target)})lastSubmittedPrompt=""
         }
-        val summary="Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"?"
+        val summary=when(val episode=request.episode){
+            is EpisodeSelection.Exact -> "Play "+request.query+" "+episode.number.label+" in Stremio?"
+            EpisodeSelection.Next -> "Play the next episode for the last identified Stremio series?"
+            EpisodeSelection.EarliestUnwatched -> "Play the earliest unwatched episode of "+request.query+" in Stremio?"
+            EpisodeSelection.Incomplete -> {
+                session.reportLocalReply("Say both the season and episode, for example Play Breaking Bad season one episode one on Stremio.")
+                return
+            }
+            null -> "Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"?"
+        }
         approveMedia(summary,submit)
     }
     private fun approveMedia(summary:String,action:()->Unit){

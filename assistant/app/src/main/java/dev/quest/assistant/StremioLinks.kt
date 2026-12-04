@@ -8,9 +8,14 @@ import android.net.Uri
 internal object StremioLinks {
     enum class Dispatch { NO_HANDLER, REJECTED, DISPATCHED }
 
-    fun open(context: Context, target: AppTarget, page: StremioPage, query: String? = null): Dispatch {
-        if (target.packageName !in MediaApp.STREMIO.packages) return Dispatch.REJECTED
-        val uri = page.uri(query) ?: return Dispatch.REJECTED
+    fun open(context: Context, target: AppTarget, page: StremioPage, query: String? = null): Dispatch =
+        launch(context, target, page.uri(query))
+
+    fun openEpisode(context: Context, target: AppTarget, seriesId: String, episode: EpisodeNumber?): Dispatch =
+        launch(context, target, StremioEpisodeRules.detailUri(seriesId, episode))
+
+    private fun launch(context: Context, target: AppTarget, uri: String?): Dispatch {
+        if (target.packageName !in MediaApp.STREMIO.packages || uri == null) return Dispatch.REJECTED
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
             .setPackage(target.packageName)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
