@@ -46,7 +46,7 @@ Java_dev_quest_assistant_QuietNative_prepare(JNIEnv *env,jobject,jstring path) {
     return model?JNI_TRUE:JNI_FALSE;
 }
 extern "C" JNIEXPORT jstring JNICALL
-Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics) {
+Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jboolean short_command) {
     if (!pcm||!metrics||env->GetArrayLength(metrics)<2) return nullptr;
     const jsize n=env->GetArrayLength(pcm);
     if(n<32000||n>480000) return nullptr;
@@ -74,8 +74,10 @@ Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,
         p.suppress_nst=true;
         p.temperature=0.0f;
         p.temperature_inc=0.0f;
-        p.no_speech_thold=0.45f;
-        p.logprob_thold=-0.7f;
+        // Short commands can otherwise fail the normal dictation gate.
+        // Exact-word and action-specific confidence checks still run in Kotlin.
+        p.no_speech_thold=short_command?0.70f:0.45f;
+        p.logprob_thold=short_command?-1.1f:-0.7f;
         const int rc=whisper_full(model,p,audio.data(),n);
         std::fill(audio.begin(),audio.end(),0.0f);
         if(rc!=0)return nullptr;

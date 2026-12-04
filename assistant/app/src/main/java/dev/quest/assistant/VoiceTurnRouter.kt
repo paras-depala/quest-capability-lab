@@ -7,8 +7,11 @@ internal sealed class VoiceTurn {
     data class Ignored(val reason:String):VoiceTurn()
 }
 internal object VoiceTurnRouter {
-    fun route(value:QuietTranscript?,modal:Boolean,busy:Boolean,conversation:Boolean):VoiceTurn {
+    fun route(value:QuietTranscript?,modal:Boolean,busy:Boolean,conversation:Boolean,interruptOnly:Boolean=false):VoiceTurn {
+        AbortWords.recognized(value)?.let{return VoiceTurn.Control(it)}
+        if(interruptOnly||busy)return VoiceTurn.Ignored("Listening only for Stop or Abort while the assistant is working or speaking.")
         if(value==null)return VoiceTurn.Ignored("No clear speech recognized.")
+        if(AbortWords.command(value.text)!=null)return VoiceTurn.Ignored("Stop command unclear; please repeat.")
         val text=value.text.trim()
         if(!value.usableForPrompt())return VoiceTurn.Ignored("Speech unclear; please repeat.")
         val key=VoiceUiWords.key(text)
@@ -17,11 +20,9 @@ internal object VoiceTurnRouter {
         val control=VoiceUiWords.natural(text,modal)
         if(control!=null){
             if(!value.usableForControl())return VoiceTurn.Ignored("Control recognition uncertain; please repeat.")
-            if(busy&&control.verb !in setOf("stop","mute"))return VoiceTurn.Ignored("Agent is busy. Say Stop to cancel.")
             return VoiceTurn.Control(control)
         }
         if(modal)return VoiceTurn.Ignored("A menu is open. Say a control label, or say Assistant help.")
-        if(busy)return VoiceTurn.Ignored("Agent is busy. Say Stop to cancel.")
         if(!conversation)return VoiceTurn.Ignored("Open the assistant panel to converse.")
         if(key.isBlank())return VoiceTurn.Ignored("No clear speech recognized.")
         return VoiceTurn.Prompt(text)

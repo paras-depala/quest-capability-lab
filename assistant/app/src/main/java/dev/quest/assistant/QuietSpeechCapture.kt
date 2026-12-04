@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.os.Handler
 import android.os.Looper
 import java.io.File
@@ -24,7 +25,7 @@ internal data class QuietTranscript(val text:String,val confidence:Float,val noS
 internal object QuietNative {
     init{System.loadLibrary("questquiet")}
     external fun prepare(path:String):Boolean
-    external fun decode(pcm:ShortArray,metrics:FloatArray):String?
+    external fun decode(pcm:ShortArray,metrics:FloatArray,shortCommand:Boolean):String?
 }
 
 /**
@@ -37,7 +38,8 @@ internal class QuietSpeechCapture(private val context:Context,
     private val ready:()->Unit,private val result:(QuietTranscript?)->Unit,
     private val failure:(String)->Unit,
     private val approval:Boolean=false,private val armed:AtomicBoolean=AtomicBoolean(true),
-    private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->}){
+    private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
+    private val interruptOnly:Boolean=false,private val playback:Boolean=false){
     companion object {
         private const val MODEL_SHA256="c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"
         private const val MODEL_SIZE=32166155L
@@ -95,7 +97,11 @@ internal class QuietSpeechCapture(private val context:Context,
         if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             postFailure("Microphone permission has not been granted.");return
         }
-        val endpoint=if(approval)QuietEndpoint(35,7) else QuietEndpoint()
+        val endpoint=when{
+            interruptOnly->QuietEndpoint(25,5,120,true)
+            approval->QuietEndpoint(45,5)
+            else->QuietEndpoint()
+        }
         val frame=ShortArray(QuietEndpoint.FRAME_SAMPLES)
         val ring=Array(QuietEndpoint.PREROLL_FRAMES){ShortArray(frame.size)}
         val utterance=ShortArray((QuietEndpoint.MAX_FRAMES+QuietEndpoint.PREROLL_FRAMES+2)*frame.size)
@@ -122,9 +128,15 @@ internal class QuietSpeechCapture(private val context:Context,
                 if(candidate.state==AudioRecord.STATE_INITIALIZED)return candidate
                 candidate.release();return null
             }
-            val r=open(MediaRecorder.AudioSource.VOICE_RECOGNITION)?:open(MediaRecorder.AudioSource.MIC)
+            val r=(if(playback)open(MediaRecorder.AudioSource.VOICE_COMMUNICATION)else null)
+                ?:open(MediaRecorder.AudioSource.VOICE_RECOGNITION)?:open(MediaRecorder.AudioSource.MIC)
                 ?:error("Microphone input unavailable")
+            var echo:AcousticEchoCanceler?=null
             try{
+                if(interruptOnly&&AcousticEchoCanceler.isAvailable()){
+                    echo=runCatching{AcousticEchoCanceler.create(r.audioSessionId)}.getOrNull()
+                    runCatching{echo?.let{if(it.hasControl())it.setEnabled(true)}}
+                }
                 if(r.state!=AudioRecord.STATE_INITIALIZED)error("Microphone could not initialize")
                 synchronized(audioLock){
                     if(cancelled.get())return
@@ -162,7 +174,7 @@ internal class QuietSpeechCapture(private val context:Context,
                     when(endpoint.accept(voiced)){
                         QuietEndpoint.Event.WAIT->Unit
                         QuietEndpoint.Event.START->{
-                            postStage(if(approval)"Hearing your decision…" else "Hearing speech…")
+                            postStage(when{interruptOnly->"Hearing possible interruption…";approval->"Hearing your decision…";else->"Hearing speech…"})
                             used=0
                             for(i in 0 until ringCount){
                                 val b=ring[(index-ringCount+i+ring.size)%ring.size]
@@ -181,7 +193,8 @@ internal class QuietSpeechCapture(private val context:Context,
                         }
                         QuietEndpoint.Event.COMPLETE->{
                             // Preserve a little trailing silence; discard the rest.
-                            val kept=(used-(endpoint.silenceFrames-15)*frame.size).coerceAtLeast(frame.size)
+                            val kept=if(interruptOnly||approval)used.coerceAtLeast(frame.size)
+                                else (used-(endpoint.silenceFrames-15)*frame.size).coerceAtLeast(frame.size)
                             val clip=ShortArray(maxOf(kept,rate*2))
                             utterance.copyInto(clip,0,0,kept)
                             pcm=clip
@@ -189,13 +202,13 @@ internal class QuietSpeechCapture(private val context:Context,
                         }
                     }
                 }
-            }finally{clearRecord(r)}
+            }finally{runCatching{echo?.release()};clearRecord(r)}
             val clip=pcm?:return
             if(cancelled.get())return
             phase="decoding speech"
-            postStage("Transcribing locally…")
+            postStage(if(interruptOnly)"Checking for Stop or Abort…" else "Transcribing locally…")
             val metrics=FloatArray(2)
-            val text=QuietNative.decode(clip,metrics)?.trim().orEmpty()
+            val text=QuietNative.decode(clip,metrics,approval||interruptOnly)?.trim().orEmpty()
             if(cancelled.get())return
             val confidence=metrics[0];val noSpeech=metrics[1]
             postResult(if(text.isNotBlank()&&text.length<=4000&&confidence.isFinite()&&noSpeech.isFinite())

@@ -11,7 +11,7 @@ internal object VoiceUiWords{
         val command=raw.substring(prefix.range.last+1).trim()
         if(command.isBlank()||command.length>4000)return null
         val lower=command.lowercase(Locale.ROOT)
-        val fixed=mapOf("speak" to "speak","ask" to "speak","dictate" to "speak","start dictation" to "speak","help" to "help","list controls" to "help","send" to "send","stop" to "stop","back" to "back","close" to "back","cancel" to "back","stop listening" to "mute","read reply" to "read","clear draft" to "clear","scroll up" to "up","scroll down" to "down","scroll to top" to "top","scroll to bottom" to "bottom")
+        val fixed=mapOf("speak" to "speak","ask" to "speak","dictate" to "speak","start dictation" to "speak","help" to "help","list controls" to "help","send" to "send","stop" to "stop","abort" to "stop","back" to "back","close" to "back","cancel" to "back","stop listening" to "mute","read reply" to "read","clear draft" to "clear","scroll up" to "up","scroll down" to "down","scroll to top" to "top","scroll to bottom" to "bottom")
         fixed[lower]?.let{return UiSpeech(it)}
         for(verb in listOf("click","press","open","check","uncheck","hold","ask","dictate","draft","choose","type")){
             if(!lower.startsWith("$verb "))continue
@@ -31,6 +31,7 @@ internal object VoiceUiWords{
         return null
     }
     fun natural(s:String,modal:Boolean):UiSpeech?{
+        AbortWords.command(s)?.let{return it}
         parse(s)?.let{return it}
         val k=key(s)
         val fixed=mapOf(

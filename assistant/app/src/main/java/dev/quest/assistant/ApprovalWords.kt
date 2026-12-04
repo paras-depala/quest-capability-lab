@@ -7,12 +7,22 @@ internal enum class VoiceDecision { APPROVE, DENY, CANCEL, STOP, REPEAT }
 
 internal object ApprovalWords {
     private fun word(text:String):VoiceDecision?=when(text.trim().lowercase(Locale.ROOT).trimEnd('.','!','?').trim()){
-        "approve"->VoiceDecision.APPROVE
-        "deny"->VoiceDecision.DENY
+        "approve","i approve","approve it","approve this","approve this action","yes approve","yes, approve"->VoiceDecision.APPROVE
+        "deny","i deny","deny it","no deny","no, deny"->VoiceDecision.DENY
         "cancel"->VoiceDecision.CANCEL
-        "stop"->VoiceDecision.STOP
+        "stop","abort"->VoiceDecision.STOP
         "repeat"->VoiceDecision.REPEAT
         else->null
+    }
+    fun local(value:QuietTranscript?):VoiceDecision?{
+        if(value==null)return null
+        AbortWords.recognized(value)?.let{return VoiceDecision.STOP}
+        if(!value.confidence.isFinite()||!value.noSpeech.isFinite()||value.confidence>1f||value.noSpeech<0f)return null
+        val decision=word(value.text)?:return null
+        val minimum=if(decision==VoiceDecision.APPROVE).65f else .45f
+        val maxNoSpeech=if(decision==VoiceDecision.APPROVE).55f else .75f
+        if(value.confidence<minimum||value.noSpeech>maxNoSpeech)return null
+        return decision
     }
     fun parse(hypotheses:List<String>,confidence:FloatArray?):VoiceDecision?{
         if(hypotheses.isEmpty())return null

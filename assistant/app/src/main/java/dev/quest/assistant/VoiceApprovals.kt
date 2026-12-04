@@ -21,7 +21,8 @@ import java.util.Locale
 internal class VoiceApprovals(private val activity:Activity,
     private val foreground:()->Boolean,private val permitted:()->Boolean,
     private val systemFallback:()->Boolean,private val stopOtherAudio:()->Unit,
-    private val report:(String)->Unit,private val state:(String)->Unit=report){
+    private val report:(String)->Unit,private val state:(String)->Unit=report,
+    private val ownDialog:(AlertDialog)->Unit={},private val onAbort:()->Unit={}){
     private val ui=Handler(Looper.getMainLooper())
     private var current:Pending?=null
     private var recognizer:QuietSpeechCapture?=null
@@ -38,9 +39,9 @@ internal class VoiceApprovals(private val activity:Activity,
     // the approval. If the provider cannot start, show manual controls instead.
     fun show(dialog:AlertDialog,description:String,valid:()->Boolean={true},onStop:()->Unit={}){
         if(!permitted()||!foreground()||destroyed||activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
-            dialog.show();return
+            dialog.show();ownDialog(dialog);return
         }
-        if(current!=null){dialog.show();report("Another voice decision is pending; use the buttons.");return}
+        if(current!=null){dialog.show();ownDialog(dialog);report("Another voice decision is pending; use the buttons.");return}
         stopOtherAudio()
         val p=Pending(dialog,description.take(600),valid,onStop,SystemClock.elapsedRealtime()+45_000L)
         current=p;state("Preparing approval microphone…");listen(p)
@@ -50,7 +51,7 @@ internal class VoiceApprovals(private val activity:Activity,
     private fun reveal(p:Pending){
         if(!p.shown&&active(p)){
             p.shown=true
-            try{p.dialog.show()}catch(_:Exception){end(p)}
+            try{p.dialog.show();ownDialog(p.dialog)}catch(_:Exception){end(p)}
         }
     }
     private fun end(p:Pending){
@@ -143,8 +144,12 @@ internal class VoiceApprovals(private val activity:Activity,
                 if(valid()){
                     if(!p.ready||!p.shown||!arm.get()||!focused()){retry()}
                     else{
-                        val decision=if(value?.usableForControl()==true)ApprovalWords.parse(listOf(value.text),floatArrayOf(value.confidence))else null
-                        if(decision==null)retry()
+                        val decision=ApprovalWords.local(value)
+                        if(decision==null){
+                            val diagnostic=value?.let{"Heard: "+it.text.take(80)+" (recognition "+(it.confidence*100).toInt()+"%, no-speech "+(it.noSpeech*100).toInt()+"%). Say Approve or Deny."}
+                                ?:"No clear decision recognized. Say Approve or Deny."
+                            report(diagnostic);retry()
+                        }
                         else{
                             stopRecognizer()
                             if(active(p)&&focused()){
@@ -152,7 +157,7 @@ internal class VoiceApprovals(private val activity:Activity,
                                     VoiceDecision.REPEAT->{p.attempts=0;prompt(p)}
                                     VoiceDecision.APPROVE->{end(p);p.dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()}
                                     VoiceDecision.DENY,VoiceDecision.CANCEL->{end(p);p.dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.performClick()}
-                                    VoiceDecision.STOP->{end(p);p.stop()}
+                                    VoiceDecision.STOP->{end(p);p.stop();onAbort()}
                                 }
                             }else end(p)
                         }

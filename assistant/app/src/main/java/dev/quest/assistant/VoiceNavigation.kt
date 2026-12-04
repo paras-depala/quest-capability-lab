@@ -20,7 +20,8 @@ internal class VoiceNavigation(private val activity:Activity,
     private val rootOverride:(()->View?)?=null,
     private val conversation:(String)->Unit={},private val canConverse:()->Boolean={false},
     private val busy:()->Boolean={false},private val contextKey:()->String={""},
-    private val state:(String)->Unit=report,private val audioLevel:(Int,Int)->Unit={_,_->}){
+    private val state:(String)->Unit=report,private val audioLevel:(Int,Int)->Unit={_,_->},
+    private val interruptOnly:()->Boolean=busy,private val playback:()->Boolean={false}){
     companion object {private var owner:VoiceNavigation?=null}
     private val ui=Handler(Looper.getMainLooper())
     private val dialogs=mutableListOf<AlertDialog>()
@@ -33,6 +34,8 @@ internal class VoiceNavigation(private val activity:Activity,
     private var unavailable=false
     private var lastRoot:View?=null
     private var lastContext=""
+    private var lastInterrupt=false
+    private var lastPlayback=false
     private var voiceState="Off"
     private fun status(message:String){if(voiceState!=message){voiceState=message;state(message)}}
     private val tick=object:Runnable{
@@ -40,11 +43,15 @@ internal class VoiceNavigation(private val activity:Activity,
             if(!resumed||destroyed)return
             val root=localRoot()
             val ctx=contextKey()
+            val interrupt=interruptOnly()
+            val playing=playback()
             val expired=deadline!=0L&&SystemClock.elapsedRealtime()>=deadline
-            val allowed=owner===this@VoiceNavigation&&permitted()&&!expired&&root!=null&&!blocked()
-            if(!allowed||root!==lastRoot||ctx!=lastContext){halt();lastRoot=root;lastContext=ctx}
+            val allowed=owner===this@VoiceNavigation&&permitted()&&(!expired||interrupt)&&root!=null&&!blocked()
+            if(!allowed||root!==lastRoot||ctx!=lastContext||interrupt!=lastInterrupt||playing!=lastPlayback){
+                halt();lastRoot=root;lastContext=ctx;lastInterrupt=interrupt;lastPlayback=playing
+            }
             if(!permitted())status("Off")
-            else if(expired)status("Session ended — restart Voice Mode")
+            else if(expired&&!interrupt)status("Session ended — restart Voice Mode")
             else if(!allowed)status("Paused")
             else if(allowed&&!unavailable&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(requireNotNull(root))
             ui.postDelayed(this,200L)
@@ -76,20 +83,22 @@ internal class VoiceNavigation(private val activity:Activity,
         val ticket=++generation
         val ctx=contextKey()
         val modal=dialogs.lastOrNull()!=null
+        val stopOnly=interruptOnly()
+        val playing=playback()
         fun valid()=generation==ticket&&resumed&&owner===this@VoiceNavigation&&permitted()&&
-            SystemClock.elapsedRealtime()<deadline&&!blocked()&&localRoot()===root&&contextKey()==ctx
+            (SystemClock.elapsedRealtime()<deadline||stopOnly)&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing
         status("Starting local microphone…")
         val capture=QuietSpeechCapture(activity.applicationContext,
-            ready={if(valid())status(if(busy())"Listening for Stop" else if(modal)"Listening for menu controls" else "Listening — speak naturally")},
+            ready={if(valid())status(if(stopOnly)"Listening for Stop or Abort" else if(modal)"Listening for menu controls" else "Listening — speak naturally")},
             result={value->
                 if(valid()){
                     halt();nextAt=SystemClock.elapsedRealtime()+180L
-                    val route=VoiceTurnRouter.route(value,modal,busy(),canConverse())
+                    val route=VoiceTurnRouter.route(value,modal,busy(),canConverse(),stopOnly)
                     if(value!=null){
                         val pct=(value.confidence*100).toInt().coerceIn(0,100)
                         report("Heard: "+value.text.take(160)+" (recognition score "+pct+"%)")
                     }
-                    if(resumed&&owner===this@VoiceNavigation&&permitted()&&!blocked()&&localRoot()===root&&contextKey()==ctx){
+                    if(resumed&&owner===this@VoiceNavigation&&permitted()&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing){
                         when(route){
                             is VoiceTurn.Control->dispatch(root,route.command)
                             is VoiceTurn.Prompt->conversation(route.text)
@@ -100,7 +109,7 @@ internal class VoiceNavigation(private val activity:Activity,
             },
             failure={message->if(generation==ticket){halt();unavailable=true;status("Voice Mode unavailable");report(message)}},
             stage={message->if(valid())status(message)},
-            level={rms,threshold->if(valid())audioLevel(rms,threshold)})
+            level={rms,threshold->if(valid())audioLevel(rms,threshold)},interruptOnly=stopOnly,playback=playing)
         recognizer=capture
         capture.start()
     }
