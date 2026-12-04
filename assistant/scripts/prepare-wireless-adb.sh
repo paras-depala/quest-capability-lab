@@ -19,7 +19,7 @@ fetch_revision "$dir/libadb" https://github.com/MuntashirAkon/libadb-android.git
 fetch_revision "$dir/spake2" https://github.com/MuntashirAkon/spake2-java.git 7615ddd680b990e14513ebb66eac4cb0dbf82464
 src="$dir/libadb/libadb/src/main/java/io/github/muntashirakon/adb"
 out="$dir/java/io/github/muntashirakon/adb"
-for f in AndroidPubkey KeyPair PairingAuthCtx PairingConnectionCtx SslUtils StringCompat; do cp "$src/$f.java" "$out/"; done
+for f in AndroidPubkey ByteArrayNoThrowOutputStream KeyPair PairingAuthCtx PairingConnectionCtx SslUtils StringCompat; do cp "$src/$f.java" "$out/"; done
 rm -rf "$dir/spake-java"
 mkdir -p "$dir/spake-java"
 cp -R "$dir/spake2/java/src/main/java/." "$dir/spake-java/"
