@@ -302,6 +302,28 @@ class PanelActivity : Activity() {
             session.report("Horizon OS did not allow Android Developer Options to open. Use authorized USB debugging instead.")
         }
     }
+    // Navigate to the system-owned App Info page for Android Settings.
+    // The user must press Open and enable any developer settings themselves.
+    private fun openAndroidSettingsAppInfo(){
+        if(!foreground)return
+        val pkg="com.android.settings"
+        val intent=Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:"+pkg)).setPackage(pkg)
+        fun failure(message:String){
+            session.report(message)
+            shellStatusView?.text=message
+        }
+        try{
+            val resolved=packageManager.resolveActivity(intent,PackageManager.ResolveInfoFlags.of(0L))?.activityInfo
+            if(resolved==null||!resolved.exported||resolved.packageName!=pkg){
+                failure("Android Settings App Info is not exposed on this firmware. Use authorized USB debugging to start Shizuku.")
+                return
+            }
+            startActivity(intent)
+        }catch(_:Exception){
+            failure("Horizon OS rejected the Android Settings App Info shortcut. No settings were changed.")
+        }
+    }
     private fun showShellControl(){
         if(shellDialog?.isShowing==true){refreshShellStatus();return}
         val content=column()
@@ -309,6 +331,8 @@ class PanelActivity : Activity() {
         content.addView(shellStatusView)
         content.addView(label("1. Install/open official Shizuku. 2. Start its service using authorized wireless or USB debugging. 3. Enable Shizuku in Permissions (or Allow all). 4. Connect and grant the official Shizuku permission. Return here; the connection continues automatically.",14f,soft))
         content.addView(label("Only the restricted non-system app force-stop tool is supported. No arbitrary shell, root, input injection or screen capture. The service is released while this panel is inactive and reconnects on return if you requested it in this session. Force-stop may lose unsaved work.",13f,soft))
+        content.addView(action("Open Android Settings App Info"){openAndroidSettingsAppInfo()})
+        content.addView(label("If Developer Options says Please enable Developer, open Settings App Info, choose Open, then look for About Headset and Build number. Android's Developer Options must be enabled by you. This does not change settings or request root.",13f,soft))
         content.addView(action("Open Android Developer Options"){openAndroidDeveloperOptions()})
         content.addView(label("If Wireless Debugging is missing from Quest settings, try this shortcut. It opens Android's own settings, if exposed by Horizon OS. You must enable and pair debugging yourself.",13f,soft))
         content.addView(action("Open Shizuku"){shellControl.openManager()})

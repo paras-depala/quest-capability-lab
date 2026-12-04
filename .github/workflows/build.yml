@@ -2,8 +2,26 @@ name: Build Capability Lab
 on:
   push:
     branches: [main]
+    paths:
+      - 'app/**'
+      - 'web/**'
+      - 'tests/**'
+      - 'make_catalog.py'
+      - 'build.gradle'
+      - 'settings.gradle'
   pull_request:
+    paths:
+      - 'app/**'
+      - 'web/**'
+      - 'tests/**'
+      - 'make_catalog.py'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

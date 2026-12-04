@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths: ['assistant/**', '.github/workflows/build-assistant.yml']
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -24,17 +27,21 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Cache public pinned English speech model
+        uses: actions/cache@v4
+        with:
+          path: assistant/build/offline-speech/assets/quiet-speech/model.bin
+          key: quiet-model-${{ hashFiles('assistant/scripts/prepare-quiet-speech.sh') }}
       - name: Prepare pinned offline speech engine and English model
         run: bash assistant/scripts/prepare-quiet-speech.sh
-      - name: Compile, unit test and package
-        run: gradle -p assistant --no-daemon :app:testDebugUnitTest :app:assembleDebug --stacktrace
-      - name: Android lint
-        run: gradle -p assistant --no-daemon :app:lintDebug --stacktrace
+      - name: Compile, test, lint and package
+        run: gradle -p assistant --no-daemon --build-cache :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: quest-assistant-build-reports
+          retention-days: 7
           path: |
             assistant/app/build/reports/lint-results-debug.*
             assistant/app/build/reports/tests/testDebugUnitTest/
@@ -75,5 +82,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: quest-assistant-apk
+          retention-days: 30
           path: assistant/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
