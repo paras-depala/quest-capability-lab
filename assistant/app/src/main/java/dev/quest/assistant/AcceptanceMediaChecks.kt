@@ -12,7 +12,7 @@ internal class AcceptanceMediaChecks {
         val request: MediaRequest? = null,
         val control: PlaybackControl? = null
     ) {
-        YOUTUBE_SEARCH("YouTube search", MediaRequest(MediaApp.YOUTUBE, "solar system", play = false, topic = true)),
+        YOUTUBE_SEARCH("YouTube search"),
         YOUTUBE_PLAY("YouTube playback", MediaRequest(MediaApp.YOUTUBE, "solar system", play = true, topic = true)),
         YOUTUBE_PAUSE("YouTube Pause", control = PlaybackControl.PAUSE),
         YOUTUBE_RESUME("YouTube Resume", control = PlaybackControl.RESUME),
@@ -45,8 +45,10 @@ internal class AcceptanceMediaChecks {
             return null
         }
         if (active != null) return null
-        val check = Check.entries.firstOrNull { results[it]?.status == Status.QUEUED } ?: return null
+        val check = Check.entries.firstOrNull { it != Check.YOUTUBE_SEARCH && results[it]?.status == Status.QUEUED }
+            ?: return null
         results[check] = Result(Status.RUNNING)
+        if (check == Check.YOUTUBE_PLAY) results[Check.YOUTUBE_SEARCH] = Result(Status.RUNNING)
         val canControl = check.control != null &&
             (check != Check.YOUTUBE_RESUME || results[Check.YOUTUBE_PAUSE]?.status == Status.OBSERVED)
         return Probe(check, player.takeIf { canControl }).also { active = it }
@@ -54,9 +56,12 @@ internal class AcceptanceMediaChecks {
 
     fun isCurrent(probe: Probe) = active === probe
 
-    fun finish(probe: Probe, result: Result): Boolean {
+    fun finish(probe: Probe, result: Result): Boolean = finish(probe, result, result)
+
+    private fun finish(probe: Probe, result: Result, searchResult: Result): Boolean {
         if (!isCurrent(probe)) return false
         results[probe.check] = result
+        if (probe.check == Check.YOUTUBE_PLAY) results[Check.YOUTUBE_SEARCH] = searchResult
         active = null
         return true
     }
@@ -76,7 +81,12 @@ internal class AcceptanceMediaChecks {
         if (probe.check == Check.YOUTUBE_PLAY && status == Status.OBSERVED) {
             player = outcome.player?.takeIf { it.app == MediaApp.YOUTUBE && it.packageName in MediaApp.YOUTUBE.packages }
         }
-        return finish(probe, Result(status, outcome.detail))
+        val search = when {
+            outcome.searchObserved -> Result(Status.OBSERVED, "Matching video results were visible in YouTube.")
+            status == Status.OBSERVED -> Result(Status.UNVERIFIED, "No matching search results were independently observed.")
+            else -> Result(status, outcome.detail)
+        }
+        return finish(probe, Result(status, outcome.detail), search)
     }
 
     fun cancel(detail: String = "Stopped by you.") {

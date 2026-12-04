@@ -34,6 +34,13 @@ class MediaRulesTest{
         assertFalse(MediaRules.playButton("Play trailer"))
         assertTrue(MediaRules.pauseButton("Pause video"))
     }
+    @Test fun submitSearchUsesExplicitSearchLabelsAndTheRequestedQuery(){
+        assertTrue(MediaRules.submitSearchButton("Search", "solar system"))
+        assertTrue(MediaRules.submitSearchButton("Submit search", "solar system"))
+        assertTrue(MediaRules.submitSearchButton("Search for solar system", "solar system"))
+        assertFalse(MediaRules.submitSearchButton("Open search", "solar system"))
+        assertFalse(MediaRules.submitSearchButton("Search for solar weather", "solar system"))
+    }
     @Test fun recognizesOnlyExactStremioSearchControlResourceNames(){
         assertTrue(MediaRules.stremioSearchButtonId("com.stremio.twod:id/searchButton"))
         assertTrue(MediaRules.stremioSearchButtonId("com.stremio.twod:id/action_search"))

@@ -67,6 +67,20 @@ class YouTubeUiTest {
         assertEquals(4, YouTubeUi(thumbnail).videos(topic).single().click)
     }
 
+    @Test fun recognizesACombinedCardLabelOnlyWithStructuredVideoMetadata() {
+        val card = Node(parent = 0, labels = listOf("$title • 20:29 • Example channel"), clickable = true)
+        val grid = listOf(Node(collection = true), card)
+        val exact = topic.copy(query = title, topic = false)
+        assertEquals(listOf(YouTubeUi.Video(title, 1, 1)), YouTubeUi(grid).videos(exact))
+        assertTrue(YouTubeUi(listOf(card)).hasSelectedTitle(title))
+        val suggestion = card.copy(id = "app:id/query_suggestion")
+        val ad = card.copy(labels = card.labels + "Sponsored")
+        val noDuration = card.copy(labels = listOf("$title • Example channel"))
+        for (rejected in listOf(suggestion, ad, noDuration)) {
+            assertTrue(YouTubeUi(listOf(grid.first(), rejected)).videos(exact).isEmpty())
+        }
+    }
+
     @Test fun resultMatchingIsScopedToTheCardAndExactTitleWhenRequested() {
         val grid = listOf(
             Node(collection = true), Node(parent = 0),
