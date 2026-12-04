@@ -28,6 +28,7 @@ cp -R "$dir/spake2/android/src/main/java/." "$dir/java/"
 cp "$dir/spake2/android/src/main/cpp/spake2_jni.cpp" "$dir/native/"
 cp "$dir/spake2-c/"{spake2.c,sha512.c,ed25519.h,curve25519_32.h} "$dir/native/"
 cp -R "$dir/spake2-c/include" "$dir/native/"
+cp "$root/scripts/quest-secure-zero.h" "$dir/native/include/"
 cp "$dir/spake2-c/LICENSE" "$dir/assets/adb-notices/spake2-c-LICENSE.txt"
 python3 - "$dir" <<'NATIVE_PATCH'
 from pathlib import Path
@@ -53,6 +54,8 @@ s=change(s,"  ctx->my_name_len = my_name_len;","  if (!ctx->my_name) { free(ctx)
 s=change(s,"  ctx->their_name_len = their_name_len;","  if (!ctx->their_name) { free(ctx->my_name); free(ctx); return NULL; }\n  ctx->their_name_len = their_name_len;")
 s=change(s,"  ctx->state = spake2_state_msg_generated;","  ctx->state = spake2_state_msg_generated;\n  explicit_bzero(password_tmp, sizeof(password_tmp));\n  explicit_bzero(&sha, sizeof(sha));")
 s=change(s,"  ctx->state = spake2_state_key_generated;","  ctx->state = spake2_state_key_generated;\n  explicit_bzero(key, sizeof(key));\n  explicit_bzero(dh_shared_encoded, sizeof(dh_shared_encoded));\n  explicit_bzero(&dh_shared, sizeof(dh_shared));\n  explicit_bzero(&sha, sizeof(sha));")
+s=s.replace("explicit_bzero(", "quest_secure_zero(")
+s=change(s,'#include <errno.h>', '#include <errno.h>\n#include "quest-secure-zero.h"')
 p.write_text(s)
 p=root/"native/spake2_jni.cpp"
 s=p.read_text()
@@ -61,6 +64,8 @@ s=change(s,"        SPAKE2_CTX_free(ctx);\n        return nullptr;","        // 
 s=change(s,"        SPAKE2_CTX_free(ctx);\n        return nullptr;","        // Context ownership remains with Java.\n        explicit_bzero(key_material, sizeof(key_material));\n        return nullptr;")
 s=change(s,"    env->SetByteArrayRegion(outKey, 0, key_material_len, (jbyte *) key_material);","    if (outKey != nullptr) env->SetByteArrayRegion(outKey, 0, key_material_len, (jbyte *) key_material);\n    explicit_bzero(key_material, sizeof(key_material));")
 s=change(s,"    env->ReleaseByteArrayElements(password, pswd, 0);","    env->ReleaseByteArrayElements(password, pswd, JNI_ABORT);")
+s=s.replace("explicit_bzero(", "quest_secure_zero(")
+s=change(s,"#include <string.h>", '#include <string.h>\n#include "quest-secure-zero.h"')
 p.write_text(s)
 p=root/"java/io/github/muntashirakon/crypto/spake2/Spake2Context.java"
 s=p.read_text()

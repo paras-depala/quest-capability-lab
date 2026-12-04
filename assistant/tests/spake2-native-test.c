@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <spake2/spake2.h>
+#include "quest-secure-zero.h"
 static int trial(int same) {
     static const uint8_t alice_name[] = "adb pair client";
     static const uint8_t bob_name[] = "adb pair server";
@@ -21,10 +22,14 @@ static int trial(int same) {
         &&SPAKE2_process_msg(b,bk,&bkn,sizeof(bk),am,an)==1
         &&akn==64&&bkn==64&&((memcmp(ak,bk,64)==0)==same);
     SPAKE2_CTX_free(a); SPAKE2_CTX_free(b);
-    explicit_bzero(ak,sizeof(ak)); explicit_bzero(bk,sizeof(bk));
+    quest_secure_zero(ak,sizeof(ak)); quest_secure_zero(bk,sizeof(bk));
     return ok;
 }
 int main(void){
+    unsigned char cleared[64];
+    memset(cleared,0xA5,sizeof(cleared));
+    quest_secure_zero(cleared,sizeof(cleared));
+    for(size_t i=0;i<sizeof(cleared);++i) if(cleared[i]!=0){fputs("Secure clearing failed\n",stderr);return 1;}
     for(int i=0;i<8;++i) if(!trial(1)||!trial(0)){fputs("Native SPAKE2 agreement test failed\n",stderr);return 1;}
     puts("Native SPAKE2 agreement and mismatched-password tests passed.");
     return 0;

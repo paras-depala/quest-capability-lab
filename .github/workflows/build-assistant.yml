@@ -41,6 +41,67 @@ jobs:
           dir=assistant/build/wireless-adb/native
           cc -std=gnu11 -O2 -I"$dir/include" "$dir/spake2.c" "$dir/sha512.c" assistant/tests/spake2-native-test.c -o /tmp/quest-spake2-test
           /tmp/quest-spake2-test
+      - name: Preflight native SPAKE2 on Android ARM64
+        run: |
+          set -euo pipefail
+          dir=assistant/build/wireless-adb/native
+          llvm="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$llvm/aarch64-linux-android34-clang" -O2 -fPIC -fvisibility=hidden -Werror=implicit-function-declaration -I"$dir/include" -c "$dir/spake2.c" -o /tmp/quest-spake2.o
+          "$llvm/aarch64-linux-android34-clang" -O2 -fPIC -fvisibility=hidden -I"$dir/include" -c "$dir/sha512.c" -o /tmp/quest-sha512.o
+          "$llvm/aarch64-linux-android34-clang++" -std=c++17 -O2 -fPIC -fvisibility=hidden -I"$dir/include" -c "$dir/spake2_jni.cpp" -o /tmp/quest-spake2-jni.o
+          "$llvm/aarch64-linux-android34-clang++" -shared -Wl,--no-undefined -static-libstdc++ /tmp/quest-spake2.o /tmp/quest-sha512.o /tmp/quest-spake2-jni.o -o /tmp/libspake2-preflight.so
+          "$llvm/llvm-nm" -D --defined-only /tmp/libspake2-preflight.so | grep -E '[[:space:]]JNI_OnLoad
+        run: gradle -p assistant --no-daemon --build-cache :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-assistant-build-reports
+          retention-days: 7
+          path: |
+            assistant/app/build/reports/lint-results-debug.*
+            assistant/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+      - name: Apply persistent APK signing identity if configured
+        env:
+          QUEST_SIGNING_CONFIG: ${{ secrets.QUEST_SIGNING_CONFIG }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$QUEST_SIGNING_CONFIG" ]; then
+            echo "::warning::No persistent signing identity configured; debug APK may require uninstall."
+            exit 0
+          fi
+          umask 077
+          keydir="$(mktemp -d)"
+          trap 'rm -rf "$keydir"' EXIT
+          export KEYDIR="$keydir"
+          python3 - <<'PY'
+          import base64,json,os
+          from pathlib import Path
+          config=json.loads(os.environ['QUEST_SIGNING_CONFIG'])
+          key=Path(os.environ['KEYDIR'])
+          password=config['password']
+          if not isinstance(password,str) or not password.isalnum() or len(password)<24:
+              raise SystemExit('Invalid signing password format')
+          print('::add-mask::'+password)
+          (key/'signing.p12').write_bytes(base64.b64decode(config['keystore'],validate=True))
+          (key/'password').write_text(password)
+          PY
+          export QUEST_KEY_PASSWORD="$(cat "$keydir/password")"
+          unset QUEST_SIGNING_CONFIG
+          apk=assistant/app/build/outputs/apk/debug/app-debug.apk
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" sign --ks "$keydir/signing.p12" --ks-type PKCS12 --ks-key-alias quest-assistant --ks-pass env:QUEST_KEY_PASSWORD --key-pass env:QUEST_KEY_PASSWORD --out "$keydir/signed.apk" "$apk"
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$keydir/signed.apk"
+          mv "$keydir/signed.apk" "$apk"
+      - name: Upload Quest Assistant APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-assistant-apk
+          retention-days: 30
+          path: assistant/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
       - name: Compile, test, lint and package
         run: gradle -p assistant --no-daemon --build-cache :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
       - name: Upload diagnostics
