@@ -2,6 +2,12 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.12 Stremio episode selection and stream comparison
+
+The v0.12.11 headset report recorded catalogue and link success, a matching episode, and no accepted episode click. The manual path showed a numbered episode row, a separate numbered episode heading, and additional stream cards below the first viewport. Android accessibility exposure of those controls and live playback remain device checks.
+
+The episode resolver matches numbered title labels against the catalogue and looks for one safe row or a clearly named playback control tied to that episode. The stream scanner stays inside the confirmed Stremio window and follows its exposed scroll actions. It compares resolution first, then seed count within that resolution. It returns to the winning card and checks playback after selection. Results are limited to visible cards when Android provides no scrolling container. The diagnostic reports episode action candidates and stream scanning progress using fixed fields. Manual watch-order and Next verification remain pending.
+
 ## v0.12.11 Stremio playback checks and local command routing
 
 The user reported that v0.12.10 did not start playback. The response that was shared was generic and provided no evidence that the local Stremio episode path ran. The private connector returned a successful status read after reauthentication, with the headset disconnected and screen capture unavailable. Its published actions allow headset status, approved messages, avatar selection and predefined sites. Opening or inspecting a native Stremio window is outside that tool set.
@@ -9,6 +15,8 @@ The user reported that v0.12.10 did not start playback. The response that was sh
 The local parser now recognises the explicit Stremio 2D target, episode punctuation and optional parenthesised episode titles. The selected launcher stays within the exact 2D package when requested. An intelligible exact episode command below the normal action-confidence threshold shows an approval prompt instead of forcing another dictation. Low-confidence or blocked inputs still cannot dispatch.
 
 **Checks → Test Stremio episode playback** offers one local approval to exercise Breaking Bad S1E1. **Checks → Export Stremio playback check** exports fixed diagnostic fields from the last episode attempt. These record catalogue resolution, link dispatch, active-window evidence, episode matching, rankable stream candidates, click acceptance and observed playback. They contain no screenshot, transcript, arbitrary UI label, account or stream URL. The check uses the existing permissions and same playback path as a recognised voice or typed command. An on-device diagnostic is still required to identify the original playback failure. The MCP and production Worker are unchanged.
+
+**CI_PASS.** Implementation commit `3346f606050c1fc313b479235760785dae5bff01` was tested on `bb9d232f2bb0fdf9fa8d0d9c0b4a145eb37fee89` with an identical application tree. Eighteen focused tests passed. Android unit tests, lint, native preflight, package and signing passed. The signing certificate matches v0.12.10. [Build](https://github.com/paras-depala/quest-capability-lab/actions/runs/47392640187) · [Signed APK](https://github.com/paras-depala/quest-capability-lab/actions/runs/47392640187/artifacts/15872580391)
 
 ## v0.12.10 Stremio episode order and selection
 

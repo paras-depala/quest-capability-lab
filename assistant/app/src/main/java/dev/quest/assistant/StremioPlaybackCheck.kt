@@ -17,14 +17,18 @@ internal class StremioPlaybackCheck(val packageName: String, val stremioVersion:
     var candidates = 0
     var candidateWithSeeds = false
     var candidateWithQuality = false
+    var streamScan = "not-started"
+    var streamScrolls = 0
     var uniqueRankedStream = false
+    var episodeCandidates = 0
+    var episodeClickAttempted = false
     var episodeClickAccepted = false
     var streamClickAccepted = false
     var playerControls = false
     var playbackObserved = false
 
     fun json(): JSONObject = JSONObject()
-        .put("schema_version", 1)
+        .put("schema_version", 2)
         .put("stremio_package", packageName)
         .put("stremio_version", stremioVersion)
         .put("last_stage", stopAt)
@@ -40,7 +44,11 @@ internal class StremioPlaybackCheck(val packageName: String, val stremioVersion:
         .put("maximum_rankable_streams_seen", candidates)
         .put("seed_counts_seen", candidateWithSeeds)
         .put("quality_seen", candidateWithQuality)
+        .put("stream_scan", streamScan)
+        .put("stream_scrolls_attempted", streamScrolls)
         .put("unique_ranked_stream_seen", uniqueRankedStream)
+        .put("maximum_episode_action_candidates_seen", episodeCandidates)
+        .put("episode_click_attempted", episodeClickAttempted)
         .put("episode_click_accepted", episodeClickAccepted)
         .put("stream_click_accepted", streamClickAccepted)
         .put("player_controls_seen", playerControls)

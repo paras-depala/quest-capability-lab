@@ -91,7 +91,7 @@ internal object StremioEpisodeRules {
     data class StreamRank(val seeds: Int?, val resolution: Int?)
 
     private const val SEED_COUNT = """(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,7})"""
-    private val seeds = Regex("""(?:\b($SEED_COUNT)\s*seed(?:er)?s?\b|\bseed(?:er)?s?\s*[:=]?\s*($SEED_COUNT)\b|👤\s*($SEED_COUNT)\b)""", RegexOption.IGNORE_CASE)
+    private val seeds = Regex("""(?:\b($SEED_COUNT)\s*seed(?:er)?s?\b|\bseed(?:er)?s?\s*[:=]?\s*($SEED_COUNT)\b|[👤👥]\uFE0F?\s*($SEED_COUNT)\b)""", RegexOption.IGNORE_CASE)
     private val resolutions = Regex("""\b(4320p|8k|2160p|4k|uhd|1440p|1080p|720p|576p|480p|360p)\b""", RegexOption.IGNORE_CASE)
 
     fun streamRank(labels: List<String>): StreamRank? {
@@ -111,9 +111,10 @@ internal object StremioEpisodeRules {
         return StreamRank(counts.singleOrNull(), sizes.singleOrNull())
     }
 
+    fun streamKey(labels: List<String>): String = seeds.replace(labels.joinToString("\n"), "seeders")
+
     fun bestStream(ranks: List<StreamRank>): Int? {
-        // Preserve visible quality as the tiebreaker after availability by seed count.
-        val ordering = compareBy<StreamRank>({ it.seeds ?: -1 }, { it.resolution ?: -1 })
+        val ordering = compareBy<StreamRank>({ it.resolution ?: -1 }, { it.seeds ?: -1 })
         val best = ranks.maxWithOrNull(ordering) ?: return null
         return ranks.indices.filter { ordering.compare(ranks[it], best) == 0 }.singleOrNull()
     }
