@@ -1,4 +1,4 @@
-# Quest Assistant v0.2
+# Quest Assistant v0.3
 
 A native, standalone Quest 3 / Quest 3S assistant. This is the actual application, not another diagnostic lab. Separate package ID: dev.quest.assistant. Earlier labs and evidence are untouched.
 
@@ -29,3 +29,7 @@ Java 17, Android SDK 35, Gradle 8.13, AGP 8.11.1, Kotlin 2.1.0, Meta Spatial SDK
 ## v0.2 changes
 
 The callback no longer claims that sign-in is complete before token exchange, identity verification and encrypted storage. Setup distinguishes identity, plan permission, credit confirmation and model discovery. A failed send retains the composer draft. The windowed interface has a responsive sidebar/menu, separate message bubbles, searchable local recents, rename/delete, and official ChatGPT browser links. The old single local conversation migrates into a thread. Local chats cannot retrieve official account conversations, projects, GPTs, Sites or Images. Browser permissions and billing controls apply independently. Real Quest sign-in and rendering still require headset testing.
+
+## v0.3 — private MCP pilot
+
+See ../quest-mcp/README.md for Cloudflare and OAuth setup. The panel has a Quest bridge button. Enter the DEVICE_KEY and explicitly enable a 10-minute visible-panel session. It polls every five seconds with TLS and does not persist the key. Each command needs a separate local approval and one-time server claim. Allowed commands display a message, select the local Chat or Work mode, or start the Android browser intent for one of three fixed sites. No background service, capture, camera, microphone, accessibility, input injection, arbitrary links, shell or purchase operations. Leaving the visible panel or disconnecting stops the local session. Actual device operation and Cloudflare/OAuth interoperability require live testing.

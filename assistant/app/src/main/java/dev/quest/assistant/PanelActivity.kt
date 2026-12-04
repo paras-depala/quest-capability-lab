@@ -23,6 +23,8 @@ import java.util.Locale
 /** Windowed assistant: works independently of the immersive activity. */
 class PanelActivity : Activity() {
     private val session=AssistantSession
+    private lateinit var bridge:QuestBridge
+    private lateinit var bridgeButton:Button
     private lateinit var accountLine:TextView
     private lateinit var statusLine:TextView
     private lateinit var titleLine:TextView
@@ -204,6 +206,9 @@ class PanelActivity : Activity() {
         connectionButton=action("Connect account"){accounts()}
         accountRow.addView(connectionButton)
         root.addView(accountRow)
+        bridgeButton=action("Quest bridge: Off"){bridge.showSetup()}
+        bridge=QuestBridge(this,{status->bridgeButton.text="Quest bridge: "+status},{avatar->session.selectMode(avatar)})
+        root.addView(bridgeButton)
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
         row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
@@ -231,6 +236,8 @@ class PanelActivity : Activity() {
         setContentView(shell)
         render()
     }
+    override fun onStart(){super.onStart();if(::bridge.isInitialized)bridge.onVisible()}
+    override fun onStop(){if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
     override fun onResume(){
         super.onResume();foreground=true;session.subscribe(watcher)
         if(session.policy==null)sessionSettings(true)
@@ -239,7 +246,7 @@ class PanelActivity : Activity() {
         foreground=false;session.unsubscribe(watcher);stopVoice();tts?.stop();super.onPause()
     }
     override fun onDestroy(){
-        session.unsubscribe(watcher);stopVoice();tts?.shutdown();tts=null;super.onDestroy()
+        if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);stopVoice();tts?.shutdown();tts=null;super.onDestroy()
     }
     private fun render(){
         if(!::titleLine.isInitialized)return

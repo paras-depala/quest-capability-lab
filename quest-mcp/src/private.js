@@ -133,9 +133,17 @@ async function device(request,e,path){
   // Device token never grants MCP access. Strip any unrecognized parameters.
   return safeResponse(await rpc(e,"device-"+path,{session:p.session,id:p.id,approve:p.approve===true,success:p.success===true}));
 }
+function setupPage(){
+  const nonce=code();
+  const script="const names=['OWNER_KEY','DEVICE_KEY','OAUTH_CLIENT_SECRET'];const box=document.getElementById('keys');for(const name of names){const a=crypto.getRandomValues(new Uint8Array(32));const key=btoa(String.fromCharCode(...a)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');const row=document.createElement('p');const label=document.createElement('label');label.textContent=name+' ';const input=document.createElement('input');input.value=key;input.readOnly=true;input.type='password';input.size=45;const copy=document.createElement('button');copy.textContent='Copy';copy.onclick=async()=>{try{await navigator.clipboard.writeText(key);copy.textContent='Copied';}catch{input.type='text';input.select();copy.textContent='Select and copy';}};const show=document.createElement('button');show.textContent='Show / hide';show.onclick=()=>input.type=input.type==='password'?'text':'password';label.append(input);row.append(label,copy,show);box.append(row);}";
+  const body="<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Quest bridge key generator</title><h1>Quest bridge keys</h1><p>Three independent random keys are generated locally in this tab. This page cannot send them to the network. Copy each into the matching Cloudflare Secret and save them in a password manager. Never paste them into a chat, repository, or build log. Refreshing creates new keys.</p><div id=keys></div><script nonce='"+nonce+"'>"+script+"</script>";
+  return new Response(body,{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff"}});
+}
+
 export async function privateFetch(request,e){
   const url=new URL(request.url),path=url.pathname;
   if(url.origin!==BASE)return fail("invalid_host",403);
+  if(path==="/setup"&&request.method==="GET")return setupPage();
   if(path==="/.well-known/oauth-protected-resource/device-mcp"||path==="/.well-known/oauth-protected-resource")return json(resourceMetadata);
   if(path==="/.well-known/oauth-authorization-server")return json(authMetadata);
   if(!configured(e))return fail("private_bridge_not_configured",503);
