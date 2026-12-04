@@ -33,8 +33,9 @@ internal object AssistantSession {
     val waitingForAcceptanceMedia get()=acceptanceMediaSetup!=null
     var stremioDiscoveryRunning=false; private set
     private var episodeLookup:AtomicBoolean?=null
+    private var episodeLookupCheck:StremioPlaybackCheck?=null
     private var lastStremioEpisode:StremioEpisodeCursor?=null
-    private data class StremioDestination(val series:StremioSeries,val episode:StremioEpisode?)
+    private data class StremioDestination(val series:StremioSeries,val episode:StremioEpisode?,val check:StremioPlaybackCheck)
     var mediaSettingsOpen=false; private set
     @Volatile var movement="Stationary"; private set
     @Volatile var reaction="Wave"; private set
@@ -427,6 +428,15 @@ internal object AssistantSession {
     }
 
     fun stremioDiscoveryReport():String?=prefs.getString("stremio_discovery_report",null)
+    fun stremioPlaybackReport():String?=prefs.getString("stremio_playback_report",null)
+    private fun saveStremioPlaybackCheck(check:StremioPlaybackCheck){
+        val build=runCatching {
+            app.packageManager.getPackageInfo(app.packageName,PackageManager.PackageInfoFlags.of(0L)).versionName
+        }.getOrNull()
+        prefs.edit().putString("stremio_playback_report",check.json()
+            .put("assistant_version",build).put("device_model",android.os.Build.MODEL)
+            .put("android_version",android.os.Build.VERSION.RELEASE).toString(2)).apply()
+    }
 
     fun startStremioDiscovery():Boolean{
         if(busy||waitingForAcceptanceMedia||HeadsetAcceptance.media.running())return false
@@ -622,6 +632,8 @@ internal object AssistantSession {
     private fun stopEpisodeLookup(){
         val lookup=episodeLookup?:return
         lookup.set(true)
+        episodeLookupCheck?.let{it.stopAt="catalogue-cancelled";saveStremioPlaybackCheck(it)}
+        episodeLookupCheck=null
         episodeLookup=null
         operation++
         busy=false
@@ -646,7 +658,12 @@ internal object AssistantSession {
         val thread=activeThread
         val token=++operation
         val lookup=AtomicBoolean(false)
+        val installedVersion=runCatching {
+            app.packageManager.getPackageInfo(target.packageName,PackageManager.PackageInfoFlags.of(0L)).versionName
+        }.getOrNull()
+        val check=StremioPlaybackCheck(target.packageName,installedVersion)
         episodeLookup=lookup
+        episodeLookupCheck=check
         busy=true
         notice("Checking the Stremio series and episode order…")
         worker.execute{
@@ -657,8 +674,18 @@ internal object AssistantSession {
             ui.post{
                 if(lookup.get()||episodeLookup!==lookup||operation!=token)return@post
                 episodeLookup=null
+                episodeLookupCheck=null
                 busy=false
+                check.catalogue=when(match){
+                    is StremioCatalog.Match.Found -> "resolved"
+                    StremioCatalog.Match.Missing -> "missing"
+                    StremioCatalog.Match.Ambiguous -> "ambiguous"
+                    StremioCatalog.Match.Unavailable -> "unavailable"
+                }
+                saveStremioPlaybackCheck(check)
                 if(nativePermissionEpoch!=epoch||activeThread!=thread||!scope()||!beforeLaunch()||!acceptanceScreenActive()){
+                    check.stopAt="context-changed"
+                    saveStremioPlaybackCheck(check)
                     reportLocalReply("Stremio navigation stopped because the active target or permissions changed.")
                     return@post
                 }
@@ -678,11 +705,16 @@ internal object AssistantSession {
                             else -> null
                         }
                         if(episode==null&&selection!=EpisodeSelection.EarliestUnwatched){
+                            check.stopAt="episode-not-in-catalogue"
+                            saveStremioPlaybackCheck(check)
                             reportLocalReply(if(selection==EpisodeSelection.Next)
                                 "There is no later released episode in the catalogue for "+series.title+"."
                             else "That season and episode are not listed for "+series.title+".")
-                        }else if(!runMedia(prompt,request,target,probe,scope,StremioDestination(series,episode),launch))
+                        }else if(!runMedia(prompt,request,target,probe,scope,StremioDestination(series,episode,check),launch)){
+                            check.stopAt="media-service-unavailable"
+                            saveStremioPlaybackCheck(check)
                             reportLocalReply("The Stremio episode could not be opened. Check media accessibility.")
+                        }
                     }
                 }
             }
@@ -710,6 +742,7 @@ internal object AssistantSession {
             if(attempt==operation){
                 busy=false;pendingPrompt="";draftAnswer=""
                 result.episode?.let{lastStremioEpisode=it}
+                destination?.let{saveStremioPlaybackCheck(it.check)}
                 if(probe!=null){
                     notice(result.detail)
                     finishAcceptanceProbe(probe,result)
@@ -732,7 +765,7 @@ internal object AssistantSession {
         if(!started){busy=false;pendingPrompt="";notice("Media navigation could not start. Check the accessibility service.");return false}
         val actual=try{
             if(destination!=null){
-                if(MediaNavigation.openStremioSeries(request,target,destination.series,destination.episode))
+                if(MediaNavigation.openStremioSeries(request,target,destination.series,destination.episode,destination.check))
                     ActionResult("executed","Android accepted the Stremio episode link.")
                 else ActionResult("unavailable","Stremio did not accept the requested episode or series link.")
             }else if(MediaNavigation.openStremioSearch(request,target))ActionResult("executed","Android accepted the Stremio search link.")

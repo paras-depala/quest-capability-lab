@@ -19,7 +19,7 @@ internal class VoiceNavigation(private val activity:Activity,
     private val report:(String)->Unit,private val custom:(UiSpeech,Boolean)->Boolean,
     private val rootOverride:(()->View?)?=null,
     private val conversation:(String)->Unit={},private val canConverse:()->Boolean={false},
-    private val media:((String,MediaRequest)->Unit)?=null,
+    private val media:((String,MediaRequest,Boolean)->Unit)?=null,
     private val busy:()->Boolean={false},private val contextKey:()->String={""},
     private val state:(String)->Unit=report,private val audioLevel:(Int,Int)->Unit={_,_->},
     private val interruptOnly:()->Boolean=busy,private val playback:()->Boolean={false}){
@@ -113,7 +113,7 @@ internal class VoiceNavigation(private val activity:Activity,
                         when(route){
                             is VoiceTurn.Control->dispatch(root,route.command)
                             is VoiceTurn.Prompt->conversation(route.text)
-                            is VoiceTurn.Media->media?.invoke(route.text,route.request)
+                            is VoiceTurn.Media->media?.invoke(route.text,route.request,route.reviewFirst)
                                 ?:report("Open the assistant panel for media requests.")
                             is VoiceTurn.Ignored->{report(route.reason+(value?.let{" Heard: "+it.text.take(100)}?:""))}
                         }

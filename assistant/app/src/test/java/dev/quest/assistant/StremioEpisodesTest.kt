@@ -22,6 +22,27 @@ class StremioEpisodesTest {
         assertNull(MediaRules.parse("Search Stremio for Breaking Bad")?.episode)
     }
 
+    @Test fun exactStremio2DRequestsAcceptSpokenPunctuationAndAnEpisodeTitle() {
+        val request=MediaRules.parse("Hey Assistant, play Breaking Bad, Season 1, Episode 1 (“Pilot”) in Stremio 2D.")!!
+        assertEquals("Breaking Bad",request.query)
+        assertEquals(EpisodeSelection.Exact(first.number),request.episode)
+        assertTrue(request.stremio2DOnly)
+        assertFalse(MediaRules.parse("Play Breaking Bad season 1 episode 1 on Stremio")!!.stremio2DOnly)
+        assertNull(MediaRules.parse("Don't play Breaking Bad season 1 episode 1 in Stremio 2D"))
+    }
+
+    @Test fun playbackCheckKeepsDispatchAndObservedPlaybackSeparate() {
+        val check=StremioPlaybackCheck("com.stremio.twod","2.1.5")
+        check.link="dispatched"
+        check.activeWindow=true
+        check.streamClickAccepted=true
+        val report=check.json()
+        assertTrue(report.getBoolean("stream_click_accepted"))
+        assertFalse(report.getBoolean("playback_observed"))
+        assertFalse(report.has("title"))
+        assertFalse(report.has("stream_url"))
+    }
+
     @Test fun catalogueOrderCanAdvanceAcrossSeasonsWithoutAssumingAnUnknownEpisodeWasWatched() {
         val episodes = listOf(nextSeason, first, second)
         assertEquals(nextSeason, StremioEpisodeRules.next(episodes, second.number))

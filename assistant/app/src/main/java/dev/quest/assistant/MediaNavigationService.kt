@@ -39,8 +39,9 @@ internal object MediaNavigation{
     fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}
     fun stopByUser(){service?.cancelByUser()}
     fun markLaunchAccepted(){service?.markLaunchAccepted()}
-    fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?):Boolean =
-        service?.openStremioSeries(request,target,series,episode)==true
+    fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?,
+                          check:StremioPlaybackCheck):Boolean =
+        service?.openStremioSeries(request,target,series,episode,check)==true
     fun openStremioSearch(request:MediaRequest,target:AppTarget):Boolean =
         service?.openStremioSearch(request,target)==true
 }
@@ -63,7 +64,7 @@ class MediaNavigationService:AccessibilityService(){
         var stremio:StremioAttempt?=null
     )
     private data class StremioAttempt(
-        val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,
+        val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,val check:StremioPlaybackCheck,
         var season:Int=episode?.number?.season ?: series.episodes.first().number.season,
         val watched:MutableMap<EpisodeNumber,StremioEpisodeRules.WatchStatus> = mutableMapOf(),
         var clickedEpisode:Boolean=false,var observed:StremioEpisodeCursor?=null,
@@ -160,13 +161,19 @@ class MediaNavigationService:AccessibilityService(){
         t.complete(MediaOutcome(reason,evidence,player,t.searchObserved,t.stremio?.observed))
     }
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
-    internal fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?):Boolean{
+    internal fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?,
+                                   check:StremioPlaybackCheck):Boolean{
         val t=task?:return false
         if(request.app!=MediaApp.STREMIO||t.request!=request||t.target!=target.packageName||!t.permitted())return false
+        check.stopAt="launch-episode"
         val link=StremioLinks.openEpisode(this,target,series.id,episode?.number)
-        if(link!=StremioLinks.Dispatch.DISPATCHED&&
-            (episode==null||StremioLinks.openEpisode(this,target,series.id,null)!=StremioLinks.Dispatch.DISPATCHED))return false
-        t.stremio=StremioAttempt(target,series,episode)
+        check.link=link.name.lowercase()
+        if(link!=StremioLinks.Dispatch.DISPATCHED){
+            if(episode==null||StremioLinks.openEpisode(this,target,series.id,null)!=StremioLinks.Dispatch.DISPATCHED)return false
+            check.link="series-fallback-dispatched"
+        }
+        check.stopAt="waiting-for-stremio-window"
+        t.stremio=StremioAttempt(target,series,episode,check)
         move(t,if(episode==null)Stage.STREMIO_ORDER else Stage.STREMIO_EPISODE,
             if(episode==null)"checking episode order and watched status." else "opening "+episode.number.label+".",1500)
         return true
@@ -481,11 +488,18 @@ class MediaNavigationService:AccessibilityService(){
     }
     private fun advanceStremio(t:Task,nodes:List<Node>,now:Long){
         val run=t.stremio?:return
+        val check=run.check
+        check.activeWindow=true
         val episode=run.episode
         if(t.stage==Stage.STREMIO_PLAYER){
+            check.stopAt="verify-playback"
             val pause=nodes.filter{it.safe&&it.labels.any(MediaRules::pauseButton)}
                 .mapNotNull{clickTarget(it,t.target)}.distinct().singleOrNull()
-            if(pause!=null&&hasPlayerEvidence(nodes)&&fingerprint(nodes)!=t.fingerprint){
+            val playerEvidence=hasPlayerEvidence(nodes)
+            check.playerControls=check.playerControls||pause!=null||playerEvidence
+            if(pause!=null&&playerEvidence&&fingerprint(nodes)!=t.fingerprint){
+                check.playbackObserved=true
+                check.stopAt="playback-observed"
                 val choice=requireNotNull(run.chosenStream)
                 val specs=listOfNotNull(choice.seeds?.let{"$it seeders"},choice.resolution?.let{"${it}p"}).joinToString(", ")
                 cancelTask("Stremio is playing "+run.series.title+" "+requireNotNull(episode).number.label+
@@ -506,7 +520,9 @@ class MediaNavigationService:AccessibilityService(){
         }
         val seriesVisible=nodes.any{it.safe&&!it.info.isEditable&&
             it.labels.any{label->MediaRules.normalized(label)==MediaRules.normalized(run.series.title)}}
+        check.seriesVisible=check.seriesVisible||seriesVisible
         if(episode==null){
+            check.stopAt="resolve-watch-order"
             if(seriesVisible)observeWatchStates(nodes,identities,run)
             val first=StremioEpisodeRules.firstNotKnownWatched(run.series.episodes,run.watched)
             if(first==null){
@@ -540,14 +556,25 @@ class MediaNavigationService:AccessibilityService(){
         val streams=stremioStreams(nodes,t,streamHeading)
         val episodeConfirmed=matching.isNotEmpty()&&(seriesVisible||numbered)&&
             (selected||allNumbers==setOf(episode.number))&&(streamHeading||streams.isNotEmpty())
+        check.stopAt=if(episodeConfirmed)"choose-stream" else "confirm-episode"
+        check.matchingEpisode=check.matchingEpisode||matching.isNotEmpty()
+        check.numberedEpisode=check.numberedEpisode||numbered
+        check.selectedEpisode=check.selectedEpisode||selected
+        check.episodeConfirmed=check.episodeConfirmed||episodeConfirmed
+        check.streamHeading=check.streamHeading||streamHeading
+        check.candidates=maxOf(check.candidates,streams.size)
+        check.candidateWithSeeds=check.candidateWithSeeds||streams.any{it.rank.seeds!=null}
+        check.candidateWithQuality=check.candidateWithQuality||streams.any{it.rank.resolution!=null}
         if(episodeConfirmed){
             run.observed=StremioEpisodeCursor(run.series.id,run.series.title,episode.number)
             val best=StremioEpisodeRules.bestStream(streams.map{it.rank})
             if(best!=null){
+                check.uniqueRankedStream=true
                 val stream=streams[best]
                 t.fingerprint=fingerprint(nodes)
                 if(act(t,stream.control,AccessibilityNodeInfo.ACTION_CLICK)){
                     run.chosenStream=stream.rank
+                    check.streamClickAccepted=true
                     move(t,Stage.STREMIO_PLAYER,"stream selected. Checking playback.",1800)
                 }
             }else if(now-t.stageAt>15_000L)
@@ -562,6 +589,7 @@ class MediaNavigationService:AccessibilityService(){
             val option=options.singleOrNull()
             if(option!=null&&act(t,option,AccessibilityNodeInfo.ACTION_CLICK)){
                 run.clickedEpisode=true
+                check.episodeClickAccepted=true
                 move(t,Stage.STREMIO_EPISODE,"episode selected. Checking its stream list.",1500)
                 return
             }

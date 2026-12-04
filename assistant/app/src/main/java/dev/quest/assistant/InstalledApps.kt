@@ -47,13 +47,16 @@ internal class InstalledApps(private val context:Context){
         eligibleLauncher(info,category)
     }.getOrNull()
 
-    fun mediaLauncher(app:MediaApp):MediaLauncher {
+    fun mediaLauncher(app:MediaApp,stremio2DOnly:Boolean=false):MediaLauncher {
         // The app family and package priority are fixed, not supplied by a model.
-        for(pkg in app.packages){
+        val eligiblePackages=if(app==MediaApp.STREMIO&&stremio2DOnly)listOf("com.stremio.twod") else app.packages
+        for(pkg in eligiblePackages){
             val targets=visibleTargets(pkg).filter{it.packageName==pkg}
             val match=InstalledAppSearch.select(targets,pkg).unique?:androidMediaLauncher(pkg)
             if(match!=null)return MediaLauncher(match)
         }
+        if(app==MediaApp.STREMIO&&stremio2DOnly)
+            return MediaLauncher(null,"Stremio 2D has no eligible native launcher on this headset.")
         val visibleKnown=app.packages.filter{pkg->
             runCatching{pm.getApplicationInfo(pkg,PackageManager.ApplicationInfoFlags.of(0L))}.isSuccess
         }

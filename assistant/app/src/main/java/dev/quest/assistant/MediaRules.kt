@@ -16,7 +16,7 @@ internal enum class MediaApp(val title:String,val packages:List<String>,private 
     else "Android did not expose a supported native "+title+" launcher."
 }
 internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean,
-                                 val episode:EpisodeSelection?=null)
+                                 val episode:EpisodeSelection?=null,val stremio2DOnly:Boolean=false)
 internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED }
 internal data class MediaOutcome(val detail:String,val evidence:MediaEvidence=MediaEvidence.UNVERIFIED,
                                  val player:PlaybackTarget?=null,val searchObserved:Boolean=false,
@@ -27,12 +27,13 @@ internal enum class PlaybackControl(val title:String,val visibleTitle:String) {
     fun opposite()=if(this==PAUSE)RESUME else PAUSE
 }
 internal object MediaRules{
-    private val commands=Regex("""^(?:please\s+)?(play|find|search\s+for)\s+(.+?)\s+(?:on|in)\s+(youtube|stremio|netflix)[.!]?$""",RegexOption.IGNORE_CASE)
-    private val search=Regex("""^(?:please\s+)?search\s+(youtube|stremio|netflix)\s+for\s+(.+?)[.!]?$""",RegexOption.IGNORE_CASE)
+    private val commands=Regex("""^(?:please\s+)?(play|find|search\s+for)\s+(.+?)\s+(?:on|in)\s+(youtube|stremio(?:\s+2d)?|netflix)[.!]?$""",RegexOption.IGNORE_CASE)
+    private val search=Regex("""^(?:please\s+)?search\s+(youtube|stremio(?:\s+2d)?|netflix)\s+for\s+(.+?)[.!]?$""",RegexOption.IGNORE_CASE)
+    private val assistantPrefix=Regex("""^(?:hey\s+)?(?:quest\s+)?assistant[, :]?\s+""",RegexOption.IGNORE_CASE)
     private val topic=Regex("""^(?:a\s+)?(?:video|film|movie)\s+about\s+(?:the\s+)?(.+)$""",RegexOption.IGNORE_CASE)
     fun normalized(s:String)=s.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+""")," ").trim()
     fun parse(text:String):MediaRequest?{
-        val cleaned=text.trim()
+        val cleaned=text.trim().replace(assistantPrefix,"")
         if(StremioEpisodeRules.nextCommand(cleaned))
             return MediaRequest(MediaApp.STREMIO,"",play=true,topic=false,episode=EpisodeSelection.Next)
         val first=commands.matchEntire(cleaned)
@@ -40,7 +41,8 @@ internal object MediaRules{
         if(first==null&&second==null)return null
         val verb=first?.groupValues?.get(1)?.lowercase(Locale.ROOT)?:"search"
         val appName=first?.groupValues?.get(3)?:second!!.groupValues[1]
-        val app=MediaApp.entries.firstOrNull{it.title.equals(appName,true)}?:return null
+        val stremio2D=normalized(appName)=="stremio 2d"
+        val app=if(stremio2D)MediaApp.STREMIO else MediaApp.entries.firstOrNull{it.title.equals(appName,true)}?:return null
         val raw=(first?.groupValues?.get(2)?:second!!.groupValues[2]).trim()
         val about=if(app==MediaApp.YOUTUBE)topic.matchEntire(raw) else null
         val query=(about?.groupValues?.get(1)?:raw).trim().trim('"').trim()
@@ -49,9 +51,9 @@ internal object MediaRules{
         if(Regex("""\b(?:then|and then|after that)\b""",RegexOption.IGNORE_CASE).containsMatchIn(query))return null
         if(app==MediaApp.STREMIO&&verb=="play"){
             val (title,episode)=StremioEpisodeRules.parseTitle(query)
-            return MediaRequest(app,title,play=true,topic=false,episode=episode)
+            return MediaRequest(app,title,play=true,topic=false,episode=episode,stremio2DOnly=stremio2D)
         }
-        return MediaRequest(app,query,verb=="play",about!=null)
+        return MediaRequest(app,query,verb=="play",about!=null,stremio2DOnly=stremio2D)
     }
     private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payment|billing|credit card|debit card|purchase|buy|rent|subscribe|subscription|upgrade|free trial|confirm purchase|checkout|donate|join membership|sponsored|advertisement|ad choices)\b""")
     fun unsafe(label:String,id:String="")=sensitive.containsMatchIn(normalized(label+" "+id))
