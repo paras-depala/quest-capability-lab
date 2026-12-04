@@ -23,7 +23,9 @@ jobs:
           gradle-version: '8.13'
       - uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Prepare pinned offline speech engine and English model
+        run: bash assistant/scripts/prepare-quiet-speech.sh
       - name: Compile, unit test and package
         run: gradle -p assistant --no-daemon :app:testDebugUnitTest :app:assembleDebug --stacktrace
       - name: Android lint

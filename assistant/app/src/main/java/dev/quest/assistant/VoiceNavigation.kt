@@ -3,15 +3,10 @@ package dev.quest.assistant
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.View
@@ -28,11 +23,11 @@ internal class VoiceNavigation(private val activity:Activity,
     private val dialogs=mutableListOf<AlertDialog>()
     private var resumed=false
     private var destroyed=false
-    private var recognizer:SpeechRecognizer?=null
+    private var recognizer:QuietSpeechCapture?=null
     private var generation=0L
     private var deadline=0L
     private var nextAt=0L
-    private var failures=0
+    private var unavailable=false
     private var lastRoot:View?=null
     private val tick=object:Runnable{
         override fun run(){
@@ -40,7 +35,7 @@ internal class VoiceNavigation(private val activity:Activity,
             val root=localRoot()
             val allowed=owner===this@VoiceNavigation&&permitted()&&SystemClock.elapsedRealtime()<deadline&&root!=null&&!blocked()
             if(!allowed||root!==lastRoot){halt();lastRoot=root}
-            if(allowed&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(requireNotNull(root))
+            if(allowed&&!unavailable&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(requireNotNull(root))
             ui.postDelayed(this,200L)
         }
     }
@@ -51,7 +46,7 @@ internal class VoiceNavigation(private val activity:Activity,
         if(owner!==this){owner?.halt();owner=this}
         if(deadline==0L&&permitted())deadline=SystemClock.elapsedRealtime()+30*60_000L
     }
-    fun enable(){if(!resumed||destroyed)return;deadline=SystemClock.elapsedRealtime()+30*60_000L;nextAt=0;failures=0;claim();report("Voice controls ready to start. Say Assistant help.")}
+    fun enable(){if(!resumed||destroyed)return;deadline=SystemClock.elapsedRealtime()+30*60_000L;nextAt=0;unavailable=false;claim();report("Starting quiet local voice controls…") }
     fun suspendAudio(){halt();nextAt=SystemClock.elapsedRealtime()+250L}
     fun pause(){resumed=false;ui.removeCallbacks(tick);halt();if(owner===this)owner=null}
     fun destroy(){pause();destroyed=true;ui.removeCallbacksAndMessages(null);dialogs.clear()}
@@ -61,50 +56,28 @@ internal class VoiceNavigation(private val activity:Activity,
         val root=if(d!=null)d.window?.decorView else if(rootOverride!=null)rootOverride.invoke() else activity.window?.decorView
         return root?.takeIf{rootOverride!=null||it.hasWindowFocus()}
     }
-    private fun halt(){generation++;val old=recognizer;recognizer=null;old?.let{runCatching{it.cancel()};runCatching{it.destroy()}}}
+    private fun halt(){generation++;val old=recognizer;recognizer=null;old?.stop()}
     private fun listen(root:View){
-        if(activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){nextAt=SystemClock.elapsedRealtime()+3000L;return}
-        val offline=runCatching{SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)}.getOrDefault(false)
-        if(!offline&&(!fallback()||!runCatching{SpeechRecognizer.isRecognitionAvailable(activity)}.getOrDefault(false))){
-            nextAt=Long.MAX_VALUE;report("Voice controls require on-device recognition or explicit system speech permission.");return
+        if(activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+            nextAt=SystemClock.elapsedRealtime()+3000L;return
         }
         val ticket=++generation
-        try{
-            val sr=if(offline)SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)else SpeechRecognizer.createSpeechRecognizer(activity)
-            recognizer=sr
-            fun valid()=recognizer===sr&&generation==ticket&&resumed&&owner===this@VoiceNavigation&&permitted()&&
-                SystemClock.elapsedRealtime()<deadline&&!blocked()&&localRoot()===root
-            fun next(delay:Long){halt();nextAt=SystemClock.elapsedRealtime()+delay}
-            sr.setRecognitionListener(object:RecognitionListener{
-                override fun onReadyForSpeech(params:Bundle?){}
-                override fun onBeginningOfSpeech(){}
-                override fun onRmsChanged(rmsdB:Float){}
-                override fun onBufferReceived(buffer:ByteArray?){}
-                override fun onEndOfSpeech(){}
-                override fun onPartialResults(partialResults:Bundle?){}
-                override fun onEvent(eventType:Int,params:Bundle?){}
-                override fun onError(error:Int){
-                    if(!valid()){if(recognizer===sr)next(400);return}
-                    if(error in setOf(SpeechRecognizer.ERROR_NO_MATCH,SpeechRecognizer.ERROR_SPEECH_TIMEOUT)){failures=0;next(250)}
-                    else{failures++;next(if(failures>=3)30_000L else 1500L);if(failures==3)report("Voice service interrupted (code "+error+"). Retrying while enabled.")}
-                }
-                override fun onResults(results:Bundle?){
-                    if(!valid()){if(recognizer===sr)next(400);return}
-                    val cmd=VoiceUiWords.consensus(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?:emptyList(),results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES))
-                    failures=0;next(180)
+        fun valid()=generation==ticket&&resumed&&owner===this@VoiceNavigation&&permitted()&&
+            SystemClock.elapsedRealtime()<deadline&&!blocked()&&localRoot()===root
+        val capture=QuietSpeechCapture(activity.applicationContext,
+            ready={if(valid()&&nextAt==0L){nextAt=1L;report("Quiet voice controls listening. Say Assistant help.")}},
+            result={value->
+                if(valid()){
+                    halt();nextAt=SystemClock.elapsedRealtime()+180L
+                    val cmd=value?.let{VoiceUiWords.consensus(listOf(it.text),floatArrayOf(it.confidence))}
                     if(cmd!=null&&resumed&&owner===this@VoiceNavigation&&permitted()&&!blocked()&&localRoot()===root)dispatch(root,cmd)
-                }
+                }else if(generation==ticket)halt()
+            },
+            failure={message->
+                if(generation==ticket){halt();unavailable=true;report(message)}
             })
-            sr.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE,"en-GB");putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,offline)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false);putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,3)
-                // Addressed Assistant ask/dictate utterances also need room for a short pause.
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,SpokenPrompt.SILENCE_MS)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,SpokenPrompt.SILENCE_MS)
-            })
-            ui.postDelayed({if(recognizer===sr&&ticket==generation)next(250)},60_000L)
-        }catch(_:Exception){halt();nextAt=SystemClock.elapsedRealtime()+5000L;report("Voice navigation could not start.")}
+        recognizer=capture
+        capture.start()
     }
     private fun all(root:View):List<View>{
         val rows=mutableListOf<View>()
