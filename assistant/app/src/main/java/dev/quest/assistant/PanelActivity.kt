@@ -351,11 +351,12 @@ class PanelActivity : Activity() {
             val epoch=session.nativePermissionEpoch
             val confirm=SubmissionPolicy.requiresNativeApproval(session.nativeConfirmEach,force.isChecked)
             val elevated=session.shellToolsAllowed&&shellControl.ready()
-            val exec=if(session.nativeToolsAllowed)localActions.bind(confirm,session.installedAppsAllowed,elevated){
+            val preauthorized=session.allActionsPreauthorized&&!force.isChecked
+            val exec=if(session.nativeToolsAllowed)localActions.bind(confirm,session.installedAppsAllowed,elevated,preauthorized){
                 session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
             }else null
             if(session.nativeToolsAllowed&&exec==null)session.report("Native tools require the active, permitted assistant panel.")
-            else{lastSubmittedPrompt=text;if(!session.send(text,exec,elevated))lastSubmittedPrompt=""}
+            else{lastSubmittedPrompt=text;if(!session.send(text,exec,elevated,force.isChecked))lastSubmittedPrompt=""}
         }
         if(SubmissionPolicy.requiresApproval(session.policy,force.isChecked)){
             val d=AlertDialog.Builder(this).setTitle("Approve AI request?")
@@ -449,39 +450,53 @@ class PanelActivity : Activity() {
         if(sessionDialog?.isShowing==true)return
         val content=column()
         fun check(title:String,selected:Boolean,name:String)=CheckBox(this).apply{text=title;contentDescription=name;isChecked=selected;content.addView(this)}
-        val master=check("Allow all available capabilities for this session",false,"Allow all capabilities")
-        content.addView(label("Grants local voice input, basic native tools, installed-app discovery and launching, room geometry access and the experimental Shizuku tool. Does not grant root, bypass OS permission dialogs, enable payments, or approve individual actions. Shizuku must still be connected separately.",13f,soft))
+        val master=check("Allow all capabilities and actions for this session (no repeated approvals)",false,"Allow all capabilities")
+        content.addView(label("Pre-authorizes all supported native actions for this session, including force-stop of eligible apps (may lose unsaved work). No repeated AI request or device-action approvals. Payments, unrestricted root/shell, protected OS prompts and remote MCP approvals are excluded. Shizuku still needs an authorized connection. Nearby speech may trigger requests in Voice Mode.",13f,soft))
         content.addView(label("Remembered preferences",18f))
         val voice=check("Enable local Voice Mode and spoken approvals (sends spoken prompts after silence)",session.voiceNavigationAllowed,"Voice Mode")
         val speak=check("Read replies aloud when not in Voice Mode",session.speakReplies,"Read replies aloud")
         val remember=check("Save encrypted local conversation history",session.retainHistory,"Save chat history")
         val native=check("Enable basic native tools (battery, avatar, local messages, fixed websites)",session.nativeToolsAllowed,"Native tools")
         val apps=check("Installed-app discovery and launching (targeted app names may be sent to AI)",session.installedAppsAllowed,"Installed apps")
-        val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests,"Confirm AI requests")
+        val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Fresh consent — this session only",18f))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Experimental Shizuku force-stop",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Allow ordinary native actions without individual confirmation",!session.nativeConfirmEach,"Skip action confirmation")
-        content.addView(label("Voice Mode uses the headset's local English speech model. When on, nearby speech can be interpreted as a prompt; microphone capture pauses while the app is not active or speaking. Voice decisions are not speaker authentication. Force-stop always requires approval. Allow all is never remembered; deselecting it restores the prior individual choices.",13f,soft))
-        val capabilities=listOf(voice,native,apps,room,shell)
+        content.addView(label("Voice Mode uses the headset's local English speech model. When on, nearby speech can be interpreted as a prompt; microphone capture pauses while the app is not active or speaking. Voice decisions are not speaker authentication. Without Allow all, force-stop requires individual approval. Allow all and skip-action consent are never remembered.",13f,soft))
+        val capabilities=listOf(voice,native,apps,room,shell,skipAction)
         var saved=BooleanArray(capabilities.size)
+        var savedConfirm=true
         var updatingMaster=false
         master.setOnCheckedChangeListener{_,checked->
             if(!updatingMaster){
                 updatingMaster=true
-                if(checked){saved=BooleanArray(capabilities.size){capabilities[it].isChecked};capabilities.forEach{it.isChecked=true}}
-                else capabilities.forEachIndexed{k,b->b.isChecked=saved[k]}
+                if(checked){
+                    saved=BooleanArray(capabilities.size){capabilities[it].isChecked};savedConfirm=confirmRequests.isChecked
+                    capabilities.forEach{it.isChecked=true};confirmRequests.isChecked=false
+                }else{
+                    capabilities.forEachIndexed{k,b->b.isChecked=saved[k]};confirmRequests.isChecked=savedConfirm
+                }
                 updatingMaster=false
             }
         }
         capabilities.forEach{box->box.setOnCheckedChangeListener{_,checked->
             if(!updatingMaster&&!checked&&master.isChecked){updatingMaster=true;master.isChecked=false;updatingMaster=false}
         }}
+        confirmRequests.setOnCheckedChangeListener{_,checked->
+            if(!updatingMaster&&checked&&master.isChecked){updatingMaster=true;master.isChecked=false;updatingMaster=false}
+        }
+        if(!initial&&session.allActionsPreauthorized){
+            updatingMaster=true;master.isChecked=true;updatingMaster=false
+            saved=BooleanArray(capabilities.size){capabilities[it]!==skipAction&&capabilities[it].isChecked}
+            savedConfirm=session.confirmExplicitRequests
+        }
         val builder=AlertDialog.Builder(this).setTitle("Permissions").setView(ScrollView(this).apply{addView(content)})
             .setCancelable(!initial).setPositiveButton("Continue"){_,_->
                 session.configure(if(confirmRequests.isChecked)"always" else "optional",
                     voice.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
-                    apps.isChecked,voice.isChecked,false,shell.isChecked,voice.isChecked)
+                    apps.isChecked,voice.isChecked,false,shell.isChecked,voice.isChecked,master.isChecked)
+                if(master.isChecked)force.isChecked=false
                 if(!session.shellToolsAllowed)shellControl.disconnect()
                 voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
                 if(voice.isChecked){

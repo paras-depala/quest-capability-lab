@@ -41,7 +41,7 @@ internal object DeviceTools {
         "force_stop_app"->"Force-stop the installed app "+action.value+". This may interrupt playback or discard unsaved work. The app may need to be relaunched."
         else->"Unsupported action."
     }
-    fun definitions(includeApps:Boolean=false,includeForceStop:Boolean=false):JSONArray {
+    fun definitions(includeApps:Boolean=false,includeForceStop:Boolean=false,preauthorized:Boolean=false):JSONArray {
         fun schema(key:String="",values:List<String>?=null):JSONObject {
             val props=JSONObject();val required=JSONArray()
             if(key.isNotEmpty()){
@@ -67,7 +67,7 @@ internal object DeviceTools {
                 .put(tool("launch_installed_app","Launch a real installed app using the exact package identifier of a selectable:true match returned by find_installed_apps earlier in THIS request. Never guess a package, choose an ambiguous match, substitute a website or open an app store. Success confirms only that the OS accepted the launcher request.",schema("package")))
                 .put(tool("open_app_settings","Open the system app details/settings for a selectable:true package discovered earlier in THIS request, only when the user explicitly wants app settings or agrees to a manual app-management step. Does NOT close, force stop or change settings.",schema("package")))
         }
-        if(includeApps&&includeForceStop)functions.put(tool("force_stop_app","Force-stop a real installed non-system app via the explicitly connected ADB-shell service. Requires a selectable:true package found earlier in this request and separate user approval. May interrupt playback or unsaved work. Do not use for browser tabs or system apps. Reports command result, not independently verified window state.",schema("package")))
+        if(includeApps&&includeForceStop)functions.put(tool("force_stop_app","Force-stop a real installed non-system app via the explicitly connected ADB-shell service. Requires a selectable:true package found earlier in this request. "+(if(preauthorized)"The user pre-authorized supported native actions for this session." else "Separate user approval is required.")+" May interrupt playback or unsaved work. Do not use for browser tabs or system apps. Reports command result, not independently verified window state.",schema("package")))
         return JSONArray().put(JSONObject().put("type","namespace").put("name",NAMESPACE)
             .put("description","Explicitly permitted local Quest Assistant actions. No screen capture, arbitrary input, payments or arbitrary shell access. Force-stop is available only when its explicit tool is present.")
             .put("tools",functions))

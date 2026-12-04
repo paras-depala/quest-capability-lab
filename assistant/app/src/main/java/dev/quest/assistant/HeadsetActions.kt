@@ -85,6 +85,7 @@ internal class LocalActionController(
     private data class Request(
         val action:DeviceAction,val generation:Long,val confirm:Boolean,val permitted:()->Boolean,val appScope:AppActionScope?,
         val cancelled:AtomicBoolean,val deadline:Long,val result:CompletableFuture<ActionResult>,val allowForceStop:Boolean,
+        val preauthorized:Boolean,
         var executing:Boolean=false
     )
     fun onResume(){visible=true}
@@ -92,11 +93,12 @@ internal class LocalActionController(
     fun cancelPending(reason:String="Stopped by you."){
         pending?.let{r->if(r.executing){r.cancelled.set(true)}else finish(r,ActionResult("cancelled",reason))}
     }
-    fun bind(confirm:Boolean,includeApps:Boolean=false,allowForceStop:Boolean=false,permitted:()->Boolean):NativeExecutor? {
+    fun hasPendingAction()=pending!=null
+    fun bind(confirm:Boolean,includeApps:Boolean=false,allowForceStop:Boolean=false,preauthorized:Boolean=false,permitted:()->Boolean):NativeExecutor? {
         if(!visible||!permitted())return null
         val captured=generation
         val appScope=if(includeApps)AppActionScope() else null
-        return NativeExecutor{action,cancelled->awaitAction(action,captured,confirm,permitted,appScope,cancelled,allowForceStop)}
+        return NativeExecutor{action,cancelled->awaitAction(action,captured,confirm,permitted,appScope,cancelled,allowForceStop,preauthorized)}
     }
     private fun allowed(r:Request)=visible&&generation==r.generation&&!activity.isFinishing&&!activity.isDestroyed&&
         !r.cancelled.get()&&!r.result.isDone&&SystemClock.elapsedRealtime()<r.deadline&&r.permitted()
@@ -138,7 +140,7 @@ internal class LocalActionController(
             finish(r,ActionResult("rejected","Force-stop is not available for this verified app or shell session."));return
         }
         pending=r
-        if(!r.confirm&&r.action.name!="force_stop_app"){perform(r);return}
+        if(!SubmissionPolicy.requiresDeviceApproval(r.confirm,r.action.name=="force_stop_app",r.preauthorized)){perform(r);return}
         val description=if(target!=null)DeviceTools.describe(r.action)+"\\n\\nVerified app: "+target.label else DeviceTools.describe(r.action)
         val d=AlertDialog.Builder(activity).setTitle("Approve native AI action?")
             .setMessage(description+"\\n\\nThis request is from the AI running inside Quest Assistant, not the MCP plugin.")
@@ -150,10 +152,10 @@ internal class LocalActionController(
         d.setOnDismissListener{if(pending===r)finish(r,ActionResult("denied","Approval was closed."))}
         try{voice.show(d,description,{pending===r&&allowed(r)},{r.cancelled.set(true);AssistantSession.cancel();finish(r,ActionResult("cancelled","Stopped by voice."))})}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
     }
-    private fun awaitAction(action:DeviceAction,g:Long,confirm:Boolean,permitted:()->Boolean,appScope:AppActionScope?,cancelled:AtomicBoolean,allowForceStop:Boolean):ActionResult {
+    private fun awaitAction(action:DeviceAction,g:Long,confirm:Boolean,permitted:()->Boolean,appScope:AppActionScope?,cancelled:AtomicBoolean,allowForceStop:Boolean,preauthorized:Boolean):ActionResult {
         check(Looper.myLooper()!=Looper.getMainLooper())
         if(!DeviceTools.valid(action)||cancelled.get())return ActionResult("cancelled","Action not started.")
-        val r=Request(action,g,confirm,permitted,appScope,cancelled,SystemClock.elapsedRealtime()+90_000L,CompletableFuture(),allowForceStop)
+        val r=Request(action,g,confirm,permitted,appScope,cancelled,SystemClock.elapsedRealtime()+90_000L,CompletableFuture(),allowForceStop,preauthorized)
         ui.post{present(r)}
         var stopPosted=false
         while(true){
