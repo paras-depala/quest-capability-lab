@@ -1,5 +1,7 @@
 package dev.quest.assistant
 
+import android.graphics.Rect
+
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
@@ -177,6 +179,7 @@ class MediaNavigationService:AccessibilityService(){
             check.link="series-fallback-dispatched"
         }
         check.stopAt="waiting-for-stremio-window"
+        check.episode=episode?.number
         t.stremio=StremioAttempt(target,series,episode,check)
         move(t,if(episode==null)Stage.STREMIO_ORDER else Stage.STREMIO_EPISODE,
             if(episode==null)"checking episode order and watched status." else "opening "+episode.number.label+".",1500)
@@ -504,6 +507,7 @@ class MediaNavigationService:AccessibilityService(){
             val playerEvidence=hasPlayerEvidence(nodes)
             check.playerControls=check.playerControls||pause!=null||playerEvidence
             if(pause!=null&&playerEvidence&&fingerprint(nodes)!=t.fingerprint){
+                run.observed=StremioEpisodeCursor(run.series.id,run.series.title,requireNotNull(episode).number)
                 check.playbackObserved=true
                 check.stopAt="playback-observed"
                 val choice=requireNotNull(run.chosenStream)
@@ -536,6 +540,7 @@ class MediaNavigationService:AccessibilityService(){
             if(run.watched[first.number]==StremioEpisodeRules.WatchStatus.UNWATCHED){
                 if(goToEpisode(t,run,first)){
                     run.episode=first
+                    check.episode=first.number
                     move(t,Stage.STREMIO_EPISODE,"opening earliest unwatched "+first.number.label+".",1500)
                 }
             }else if(first.number.season!=run.season&&seriesVisible){
@@ -557,9 +562,15 @@ class MediaNavigationService:AccessibilityService(){
             nodes[index].parent?.let{nodes[it].info.isSelected}==true}
         val streamHeading=nodes.any{it.safe&&it.labels.any{label->MediaRules.normalized(label) in
             setOf("streams","available streams","select stream","choose a stream","sources")}}
-        val episodeHeadings=nodes.filter{it.safe&&!it.info.isEditable}.flatMap{node->
-            node.labels.flatMap{label->label.lineSequence().mapNotNull{StremioEpisodeControls.heading(it,byNumber)}.toList()}
-        }.toSet()
+        val episodeHeadingNodes=nodes.indices.mapNotNull{index->
+            val node=nodes[index]
+            if(!node.safe||node.info.isEditable)return@mapNotNull null
+            val numbers=node.labels.asSequence().flatMap{it.lineSequence()}
+                .mapNotNull{StremioEpisodeControls.heading(it,byNumber)}.toSet()
+            if(numbers.isEmpty())null else index to numbers
+        }
+        val episodeHeadings=episodeHeadingNodes.flatMap{it.second}.toSet()
+        val headingAnchors=episodeHeadingNodes.filter{it.second==setOf(episode.number)}.map{it.first}
         val streams=stremioStreams(nodes,t,streamHeading||episodeHeadings==setOf(episode.number)||run.streamScan!=null)
         val seriesConfirmed=seriesVisible||run.clickedEpisode
         val episodeConfirmed=seriesConfirmed&&(episodeHeadings==setOf(episode.number)||
@@ -578,15 +589,17 @@ class MediaNavigationService:AccessibilityService(){
                 cancelTask("Stremio changed windows or episodes while checking streams.",MediaEvidence.INTERRUPTED)
                 return
             }
-            scanStremioStreams(t,run,nodes,streams,now)
+            scanStremioStreams(t,run,nodes,streams,headingAnchors,now)
             return
         }
 
         check.stopAt=if(episodeConfirmed)"choose-stream" else "confirm-episode"
         if(episodeConfirmed){
-            run.observed=StremioEpisodeCursor(run.series.id,run.series.title,episode.number)
-            if(streams.isNotEmpty()){
+            val container=streamScrollContainer(nodes,streams,headingAnchors)
+            check.streamContainerSeen=check.streamContainerSeen||container!=null
+            if(container!=null||streams.isNotEmpty()){
                 run.streamScan=StremioStreamScan()
+                run.scrollContainer=container?.let{nodes[it].info}
                 run.episodeWindow=nodes.first().info.windowId
                 run.streamScanStarted=now
                 check.streamScan="scanning"
@@ -667,57 +680,90 @@ class MediaNavigationService:AccessibilityService(){
         return candidates.filter{it.index !in ancestors}
     }
 
-    private fun streamScrollContainer(nodes:List<Node>,streams:List<StremioStream>,
-                                      previous:AccessibilityNodeInfo?):AccessibilityNodeInfo?{
-        val containers=streams.map{stream->
-            generateSequence(nodes[stream.index].parent){nodes[it].parent}
-                .map{nodes[it]}.filter{node->
-                    node.safe&&!node.info.isEditable&&node.info.isEnabled&&
-                        (node.info==previous||node.info.isScrollable||
-                            stremioForward.any{supports(node.info,it)}||stremioBackward.any{supports(node.info,it)})
-                }.map{it.info}.toList()
+    private fun streamScrollContainer(nodes:List<Node>,streams:List<StremioStream>,headingAnchors:List<Int>):Int?{
+        fun commonContainer(anchors:List<Int>):Int?{
+            val paths=anchors.map{anchor->generateSequence(nodes[anchor].parent){nodes[it].parent}.toList()}
+            return paths.firstOrNull().orEmpty().firstOrNull{index->
+                val node=nodes[index]
+                node.safe&&!node.info.isEditable&&node.info.isEnabled&&paths.all{index in it}&&
+                    (node.info.isScrollable||(stremioForward+stremioBackward).any{supports(node.info,it)})
+            }
         }
-        val shared=containers.firstOrNull().orEmpty().filter{candidate->containers.all{candidate in it}}
-        return if(previous==null)shared.firstOrNull() else shared.firstOrNull{it==previous}
+        val cardAnchors=streams.map{it.index}
+        return commonContainer(headingAnchors+cardAnchors) ?: commonContainer(cardAnchors)
     }
 
-    private fun scanStremioStreams(t:Task,run:StremioAttempt,nodes:List<Node>,streams:List<StremioStream>,now:Long){
+    private fun inStreamContainer(nodes:List<Node>,index:Int,container:Int):Boolean =
+        generateSequence(nodes[index].parent){nodes[it].parent}.any{it==container}
+
+    private fun scanStremioStreams(t:Task,run:StremioAttempt,nodes:List<Node>,streams:List<StremioStream>,
+                                   headingAnchors:List<Int>,now:Long){
         val check=run.check
         val scan=requireNotNull(run.streamScan)
         check.stopAt="scan-streams"
         if(now-run.streamScanStarted>=35_000L||check.streamScrolls>=24){
-            check.streamScan="incomplete"
-            cancelTask("Stremio's stream list could not be compared within the scan limit.")
+            val noScrollAction=check.streamScan=="scroll-actions-unavailable"
+            if(!noScrollAction)check.streamScan="incomplete"
+            cancelTask(if(noScrollAction)"Stremio exposed a scroll container without usable scroll actions."
+                else "Stremio's stream list could not be compared within the scan limit.")
             return
         }
-        if(streams.isEmpty())return
-        val container=streamScrollContainer(nodes,streams,run.scrollContainer)
-        if(container==null&&run.scrollContainer!=null){
+        val boundContainer=run.scrollContainer
+        val containerIndex=if(boundContainer==null)streamScrollContainer(nodes,streams,headingAnchors) else
+            nodes.indices.singleOrNull{nodes[it].info==boundContainer}
+        val containerNode=containerIndex?.let{nodes[it]}
+        if(boundContainer!=null&&(containerNode==null||!containerNode.safe||containerNode.info.isEditable||
+                !eligible(containerNode.info,t.target))){
             check.streamScan="incomplete"
             cancelTask("Stremio changed the stream list during the comparison.")
             return
         }
+        val container=containerNode?.info
         run.scrollContainer=container
+        check.streamContainerSeen=check.streamContainerSeen||container!=null
+        val visibleStreams=if(containerIndex==null)streams else
+            streams.filter{inStreamContainer(nodes,it.index,containerIndex)}
         val forward=container?.let{node->stremioForward.firstOrNull{supports(node,it)}}
         val backward=container?.let{node->stremioBackward.firstOrNull{supports(node,it)}}
-        val step=scan.next(streams.map{it.card},forward!=null,backward!=null)
+        if(container!=null&&forward==null&&backward==null&&container.isScrollable){
+            check.streamScan="scroll-actions-unavailable"
+            return
+        }
+        if(container==null&&visibleStreams.isEmpty())return
+        val bounds=Rect()
+        val rows=if(containerIndex==null)emptyList() else nodes.indices
+            .filter{inStreamContainer(nodes,it,containerIndex)}
+            .map{index->
+                val node=nodes[index]
+                node.info.getBoundsInScreen(bounds)
+                "${bounds.flattenToString()}|${StremioEpisodeRules.streamKey(node.labels)}"
+            }
+        val step=scan.next(visibleStreams.map{it.card},StremioStreamScan.Viewport(rows,forward!=null,backward!=null))
+        check.streamPageChanges=scan.pageChanges
         if(scan.complete)check.streamScan=if(container==null)"visible-only" else "complete"
         when(step){
             StremioStreamScan.Step.Wait->Unit
             StremioStreamScan.Step.Forward,StremioStreamScan.Step.Backward->{
-                check.streamScrolls++
+                check.stopAt=if(step==StremioStreamScan.Step.Forward)"scroll-streams-forward" else "scroll-streams-backward"
                 val action=requireNotNull(if(step==StremioStreamScan.Step.Forward)forward else backward)
-                if(act(t,requireNotNull(container),action))t.waitUntil=now+700L
+                check.streamScrolls++
+                if(act(t,requireNotNull(container),action)){
+                    check.streamScrollsAccepted++
+                    t.waitUntil=now+700L
+                }
             }
             StremioStreamScan.Step.Unresolved->{
                 cancelTask("Stremio did not expose a unique highest-ranked stream we could select.")
             }
             is StremioStreamScan.Step.Play->{
                 check.uniqueRankedStream=true
-                val stream=streams.single{it.card.key==step.key}
+                val stream=visibleStreams.single{it.card.key==step.key}
                 t.fingerprint=fingerprint(nodes)
+                check.stopAt="select-stream"
+                check.streamClickAttempted=true
                 if(act(t,nodes[stream.index].info,AccessibilityNodeInfo.ACTION_CLICK)){
                     run.chosenStream=stream.card.rank
+                    check.selectedRank=stream.card.rank
                     check.streamClickAccepted=true
                     move(t,Stage.STREMIO_PLAYER,"stream selected. Checking playback.",1800)
                 }

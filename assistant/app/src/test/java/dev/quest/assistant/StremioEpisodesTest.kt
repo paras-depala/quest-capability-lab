@@ -83,8 +83,16 @@ class StremioEpisodesTest {
         assertEquals(StremioEpisodeRules.streamKey(listOf("Provider 4K", "👥 61")),
             StremioEpisodeRules.streamKey(listOf("Provider 4K", "👥 60")))
         assertNull(StremioEpisodeRules.bestStream(listOf(good4k,good4k)))
+        assertNull(StremioEpisodeRules.bestStream(listOf(good4k,StremioEpisodeRules.StreamRank(null,2160))))
+        assertNull(StremioEpisodeRules.bestStream(listOf(StremioEpisodeRules.StreamRank(900,null))))
         assertNull(StremioEpisodeRules.streamRank(listOf("4K • Rent • 90 seeders")))
         assertNull(StremioEpisodeRules.streamRank(listOf("1080p • 40 seeders", "4K • 90 seeders")))
+    }
+
+    @Test fun composeCardCombinesProviderQualityAndEmojiMetadata() {
+        val labels = listOf("Fixture 4k", "Fixture.Episode.2160P.BluRay\nFixture Episode.mkv\n👤 78 💾 9.53 GB ⚙️ Fixture")
+        assertEquals(StremioEpisodeRules.StreamRank(78,2160), StremioEpisodeRules.streamRank(labels))
+        assertNull(StremioEpisodeRules.streamRank(listOf("Watch together", "👥 Watch with your friends")))
     }
 
     @Test fun numberedEpisodeRowAndDedicatedStreamHeadingHaveDistinctIdentities() {
@@ -128,19 +136,42 @@ class StremioEpisodesTest {
         val top=listOf(stream("first",2160,20))
         val middle=listOf(stream("best",2160,52),stream("third",2160,39))
         val bottom=listOf(stream("hd",1080,740))
-        assertEquals(Step.Forward,scan.next(top,forward=true,backward=false))
-        assertEquals(Step.Wait,scan.next(top,forward=true,backward=false))
-        assertEquals(Step.Forward,scan.next(middle,forward=true,backward=true))
-        assertEquals(Step.Backward,scan.next(bottom,forward=false,backward=true))
+        assertEquals(Step.Forward,scan.next(top,page("top",forward=true)))
+        assertEquals(Step.Wait,scan.next(top,page("top",forward=true)))
+        assertEquals(Step.Forward,scan.next(middle,page("middle",forward=true,backward=true)))
+        assertEquals(Step.Backward,scan.next(bottom,page("bottom",backward=true)))
         assertTrue(scan.complete)
-        assertEquals(Step.Play("best"),scan.next(middle,forward=true,backward=true))
+        assertEquals(Step.Play("best"),scan.next(middle,page("middle",forward=true,backward=true)))
+    }
+
+    @Test fun confirmedHeadingCanScrollBeforeAnyRankableCardAndPastEmptyPages() {
+        val scan=StremioStreamScan()
+        val top=page("episode heading and provider filters",forward=true)
+        val middle=page("non-rankable provider action",forward=true,backward=true)
+        val bottom=page("rankable cards",backward=true)
+        assertEquals(Step.Forward,scan.next(emptyList(),top))
+        assertEquals(Step.Wait,scan.next(emptyList(),top))
+        assertEquals(Step.Forward,scan.next(emptyList(),middle))
+        assertEquals(Step.Play("4k"),scan.next(listOf(stream("hd",1080,740),stream("4k",2160,8)),bottom))
+        assertEquals(2,scan.pageChanges)
+    }
+
+    @Test fun scanRewindsAndDeclinesAChangedWinnerOnReturn() {
+        val scan=StremioStreamScan()
+        assertEquals(Step.Backward,scan.next(emptyList(),page("middle",forward=true,backward=true)))
+        assertEquals(Step.Forward,scan.next(listOf(stream("best",2160,20)),page("top",forward=true)))
+        assertEquals(Step.Backward,scan.next(listOf(stream("hd",1080,740)),page("bottom",backward=true)))
+        assertEquals(Step.Unresolved,scan.next(listOf(stream("best",2160,19)),page("top",forward=true)))
     }
 
     @Test fun streamScanDoesNotPickBetweenTiedTopCards() {
         val scan=StremioStreamScan()
-        assertEquals(Step.Forward,scan.next(listOf(stream("one",2160,50)),forward=true,backward=false))
-        assertEquals(Step.Unresolved,scan.next(listOf(stream("two",2160,50)),forward=false,backward=true))
+        assertEquals(Step.Forward,scan.next(listOf(stream("one",2160,50)),page("one",forward=true)))
+        assertEquals(Step.Unresolved,scan.next(listOf(stream("two",2160,50)),page("two",backward=true)))
     }
+
+    private fun page(label:String,forward:Boolean=false,backward:Boolean=false) =
+        StremioStreamScan.Viewport(listOf(label),forward,backward)
 
     private fun control(parent:Int?=null, episode:EpisodeNumber?=null, label:String="", clickable:Boolean=false) =
         StremioEpisodeControls.Control(parent,setOfNotNull(episode),listOfNotNull(label.takeIf{it.isNotBlank()}),"",true,clickable)

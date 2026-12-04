@@ -2,14 +2,17 @@ package dev.quest.assistant
 
 import android.Manifest
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -429,13 +432,27 @@ internal object AssistantSession {
 
     fun stremioDiscoveryReport():String?=prefs.getString("stremio_discovery_report",null)
     fun stremioPlaybackReport():String?=prefs.getString("stremio_playback_report",null)
-    private fun saveStremioPlaybackCheck(check:StremioPlaybackCheck){
+    private fun saveStremioPlaybackCheck(check:StremioPlaybackCheck,finished:Boolean=true){
         val build=runCatching {
             app.packageManager.getPackageInfo(app.packageName,PackageManager.PackageInfoFlags.of(0L)).versionName
         }.getOrNull()
-        prefs.edit().putString("stremio_playback_report",check.json()
+        val report=check.json(finished)
             .put("assistant_version",build).put("device_model",android.os.Build.MODEL)
-            .put("android_version",android.os.Build.VERSION.RELEASE).toString(2)).apply()
+            .put("android_version",android.os.Build.VERSION.RELEASE).toString(2)
+        prefs.edit().putString("stremio_playback_report",report).apply()
+        // The signed debug candidate supports local ADB run-as for this fixed, redacted file.
+        if(app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE!=0){
+            val local=AtomicFile(File(app.filesDir,"stremio-playback-check.json"))
+            runCatching{
+                val output=local.startWrite()
+                try{
+                    output.write(report.toByteArray(Charsets.UTF_8))
+                    local.finishWrite(output)
+                }catch(error:Exception){
+                    local.failWrite(output)
+                }
+            }
+        }
     }
 
     fun startStremioDiscovery():Boolean{
@@ -661,10 +678,12 @@ internal object AssistantSession {
         val installedVersion=runCatching {
             app.packageManager.getPackageInfo(target.packageName,PackageManager.PackageInfoFlags.of(0L)).versionName
         }.getOrNull()
-        val check=StremioPlaybackCheck(target.packageName,installedVersion)
+        val check=StremioPlaybackCheck(target.packageName,installedVersion,selection)
+        check.episode=(selection as? EpisodeSelection.Exact)?.number
         episodeLookup=lookup
         episodeLookupCheck=check
         busy=true
+        saveStremioPlaybackCheck(check,finished=false)
         notice("Checking the Stremio series and episode order…")
         worker.execute{
             val match=if(selection==EpisodeSelection.Next){
@@ -682,7 +701,6 @@ internal object AssistantSession {
                     StremioCatalog.Match.Ambiguous -> "ambiguous"
                     StremioCatalog.Match.Unavailable -> "unavailable"
                 }
-                saveStremioPlaybackCheck(check)
                 if(nativePermissionEpoch!=epoch||activeThread!=thread||!scope()||!beforeLaunch()||!acceptanceScreenActive()){
                     check.stopAt="context-changed"
                     saveStremioPlaybackCheck(check)
@@ -691,12 +709,19 @@ internal object AssistantSession {
                 }
                 when(match){
                     StremioCatalog.Match.Missing -> {
+                        check.stopAt="catalogue-missing"
+                        saveStremioPlaybackCheck(check)
                         if(selection==EpisodeSelection.EarliestUnwatched)
                             runMedia(prompt,request.copy(episode=null),target,probe,scope,null,launch)
                         else reportLocalReply("I couldn't find an exact series match in Stremio's public catalogue.")
                     }
-                    StremioCatalog.Match.Ambiguous -> reportLocalReply("The catalogue returned multiple series with that name. Open the intended title in Stremio.")
-                    StremioCatalog.Match.Unavailable -> reportLocalReply("Stremio's public episode catalogue is unavailable. Try again or open the episode in Stremio.")
+                    StremioCatalog.Match.Ambiguous,StremioCatalog.Match.Unavailable -> {
+                        check.stopAt=if(match==StremioCatalog.Match.Ambiguous)"catalogue-ambiguous" else "catalogue-unavailable"
+                        saveStremioPlaybackCheck(check)
+                        reportLocalReply(if(match==StremioCatalog.Match.Ambiguous)
+                            "The catalogue returned multiple series with that name. Open the intended title in Stremio."
+                            else "Stremio's public episode catalogue is unavailable. Try again or open the episode in Stremio.")
+                    }
                     is StremioCatalog.Match.Found -> {
                         val series=match.series
                         val episode=when(selection){

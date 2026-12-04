@@ -114,8 +114,11 @@ internal object StremioEpisodeRules {
     fun streamKey(labels: List<String>): String = seeds.replace(labels.joinToString("\n"), "seeders")
 
     fun bestStream(ranks: List<StreamRank>): Int? {
-        val ordering = compareBy<StreamRank>({ it.resolution ?: -1 }, { it.seeds ?: -1 })
-        val best = ranks.maxWithOrNull(ordering) ?: return null
-        return ranks.indices.filter { ordering.compare(ranks[it], best) == 0 }.singleOrNull()
+        val resolution = ranks.mapNotNull { it.resolution }.maxOrNull() ?: return null
+        val highest = ranks.indices.filter { ranks[it].resolution == resolution }
+        if (highest.size == 1) return highest.single()
+        val counts = highest.map { ranks[it].seeds ?: return null }
+        val mostSeeders = counts.maxOrNull()
+        return highest.filter { ranks[it].seeds == mostSeeders }.singleOrNull()
     }
 }

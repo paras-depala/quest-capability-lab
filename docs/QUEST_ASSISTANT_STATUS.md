@@ -2,6 +2,16 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.13 Stremio Compose scanning and local acceptance
+
+Branch `codex/stremio-compose-scan` starts from `7a67807`. The Quest 3 is authorized over local USB ADB, running Android 14, Stremio 2D 2.1.5, and Quest Assistant 0.12.12 (version code 34). The existing candidate build and signed artifact are available. The reported v0.12.12 request reached the exact episode, then stopped at `choose-stream` with zero rankable streams and zero scroll attempts.
+
+Read-only on-device inspection of the already open episode confirmed a Compose window, one scrollable view containing the numbered episode heading, clickable card parents with resolution and seed metadata in descendant text, and zero separately labelled Play nodes. The compressed hierarchy retained the heading, scroll container and structured metadata. Only redacted counts and structure were retained for this check. The XML shows scrollability and clickability, not the result of invoking an accessibility action.
+
+**MEDIA-02, MEDIA-04, NAV-01: IMPLEMENTED.** A confirmed episode can anchor a scroll scan before any card is rankable. The scan binds to one window and container, observes movement independently of rankable cards, compares reported resolution then seed count, and reports a separate result for selection dispatch and playback evidence. Missing or conflicting ranking evidence does not produce a guessed winner. Next advances only from an episode whose playback the assistant verified.
+
+**QA-01, QA-02: PENDING.** Build and sign v0.12.13 with the existing GitHub workflow, compare the signing certificate to v0.12.12, and verify the approved in-place update before running a permitted stream fixture. The candidate's debug build writes the existing redacted playback report to one fixed private file so an authorized local ADB test can read only that report. Exact episode, earliest unwatched, Next, and a season transition require separate device evidence. The original no-scroll failure is reported evidence, not a physical pass for this candidate.
+
 ## v0.12.12 Stremio episode selection and stream comparison
 
 The v0.12.11 headset report recorded catalogue and link success, a matching episode, and no accepted episode click. The manual path showed a numbered episode row, a separate numbered episode heading, and additional stream cards below the first viewport. Android accessibility exposure of those controls and live playback remain device checks.

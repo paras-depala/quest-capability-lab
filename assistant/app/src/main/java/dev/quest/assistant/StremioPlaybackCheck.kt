@@ -1,9 +1,16 @@
 package dev.quest.assistant
 
 import org.json.JSONObject
+import java.util.UUID
 
 /** Fixed fields used to diagnose one local attempt. No transcripts, screen text or stream URLs. */
-internal class StremioPlaybackCheck(val packageName: String, val stremioVersion: String?) {
+internal class StremioPlaybackCheck(
+    val packageName: String,
+    val stremioVersion: String?,
+    private val selection: EpisodeSelection? = null
+) {
+    private val attempt = UUID.randomUUID().toString()
+    var episode: EpisodeNumber? = null
     var stopAt = "catalogue"
     var catalogue = "pending"
     var link = "not-dispatched"
@@ -18,17 +25,32 @@ internal class StremioPlaybackCheck(val packageName: String, val stremioVersion:
     var candidateWithSeeds = false
     var candidateWithQuality = false
     var streamScan = "not-started"
+    var streamContainerSeen = false
     var streamScrolls = 0
+    var streamScrollsAccepted = 0
+    var streamPageChanges = 0
     var uniqueRankedStream = false
     var episodeCandidates = 0
     var episodeClickAttempted = false
     var episodeClickAccepted = false
+    var streamClickAttempted = false
     var streamClickAccepted = false
+    var selectedRank: StremioEpisodeRules.StreamRank? = null
     var playerControls = false
     var playbackObserved = false
 
-    fun json(): JSONObject = JSONObject()
-        .put("schema_version", 2)
+    fun json(finished: Boolean = true): JSONObject = JSONObject()
+        .put("schema_version", 3)
+        .put("attempt", attempt)
+        .put("finished", finished)
+        .put("request_kind", when (selection) {
+            is EpisodeSelection.Exact -> "exact"
+            EpisodeSelection.EarliestUnwatched -> "earliest-unwatched"
+            EpisodeSelection.Next -> "next"
+            else -> "unknown"
+        })
+        .put("episode_season", episode?.season)
+        .put("episode_number", episode?.episode)
         .put("stremio_package", packageName)
         .put("stremio_version", stremioVersion)
         .put("last_stage", stopAt)
@@ -45,12 +67,18 @@ internal class StremioPlaybackCheck(val packageName: String, val stremioVersion:
         .put("seed_counts_seen", candidateWithSeeds)
         .put("quality_seen", candidateWithQuality)
         .put("stream_scan", streamScan)
+        .put("stream_container_seen", streamContainerSeen)
         .put("stream_scrolls_attempted", streamScrolls)
+        .put("stream_scrolls_accepted", streamScrollsAccepted)
+        .put("stream_page_changes", streamPageChanges)
         .put("unique_ranked_stream_seen", uniqueRankedStream)
         .put("maximum_episode_action_candidates_seen", episodeCandidates)
         .put("episode_click_attempted", episodeClickAttempted)
         .put("episode_click_accepted", episodeClickAccepted)
+        .put("stream_click_attempted", streamClickAttempted)
         .put("stream_click_accepted", streamClickAccepted)
+        .put("selected_resolution", selectedRank?.resolution)
+        .put("selected_seed_count", selectedRank?.seeds)
         .put("player_controls_seen", playerControls)
         .put("playback_observed", playbackObserved)
 }
