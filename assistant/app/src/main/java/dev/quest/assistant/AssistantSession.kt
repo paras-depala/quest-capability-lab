@@ -55,6 +55,7 @@ internal object AssistantSession {
     var draftAnswer=""; private set
     var lastReply=""; private set
     var replySerial=0L; private set
+    var lastReplyCancelled=false; private set
     private var history=JSONArray()
     private var threads=JSONObject()
     private var activeThread=""
@@ -364,6 +365,7 @@ internal object AssistantSession {
         return out.toString().takeLast(70_000).ifBlank{"Choose an avatar, enter a message and send. Your local history is shared by Chat and Work."}
     }
     fun clearHistory(){deleteConversation(activeThread)}
+    fun operationToken():Long=operation
     fun send(text:String,nativeExecutor:NativeExecutor?=null,shellReady:Boolean=false,forceApproval:Boolean=false):Boolean {
         val prompt=text.trim()
         if(busy||prompt.isBlank()||prompt.length>24_000)return false
@@ -422,7 +424,7 @@ internal object AssistantSession {
                     for(i in 0 until history.length())rows.put(history.get(i))
                     rows.put(JSONObject().put("role","user").put("content",prompt))
                     rows.put(JSONObject().put("role","assistant").put("avatar",persona).put("content",answer))
-                    history=rows;lastReply=answer;replySerial++
+                    history=rows;lastReply=answer;lastReplyCancelled=cancelled.get();replySerial++
                     if(activeThread.isBlank()||!threads.has(activeThread))activeThread=createThread()
                     val thread=threads.getJSONObject(activeThread)
                     thread.put("messages",rows).put("updated",System.currentTimeMillis())

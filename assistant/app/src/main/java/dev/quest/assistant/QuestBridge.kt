@@ -58,6 +58,7 @@ internal class QuestBridge(
     }
     private fun usable(r:Run)=!destroyed&&visible&&active===r&&SystemClock.elapsedRealtime()<r.deadline
     fun hasPendingApproval()=approval!=null||actionInFlight
+    fun abortPending(){if(hasPendingApproval())stop("Off · stopped by user")}
     fun onVisible(){visible=true}
     fun onHidden(){
         visible=false

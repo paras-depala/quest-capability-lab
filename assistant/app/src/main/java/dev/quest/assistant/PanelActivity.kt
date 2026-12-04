@@ -26,6 +26,7 @@ class PanelActivity : Activity() {
     private lateinit var voiceApprovals:VoiceApprovals
     private lateinit var voiceNav:VoiceNavigation
     private var replySpeaking=false
+    private var spokenDraft:String?=null
     private var replyTicket=0L
     private lateinit var shellControl:PrivilegedAppControl
     private lateinit var shellButton:Button
@@ -225,16 +226,17 @@ class PanelActivity : Activity() {
         accountRow.addView(connectionButton)
         root.addView(accountRow)
         voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},
-            {replySpeaking||tts?.isSpeaking==true||(::voiceApprovals.isInitialized&&voiceApprovals.isActive())||
-                submitDialog!=null||(::bridge.isInitialized&&bridge.hasPendingApproval())},
+            {::voiceApprovals.isInitialized&&voiceApprovals.isActive()},
             {message->voiceDetail=message;updateVoiceLine()},::handleVoiceCommand,
             conversation=::submitVoicePrompt,canConverse={session.policy!=null&&session.canChat()},
             busy={session.busy},contextKey={voiceContextKey()},
             state={message->voiceState=message;voiceMeter="";updateVoiceLine()},
-            audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()})
+            audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()},
+            interruptOnly={interrupting()},playback={replySpeaking||tts?.isSpeaking==true})
         voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceModeActive&&session.voiceApprovalAllowed&&session.microphoneAllowed},{false},
             {voiceNav.suspendAudio();stopReplySpeech()},{message->voiceDetail=message;updateVoiceLine()},
-            {message->voiceState=message;voiceMeter="";updateVoiceLine()})
+            {message->voiceState=message;voiceMeter="";updateVoiceLine()},
+            {voiceNav.register(it)},{stopEverything()})
         shellControl=PrivilegedAppControl(this,{foreground&&session.shellToolsAllowed},{message->session.report(message)})
         headsetActions=HeadsetActions(this){voiceNav.register(it)}
         localActions=LocalActionController(this,headsetActions,voiceApprovals,shellControl)
@@ -324,7 +326,8 @@ class PanelActivity : Activity() {
             observedReply=session.replySerial
             if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
             lastSubmittedPrompt=""
-            if(foreground&&(session.speakReplies||session.voiceModeActive)&&session.lastReply.isNotBlank())speak(session.lastReply)
+            spokenDraft=null
+            if(foreground&&!session.lastReplyCancelled&&(session.speakReplies||session.voiceModeActive)&&session.lastReply.isNotBlank())speak(session.lastReply)
         }
     }
 
@@ -463,7 +466,7 @@ class PanelActivity : Activity() {
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Experimental Shizuku force-stop",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Allow ordinary native actions without individual confirmation",!session.nativeConfirmEach,"Skip action confirmation")
-        content.addView(label("Voice Mode uses the headset's local English speech model. When on, nearby speech can be interpreted as a prompt; microphone capture pauses while the app is not active or speaking. Voice decisions are not speaker authentication. Without Allow all, force-stop requires individual approval. Allow all and skip-action consent are never remembered.",13f,soft))
+        content.addView(label("Voice Mode uses the local English speech model. Nearby speech can be interpreted as a prompt. While working or speaking, only Stop or Abort is accepted. Voice decisions are not speaker authentication. Without Allow all, force-stop requires individual approval. Allow all and skip-action consent are never remembered.",13f,soft))
         val capabilities=listOf(voice,native,apps,room,shell,skipAction)
         var saved=BooleanArray(capabilities.size)
         var savedConfirm=true
@@ -510,10 +513,13 @@ class PanelActivity : Activity() {
         sessionDialog=d;owned(d)
     }
 
+    private fun interrupting()=session.busy||replySpeaking||tts?.isSpeaking==true||submitDialog!=null||
+        (::localActions.isInitialized&&localActions.hasPendingAction())||
+        (::bridge.isInitialized&&bridge.hasPendingApproval())
     private fun voiceContextKey():String {
         if(!::composer.isInitialized)return ""
-        return session.activeThreadId()+"|"+session.account?.id+"|"+session.mode+"|"+session.nativePermissionEpoch+
-            "|"+session.busy+"|"+composer.text.toString()
+        val base=session.activeThreadId()+"|"+session.account?.id+"|"+session.mode+"|"+session.nativePermissionEpoch+"|"+session.operationToken()
+        return if(interrupting())base+"|stop-only" else base+"|"+composer.text.toString()
     }
     private fun updateVoiceLine(){
         if(!::voiceLine.isInitialized)return
@@ -550,6 +556,7 @@ class PanelActivity : Activity() {
             voiceDetail="An unsent draft is present. Say Assistant clear draft first."
             updateVoiceLine();return
         }
+        spokenDraft=text
         composer.setText(text);composer.setSelection(composer.text.length)
         voiceState="Submitting spoken prompt…";updateVoiceLine();requestSend()
     }
@@ -557,10 +564,13 @@ class PanelActivity : Activity() {
     private fun stopEverything(){
         voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null
         voiceNav.suspendAudio();stopReplySpeech();session.cancel();localActions.cancelPending()
+        if(::bridge.isInitialized)bridge.abortPending()
+        spokenDraft?.let{if(composer.text.toString()==it)composer.setText("")};spokenDraft=null
+        voiceDetail="Stopped. Voice Mode remains available.";updateVoiceLine()
     }
     private fun handleVoiceCommand(c:UiSpeech,modal:Boolean):Boolean{
         if(c.verb=="mute"){
-            voiceApprovals.useManual();session.setVoiceMode(false);voiceNav.suspendAudio();stopReplySpeech()
+            stopEverything();session.setVoiceMode(false);voiceNav.suspendAudio()
             voiceDetail="";updateVoiceLine();return true
         }
         if(c.verb=="stop"){stopEverything();return true}
@@ -590,9 +600,9 @@ class PanelActivity : Activity() {
     }
     private fun speak(text:String,explicit:Boolean=false){
         if(!foreground||(!explicit&&!session.speakReplies&&!session.voiceModeActive)||voiceApprovals.isActive())return
-        voiceNav.suspendAudio();stopReplySpeech();replySpeaking=true;voiceState="Speaking — microphone paused";updateVoiceLine()
+        stopReplySpeech();replySpeaking=true;voiceState=if(session.voiceModeActive)"Speaking — say Stop or Abort" else "Speaking";updateVoiceLine()
         val ticket=++replyTicket
-        fun done(){if(ticket==replyTicket){replySpeaking=false;render()}}
+        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replySpeaking=false;render()}}
         fun play(){
             if(ticket!=replyTicket||!foreground||voiceApprovals.isActive()){done();return}
             val engine=tts?:run{done();return}
