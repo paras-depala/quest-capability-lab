@@ -2,6 +2,12 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.9 Stremio search through its documented route
+
+The Quest 3 / Android 14 discovery scan verified that Stremio 2D 2.1.5 handled all five probe requests and showed an active Stremio window. Board had the same structural inventory as the launcher, while Discover, Library, Search and the detail probe produced different inventories. Search and detail exposed the public sample title Friends. All pages through Search exposed a unique editable control with Set text and IME Enter but no recognised Search label or resource ID. The scan observed click and scroll actions but did not exercise title selection or playback.
+
+Regular Stremio search now sends the encoded query through the same fixed package-scoped link dispatcher as discovery, with the existing permission checks. The original native UI route remains available if no matching link handler accepts the request. On the linked route, confirming the requested text in the unique safe editor and seeing an exact result title are separate checks. An exact result can be reported as visible for search without a click target. Playback continues to require a safe action and independent player evidence. The acceptance sweep uses the same search path. Verify with a fresh title, such as Breaking Bad or Friends, on the headset.
+
 ## v0.12.8 Stremio action discovery
 
 **Checks → Discover Stremio actions** inventories UI controls exposed by the exact installed Stremio package. It selects the existing launcher, which prefers Stremio 2D, and tries Stremio's documented Board, Discover, Library, Search and title-detail routes through package-scoped Android intents. The search and detail probes use the public sample Friends. The scanner reads enabled accessibility node roles, known control labels, matching-package resource IDs and action IDs. It does not invoke accessibility actions, install add-ons, start playback or export free-form labels from the app. It stops on cancellation, screen-off, a permission change, active-app loss or a protected form. A time or traversal limit can produce a partial report.

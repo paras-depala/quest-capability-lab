@@ -1,14 +1,24 @@
 package dev.quest.assistant
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
 internal enum class StremioPage(val path: String?) {
     LAUNCHER(null),
     BOARD("/board"),
     DISCOVER("/discover"),
     LIBRARY("/library"),
-    SEARCH("/search?search=Friends"),
+    SEARCH("/search"),
     TITLE("/detail/series/tt0108778");
 
-    val uri: String? get() = path?.let { "stremio://"+it }
+    fun uri(query: String? = null): String? {
+        val destination = path ?: return null
+        if (this != SEARCH) return "stremio://"+destination
+        val title = query?.takeIf { it.length in 2..160 && it.isNotBlank() && it.none(Char::isISOControl) }
+            ?: return null
+        val encoded = URLEncoder.encode(title, StandardCharsets.UTF_8).replace("+", "%20")
+        return "stremio://"+destination+"?search="+encoded
+    }
 }
 
 internal object StremioDiscoveryMetadata {
