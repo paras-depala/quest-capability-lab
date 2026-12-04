@@ -1,7 +1,7 @@
 name: Test Quest MCP
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/quest-acceptance-bridge-ci']
     paths: ['quest-mcp/**', '.github/workflows/test-quest-mcp.yml']
   workflow_dispatch:
 permissions:
