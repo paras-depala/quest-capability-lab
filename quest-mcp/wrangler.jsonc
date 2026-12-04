@@ -35,5 +35,6 @@
         "BridgeState"
       ]
     }
-  ]
+  ],
+  "keep_vars": true
 }

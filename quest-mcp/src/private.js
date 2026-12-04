@@ -8,8 +8,23 @@ const META=BASE+"/.well-known/oauth-protected-resource/device-mcp";
 const CLIENT="quest-assistant-chatgpt";
 const REDIRECT="https://chatgpt.com/connector_platform_oauth_redirect";
 const SCOPE="quest.control";
-const secretOK=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s);
-const configured=e=>[e.OWNER_KEY,e.DEVICE_KEY,e.OAUTH_CLIENT_SECRET].every(secretOK)&&new Set([e.OWNER_KEY,e.DEVICE_KEY,e.OAUTH_CLIENT_SECRET]).size===3;
+const secretOK=s=>typeof s==="string"&&s.length===43&&/^[A-Za-z0-9_-]{43}$/.test(s);
+const requiredKeys=["OWNER_KEY","DEVICE_KEY","OAUTH_CLIENT_SECRET"];
+// Report only fixed diagnostic categories. Never return values, lengths, prefixes,
+// hashes, arbitrary environment names or other credentials.
+function configurationStatus(e){
+  const checks={};
+  for(const name of requiredKeys){
+    const value=e[name];
+    checks[name]=value===undefined||value===null||value===""?"missing":
+      typeof value!=="string"?"not_string_binding":
+      !secretOK(value)?"invalid_format":"valid";
+  }
+  const valid=requiredKeys.every(name=>checks[name]==="valid");
+  const distinct=valid?new Set(requiredKeys.map(name=>e[name])).size===3:null;
+  const binding=typeof e.PRIVATE_BRIDGE?.get==="function"&&typeof e.PRIVATE_BRIDGE?.idFromName==="function"?"present":"missing";
+  return {configured:valid&&distinct===true&&binding==="present",checks,distinct,privateBridgeBinding:binding};
+}
 const json=(v,status=200,extra={})=>Response.json(v,{status,headers:{"Cache-Control":"no-store",...extra}});
 const fail=(error,status=400)=>json({error},status);
 const bearer=r=>r.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1]??"";
@@ -146,7 +161,14 @@ export async function privateFetch(request,e){
   if(path==="/setup"&&request.method==="GET")return setupPage();
   if(path==="/.well-known/oauth-protected-resource/device-mcp"||path==="/.well-known/oauth-protected-resource")return json(resourceMetadata);
   if(path==="/.well-known/oauth-authorization-server")return json(authMetadata);
-  if(!configured(e))return fail("private_bridge_not_configured",503);
+  const config=configurationStatus(e);
+  if(!config.configured){
+    // The browser's unauthenticated GET is the only diagnostic surface. All
+    // protected operations still fail closed with the existing generic error.
+    if(path==="/device-mcp"&&request.method==="GET")
+      return json({error:"private_bridge_not_configured",diagnosticVersion:"0.3.1",...config},503);
+    return fail("private_bridge_not_configured",503);
+  }
   try{
     if(path==="/oauth/authorize")return await authorize(request,e,url);
     if(path==="/oauth/token")return await token(request,e);

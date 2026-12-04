@@ -58,3 +58,34 @@ test("browser owner consent, PKCE and client secret required; resource-bound gra
   assert.equal((await form("/oauth/token",refresh)).status,400);
   assert.equal((await call("/device-mcp",{headers:{Authorization:"Bearer "+tokens.access_token}})).status,401);
 });
+
+test("configuration diagnostic identifies invalid or missing bindings without returning any secret material",async()=>{
+  const {env,call}=fixture();
+  const original=env.OAUTH_CLIENT_SECRET;
+  const device=env.DEVICE_KEY;
+  env.OWNER_KEY="invalid-format-example";
+  delete env.OAUTH_CLIENT_SECRET;
+  const response=await call("/device-mcp");
+  assert.equal(response.status,503);
+  const result=await response.json();
+  assert.equal(result.diagnosticVersion,"0.3.1");
+  assert.deepEqual(result.checks,{OWNER_KEY:"invalid_format",DEVICE_KEY:"valid",OAUTH_CLIENT_SECRET:"missing"});
+  assert.equal(result.distinct,null);
+  assert.equal(result.privateBridgeBinding,"present");
+  assert.equal(result.configured,false);
+  const serialized=JSON.stringify(result);
+  for(const value of [original,device,env.OWNER_KEY])assert.equal(serialized.includes(value),false);
+  const post=await call("/device-mcp",{method:"POST",body:"{}"});
+  assert.deepEqual(await post.json(),{error:"private_bridge_not_configured"});
+  env.OWNER_KEY=device;
+  env.OAUTH_CLIENT_SECRET=original;
+  const duplicate=await (await call("/device-mcp")).json();
+  assert.equal(duplicate.distinct,false);
+  assert.equal(duplicate.configured,false);
+  env.OWNER_KEY=code()+"\n";
+  assert.equal((await (await call("/device-mcp")).json()).checks.OWNER_KEY,"invalid_format");
+  env.OWNER_KEY=code();
+  delete env.PRIVATE_BRIDGE;
+  assert.equal((await (await call("/device-mcp")).json()).privateBridgeBinding,"missing");
+  assert.equal((await call("/device-mcp")).status,503);
+});
