@@ -32,6 +32,14 @@ internal class InstalledApps(private val activity:Activity){
         return found
     }
 
+    fun mediaTarget(app:MediaApp):AppTarget? {
+        // The app family and package priority are fixed, not supplied by a model.
+        for(pkg in app.packages){
+            val match=InstalledAppSearch.select(visibleTargets(pkg),pkg).unique
+            if(match!=null&&match.packageName==pkg)return match
+        }
+        return null
+    }
     fun find(query:String,scope:AppActionScope):ActionResult{
         val matches=InstalledAppSearch.select(visibleTargets(),query)
         scope.remember(matches)

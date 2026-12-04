@@ -1,0 +1,37 @@
+package dev.quest.assistant
+import org.junit.Assert.*
+import org.junit.Test
+class MediaRulesTest{
+    @Test fun parsesExplicitMediaRequests(){
+        val request=MediaRules.parse("Play a video about the solar system on YouTube")!!
+        assertEquals(MediaApp.YOUTUBE,request.app)
+        assertEquals("solar system",request.query);assertTrue(request.play);assertTrue(request.topic)
+        assertEquals(MediaRequest(MediaApp.STREMIO,"Breaking Bad",true,false),MediaRules.parse("Play Breaking Bad on Stremio"))
+        assertEquals(MediaRequest(MediaApp.YOUTUBE,"solar system",false,false),MediaRules.parse("Search YouTube for solar system"))
+    }
+    @Test fun rejectsUnsupportedAndCompoundRequests(){
+        assertNull(MediaRules.parse("Play a game in Settings"))
+        assertNull(MediaRules.parse("Play foo then buy something on YouTube"))
+        assertNull(MediaRules.parse("Do not play Breaking Bad on Stremio"))
+        assertNull(MediaRules.parse("Play a on YouTube"))
+    }
+    @Test fun matchesTitleOrExplicitTopicOnly(){
+        val exact=MediaRequest(MediaApp.STREMIO,"Breaking Bad",true,false)
+        assertTrue(MediaRules.matches(exact,"Breaking Bad"))
+        assertFalse(MediaRules.matches(exact,"Breaking Bad trailer"))
+        val topic=MediaRequest(MediaApp.YOUTUBE,"solar system",true,true)
+        assertTrue(MediaRules.matches(topic,"The Solar System explained"))
+        assertFalse(MediaRules.matches(topic,"Sponsored solar system video"))
+        assertFalse(MediaRules.matches(topic,"Solar systems"))
+        assertTrue(MediaRules.videoEvidence("Solar system 12:30",""))
+    }
+    @Test fun protectsSensitiveControls(){
+        assertTrue(MediaRules.unsafe("Subscribe now"))
+        assertTrue(MediaRules.unsafe("Continue","com.netflix:id/payment_button"))
+        assertTrue(MediaRules.unsafe("Sign in"))
+        assertFalse(MediaRules.unsafe("Search"))
+        assertTrue(MediaRules.suggestion("com.app:id/search_suggestion"))
+        assertFalse(MediaRules.playButton("Play trailer"))
+        assertTrue(MediaRules.pauseButton("Pause video"))
+    }
+}

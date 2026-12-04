@@ -1,0 +1,262 @@
+package dev.quest.assistant
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+
+/** Process-local rendezvous. Only explicit, locally approved media requests arm
+ * the service. No background reading, screenshots, arbitrary gestures or model input. */
+internal object MediaNavigation{
+    private var service:MediaNavigationService?=null
+    fun attach(value:MediaNavigationService){service=value}
+    fun detach(value:MediaNavigationService){if(service===value)service=null}
+    fun available()=service!=null
+    fun start(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
+              complete:(String)->Unit):Boolean =
+        service?.begin(request,target,permitted,status,complete)==true
+    fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}
+}
+
+/** Android's OS-approved accessibility service. Only the selected native media
+ * app's active-window nodes are read, and only for a bounded task. */
+class MediaNavigationService:AccessibilityService(){
+    private enum class Stage{SEARCH,ENTER,SUBMIT,RESULT,PLAYER,VERIFY}
+    private data class Task(
+        val request:MediaRequest,val target:String,val permitted:()->Boolean,
+        val status:(String)->Unit,val complete:(String)->Unit,val deadline:Long,
+        var stage:Stage=Stage.SEARCH,var stageAt:Long=SystemClock.elapsedRealtime(),
+        var actions:Int=0,var activeSeen:Boolean=false,var missingSince:Long=0L,
+        var openedSearch:Boolean=false,var selected:Boolean=false,var fingerprint:Int=0,
+        var waitUntil:Long=0L,var selectedTitle:String=""
+    )
+    private data class Node(val info:AccessibilityNodeInfo,val text:String,val description:String,val hint:String,val id:String){
+        val label get()=text.ifBlank{description}.ifBlank{hint}
+        val labels get()=listOf(text,description,hint).filter{it.isNotBlank()}
+        val safe get()=!info.isPassword&&!MediaRules.unsafe(labels.joinToString(" "),id)
+    }
+    private val ui=Handler(Looper.getMainLooper())
+    private var task:Task?=null
+    private val tick=Runnable{step()}
+    override fun onServiceConnected(){
+        super.onServiceConnected()
+        MediaNavigation.attach(this)
+        filter(null)
+    }
+    private fun filter(target:String?){
+        // A nonempty package filter is retained even while idle. The idle
+        // service consumes no events or node content.
+        runCatching{
+            val info=serviceInfo
+            info.packageNames=arrayOf(target?:packageName)
+            info.eventTypes=if(target==null)0 else AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            info.feedbackType=AccessibilityServiceInfo.FEEDBACK_GENERIC
+            info.flags=AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            info.notificationTimeout=150L
+            serviceInfo=info
+        }
+    }
+    internal fun begin(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
+                       complete:(String)->Unit):Boolean{
+        if(task!=null||target !in request.app.packages||!permitted())return false
+        task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+75_000L)
+        filter(target)
+        status("Media navigation: waiting for "+request.app.title+" to become active.")
+        ui.postDelayed(tick,900L)
+        return true
+    }
+    override fun onAccessibilityEvent(event:AccessibilityEvent?){
+        // No event text, extras or source data is collected. Polling only
+        // occurs during the single armed task and only against its app.
+    }
+    override fun onInterrupt(){cancelTask("Android interrupted media navigation.")}
+    override fun onUnbind(intent:android.content.Intent?):Boolean{
+        cancelTask("Media accessibility access was disconnected.");MediaNavigation.detach(this)
+        return super.onUnbind(intent)
+    }
+    override fun onDestroy(){
+        cancelTask("Media accessibility access ended.");MediaNavigation.detach(this);super.onDestroy()
+    }
+    internal fun cancelTask(reason:String){
+        val t=task?:return
+        task=null;ui.removeCallbacks(tick);filter(null)
+        t.complete(reason)
+    }
+    private fun move(t:Task,stage:Stage,detail:String,delay:Long=700L){
+        t.stage=stage;t.stageAt=SystemClock.elapsedRealtime();t.waitUntil=t.stageAt+delay
+        t.status("Media navigation: "+detail)
+    }
+    private fun collect(root:AccessibilityNodeInfo,target:String):List<Node>{
+        val result=mutableListOf<Node>()
+        val queue=java.util.ArrayDeque<Pair<AccessibilityNodeInfo,Int>>()
+        queue.add(root to 0)
+        var inspected=0
+        while(queue.isNotEmpty()&&inspected<320){
+            val (node,depth)=queue.removeFirst();inspected++
+            if(node.packageName?.toString()!=target||!node.isVisibleToUser)continue
+            // Password fields are detected but their text is never read.
+            val password=node.isPassword
+            val text=if(password||node.isEditable&&!node.isFocused)"" else node.text?.toString().orEmpty().take(240)
+            val description=if(password)"" else node.contentDescription?.toString().orEmpty().take(240)
+            val hint=if(password)"" else node.hintText?.toString().orEmpty().take(160)
+            result.add(Node(node,text,description,hint,node.viewIdResourceName.orEmpty().take(160)))
+            if(depth<14){
+                for(j in 0 until minOf(node.childCount,60)){
+                    if(queue.size+inspected>=320)break
+                    node.getChild(j,0)?.let{queue.add(it to depth+1)}
+                }
+            }
+        }
+        return result
+    }
+    private fun supports(node:AccessibilityNodeInfo,id:Int)=node.actionList.any{it.id==id}
+    private fun eligible(node:AccessibilityNodeInfo,t:Task)=node.packageName?.toString()==t.target&&
+        node.isVisibleToUser&&node.isEnabled&&!node.isPassword&&
+        !MediaRules.unsafe(node.text?.toString().orEmpty()+" "+node.contentDescription?.toString().orEmpty(),node.viewIdResourceName.orEmpty())
+    private fun clickTarget(n:Node,t:Task):AccessibilityNodeInfo? {
+        if(!n.safe||!n.info.isEnabled)return null
+        var current:AccessibilityNodeInfo?=n.info
+        repeat(4){
+            val node=current?:return null
+            if(!eligible(node,t)||node.isEditable)return null
+            if(supports(node,AccessibilityNodeInfo.ACTION_CLICK)&&node.isClickable)return node
+            current=node.getParent(0)
+        }
+        return null
+    }
+    private fun unique(nodes:List<Node>,t:Task):AccessibilityNodeInfo?=
+        nodes.mapNotNull{clickTarget(it,t)}.distinct().singleOrNull()
+    private fun guard(t:Task,node:AccessibilityNodeInfo):Boolean{
+        if(task!==t||!t.permitted()||SystemClock.elapsedRealtime()>=t.deadline||t.actions>=7)return false
+        if(!eligible(node,t))return false
+        // Recheck the active app and exact window immediately before any effect.
+        val active=getRootInActiveWindow(0)?:return false
+        return active.packageName?.toString()==t.target&&active.windowId==node.windowId
+    }
+    private fun act(t:Task,node:AccessibilityNodeInfo,action:Int,args:Bundle?=null):Boolean{
+        if(!guard(t,node)||!supports(node,action)){cancelTask("Media action not dispatched: target, consent or control changed.");return false}
+        t.actions++
+        val ok=if(args==null)node.performAction(action) else node.performAction(action,args)
+        if(!ok)cancelTask("Android rejected the media control. No automatic retry was attempted.")
+        return ok
+    }
+    private fun editor(nodes:List<Node>,t:Task):Node? {
+        val inputs=nodes.filter{it.safe&&it.info.isEnabled&&it.info.isEditable&&supports(it.info,AccessibilityNodeInfo.ACTION_SET_TEXT)}
+        val identified=inputs.filter{MediaRules.searchField(it.hint+" "+it.description,it.id)}
+        return when{
+            identified.size==1->identified.single()
+            identified.isNotEmpty()->identified.filter{it.info.isFocused}.singleOrNull()
+            t.openedSearch->inputs.filter{it.info.isFocused}.singleOrNull()
+            else->null
+        }
+    }
+    private fun matchingResults(nodes:List<Node>,t:Task):List<Pair<Node,AccessibilityNodeInfo>>{
+        val candidates=nodes.filter{n->n.safe&&!n.info.isEditable&&!MediaRules.suggestion(n.id)&&
+            n.labels.any{MediaRules.matches(t.request,it)}&&
+            (!t.request.topic||MediaRules.videoEvidence(n.labels.joinToString(" "),n.id))}
+        return candidates.mapNotNull{n->clickTarget(n,t)?.let{n to it}}
+            .distinctBy{it.second}
+    }
+    private fun fingerprint(nodes:List<Node>):Int=nodes.fold(1){hash,n->31*hash+(n.id+"|"+n.label).hashCode()}
+    private fun step(){
+        val t=task?:return
+        val now=SystemClock.elapsedRealtime()
+        if(!t.permitted()){cancelTask("Media navigation ended: session permission changed.");return}
+        if(now>=t.deadline){cancelTask("Media navigation timed out at "+t.stage.name.lowercase()+". No further actions were taken.");return}
+        try{
+            val root=getRootInActiveWindow(0)
+            if(root==null||root.packageName?.toString()!=t.target){
+                if(t.activeSeen){
+                    if(t.missingSince==0L)t.missingSince=now
+                    if(now-t.missingSince>2500L){cancelTask("Media navigation stopped because the selected app lost focus.");return}
+                }else if(now>t.deadline-55_000L){
+                    cancelTask("No active accessible "+t.request.app.title+" window was exposed. Open/focus its 2D window and try again.");return
+                }
+            }else{
+                t.activeSeen=true;t.missingSince=0L
+                if(now>=t.waitUntil){
+                    val nodes=collect(root,t.target)
+                    if(nodes.any{it.info.isPassword||it.info.isEditable&&MediaRules.unsafe(it.hint+" "+it.description,it.id)}){
+                        cancelTask("Stopped at a protected or account-related form. Complete it yourself if appropriate.");return
+                    }
+                    if(nodes.isNotEmpty())advance(t,nodes,now)
+                }
+            }
+        }catch(_:Exception){cancelTask("The app interface could not be inspected or controlled. No fallback input was attempted.");return}
+        if(task===t)ui.postDelayed(tick,650L)
+    }
+    private fun advance(t:Task,nodes:List<Node>,now:Long){
+        when(t.stage){
+            Stage.SEARCH->{
+                if(editor(nodes,t)!=null){move(t,Stage.ENTER,"search field found.",0);return}
+                val button=unique(nodes.filter{it.safe&&it.labels.any(MediaRules::searchButton)},t)
+                if(button!=null&&act(t,button,AccessibilityNodeInfo.ACTION_CLICK)){
+                    t.openedSearch=true;move(t,Stage.ENTER,"search opened.")
+                }
+            }
+            Stage.ENTER->{
+                val field=editor(nodes,t)?:return
+                if(field.info.text?.toString()==t.request.query){move(t,Stage.SUBMIT,"query present.",0);return}
+                val args=Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,t.request.query)}
+                if(act(t,field.info,AccessibilityNodeInfo.ACTION_SET_TEXT,args))
+                    move(t,Stage.SUBMIT,"search text entered.")
+            }
+            Stage.SUBMIT->{
+                val field=editor(nodes,t)
+                if(field!=null&&field.info.text?.toString()!=t.request.query)return
+                val enter=AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+                if(field!=null&&supports(field.info,enter)){
+                    if(act(t,field.info,enter))move(t,Stage.RESULT,"search submitted.",1200)
+                    return
+                }
+                val button=unique(nodes.filter{it.safe&&!it.info.isEditable&&it.labels.any(MediaRules::searchButton)},t)
+                if(field!=null&&button!=null){
+                    if(act(t,button,AccessibilityNodeInfo.ACTION_CLICK))move(t,Stage.RESULT,"search submitted.",1200)
+                    return
+                }
+                // Some apps update results as the query is entered.
+                if(now-t.stageAt>=1400L&&matchingResults(nodes,t).isNotEmpty())move(t,Stage.RESULT,"matching search results visible.",0)
+                else if(now-t.stageAt>8_000L)cancelTask("Search text entered, but no safe submit control or matching result was exposed. Use the app's search button manually.")
+            }
+            Stage.RESULT->{
+                val matches=matchingResults(nodes,t)
+                if(!t.request.play){
+                    if(matches.isNotEmpty())cancelTask("Search completed. Matching results are visible in "+t.request.app.title+".")
+                    else if(now-t.stageAt>15_000L)cancelTask("Search was submitted; matching results could not be independently verified.")
+                    return
+                }
+                val selected=if(t.request.topic)matches.firstOrNull() else matches.singleOrNull()
+                if(selected==null){
+                    if(now-t.stageAt>15_000L)cancelTask(if(matches.size>1)"More than one matching result. Choose a specific title in the app." else "No safe matching result was exposed. No result was selected.")
+                    return
+                }
+                t.fingerprint=fingerprint(nodes)
+                if(act(t,selected.second,AccessibilityNodeInfo.ACTION_CLICK)){
+                    t.selected=true
+                    t.selectedTitle=selected.first.label
+                    move(t,Stage.PLAYER,"matching result selected.",1700)
+                }
+            }
+            Stage.PLAYER,Stage.VERIFY->{
+                val changed=fingerprint(nodes)!=t.fingerprint
+                val pausedControl=nodes.any{it.safe&&it.info.isEnabled&&it.labels.any(MediaRules::pauseButton)&&clickTarget(it,t)!=null}
+                if(changed&&pausedControl){
+                    cancelTask("The requested result was selected and the player now exposes a Pause control. Playback appears to have started.");return
+                }
+                if(t.stage==Stage.PLAYER&&changed){
+                    val titlePresent=nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
+                    val play=if(titlePresent)unique(nodes.filter{it.safe&&it.labels.any(MediaRules::playButton)},t) else null
+                    if(play!=null&&act(t,play,AccessibilityNodeInfo.ACTION_CLICK)){
+                        move(t,Stage.VERIFY,"Play requested; checking player state.",1600);return
+                    }
+                }
+                if(now-t.stageAt>15_000L)cancelTask(if(t.stage==Stage.VERIFY)"Play was requested, but playback could not be independently verified." else "The matching result was opened, but a safe Play control or playback state was not exposed. Continue in the app.")
+            }
+        }
+    }
+}

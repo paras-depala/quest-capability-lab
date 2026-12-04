@@ -272,6 +272,7 @@ internal object AssistantSession {
     }
     fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){setVoiceMode(allowed)}
     fun endOperationalSession(){
+        MediaNavigation.stop("Media navigation ended with the session.")
         VisionCapture.clear()
         app.stopService(android.content.Intent(app,VisionCaptureService::class.java))
         LocalWirelessAdb.disconnect()
@@ -379,6 +380,44 @@ internal object AssistantSession {
     }
     fun clearHistory(){deleteConversation(activeThread)}
     fun operationToken():Long=operation
+
+    /** No inference request for literal native media commands. The service
+     * is scoped to one selected package and one approved, bounded task. */
+    fun startMedia(prompt:String,request:MediaRequest,target:AppTarget,launch:()->ActionResult):Boolean{
+        if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||
+            !MediaNavigation.available()||target.packageName !in request.app.packages)return false
+        val epoch=nativePermissionEpoch
+        val currentAccount=account?.id
+        val currentThread=activeThread
+        val attempt=++operation
+        val persona=mode
+        busy=true;pendingPrompt=prompt;draftAnswer="";status="Starting local media navigation…";changed()
+        val permitted={attempt==operation&&policy!=null&&nativeToolsAllowed&&installedAppsAllowed&&
+            nativePermissionEpoch==epoch&&account?.id==currentAccount&&activeThread==currentThread&&busy}
+        val started=MediaNavigation.start(request,target.packageName,permitted,{detail->
+            if(attempt==operation)notice(detail)
+        }){answer->
+            if(attempt==operation){
+                busy=false;pendingPrompt="";draftAnswer=""
+                val rows=JSONArray()
+                for(k in 0 until history.length())rows.put(history.get(k))
+                rows.put(JSONObject().put("role","user").put("content",prompt))
+                rows.put(JSONObject().put("role","assistant").put("avatar",persona).put("content",answer))
+                history=rows;lastReply=answer;lastReplyCancelled=false;replySerial++
+                if(activeThread.isBlank()||!threads.has(activeThread))activeThread=createThread()
+                val thread=threads.getJSONObject(activeThread)
+                thread.put("messages",rows).put("updated",System.currentTimeMillis())
+                if(thread.optString("title")=="New conversation")thread.put("title",titleFor(rows))
+                if(retainHistory)runCatching{saveThreads()}
+                notice(answer+" (Local media navigation; no model/API request.)")
+            }
+        }
+        if(!started){busy=false;pendingPrompt="";notice("Media navigation could not start. Check the accessibility service.");return false}
+        val actual=try{launch()}catch(_:Exception){ActionResult("failed","Android rejected the media app launch.")}
+        if(!actual.successful)MediaNavigation.stop(actual.detail)
+        return true
+    }
+
     fun send(text:String,nativeExecutor:NativeExecutor?=null,shellReady:Boolean=false,forceApproval:Boolean=false,vision:ByteArray?=null):Boolean {
         val prompt=text.trim()
         if(busy||prompt.isBlank()||prompt.length>24_000)return false
@@ -462,6 +501,7 @@ internal object AssistantSession {
         return true
     }
     fun cancel(){
+        MediaNavigation.stop()
         cancelAuthRequested=true
         auth?.cancel()
         stop?.set(true);client.cancelResponse()

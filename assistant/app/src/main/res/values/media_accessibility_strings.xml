@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_accessibility_label">Quest Assistant media navigation</string>
+    <string name="media_accessibility_description">Optional local search and playback navigation in supported media apps, only for your explicit request. No background observation, screenshots, passwords, purchases or cloud upload of app contents.</string>
+</resources>

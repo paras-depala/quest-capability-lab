@@ -31,6 +31,7 @@ class PanelActivity : Activity() {
     private lateinit var shellControl:PrivilegedAppControl
     private lateinit var shellButton:Button
     private lateinit var visionButton:Button
+    private lateinit var mediaButton:Button
     private var visionTicket=-1L
     private var visionDialog:AlertDialog?=null
     private val visionRequestCode=71
@@ -253,7 +254,8 @@ class PanelActivity : Activity() {
         row(root,nativeButton,bridgeButton)
         shellButton=action("Device control: Connect"){showShellControl()}.apply{contentDescription="Device control"}
         visionButton=action("Vision: capture"){openVision()}.apply{contentDescription="Vision"}
-        row(root,shellButton,visionButton)
+        mediaButton=action("Media navigation"){showMediaSetup()}.apply{contentDescription="Media navigation"}
+        row(root,shellButton,visionButton,mediaButton)
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
         row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
@@ -404,6 +406,8 @@ class PanelActivity : Activity() {
             else->"Vision: capture"
         }
         visionButton.isEnabled=!session.busy
+        mediaButton.text=if(MediaNavigation.available())"Media: ready" else "Media: setup"
+        mediaButton.isEnabled=!session.busy
         val profile=session.account
         val model=session.models.firstOrNull{it.id==session.selectedModel}?.title ?: "No model selected"
         accountLine.text=(profile?.label ?: "Not connected")+" · "+model+" · "+session.effort+"\n"+session.connectionStep()
@@ -502,12 +506,57 @@ class PanelActivity : Activity() {
             }
         }
     }
+    private fun showMediaSetup(){
+        if(!foreground||session.busy)return
+        stopListening()
+        val message=if(MediaNavigation.available())"The Android media navigation service is connected. Try 'Search YouTube for solar system', 'Play a video about the solar system on YouTube', or 'Play Breaking Bad on Stremio'. Native Netflix is supported only if installed and accessible; browser Netflix and VR surfaces without accessibility nodes are not supported yet."
+            else "Enable Quest Assistant media navigation in Android Accessibility settings yourself. This optional service reads only the active supported media app during a requested search/play task; it does not read pairing codes, passwords, other apps, or send screen contents online. No ADB or paid API is used. If Horizon OS does not expose or permit the service, this feature is unavailable."
+        val d=AlertDialog.Builder(this).setTitle("Media navigation").setMessage(message)
+            .setNegativeButton("Close",null)
+            .setPositiveButton("Open Accessibility settings"){_,_->
+                try{
+                    val intent=Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).setPackage("com.android.settings")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+                    val info=packageManager.resolveActivity(intent,PackageManager.ResolveInfoFlags.of(0L))?.activityInfo
+                    if(info?.packageName!="com.android.settings"||!info.exported)error("Settings not available")
+                    startActivity(intent)
+                }catch(_:Exception){session.report("Horizon OS does not expose Android Accessibility settings through this shortcut. No permission bypass was attempted.")}
+            }.create()
+        owned(d)
+    }
+    private fun requestMedia(text:String,request:MediaRequest){
+        if(!foreground||session.busy)return
+        if(!session.nativeToolsAllowed||!session.installedAppsAllowed){
+            session.report("Enable native tools and installed-app tools in Permissions first.");sessionSettings(false);return
+        }
+        if(!MediaNavigation.available()){showMediaSetup();return}
+        val apps=InstalledApps(this)
+        val target=apps.mediaTarget(request.app)
+        if(target==null){session.report("A supported native "+request.app.title+" package was not found. Browser playback is not supported by this pilot.");return}
+        val submit={
+            if(foreground&&!session.busy&&session.nativeToolsAllowed&&session.installedAppsAllowed){
+                voiceNav.suspendAudio();stopReplySpeech()
+                lastSubmittedPrompt=text
+                if(!session.startMedia(text,request,target){apps.launch(target)})lastSubmittedPrompt=""
+            }
+        }
+        if(session.allActionsPreauthorized&&!force.isChecked)submit()
+        else{
+            val d=AlertDialog.Builder(this).setTitle("Approve media navigation?")
+                .setMessage("Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"? Only its visible media controls will be used. No payments or account changes.")
+                .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
+            submitDialog=d
+            d.setOnDismissListener{voiceApprovals.stopFor(d);if(submitDialog===d)submitDialog=null}
+            voiceApprovals.show(d,"Approve this local media search or playback task.",{foreground&&!session.busy},{d.dismiss();session.cancel()})
+        }
+    }
     private fun requestSend(){
         val text=composer.text.toString().trim()
         if(text.isBlank())return
         if(session.busy||submitDialog!=null)return
         if(bridge.hasPendingApproval()){session.report("Resolve the pending MCP approval first.");return}
         if(session.policy==null){sessionSettings(true);return}
+        MediaRules.parse(text)?.let{requestMedia(text,it);return}
         if(!session.canChat()){
             session.report("To send, use the setup button above: "+session.connectionStep()+". Your draft is still here.")
             return
@@ -764,6 +813,7 @@ class PanelActivity : Activity() {
                 "menu","navigation"->{if(sidebar==null)navigationDialog()else session.report("Navigation is visible.");return true}
                 "settings","avatar settings"->{if(!session.busy)settings();return true}
                 "permissions","session permissions"->{if(!session.busy)sessionSettings(false);return true}
+                "media","media navigation","media setup"->{if(!session.busy)showMediaSetup();return true}
                 "new chat","new conversation"->{session.newConversation();return true}
                 "chat","chat avatar"->{session.selectMode("Chat");return true}
                 "work","work avatar"->{session.selectMode("Work");return true}

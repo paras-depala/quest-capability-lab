@@ -1,0 +1,49 @@
+package dev.quest.assistant
+
+import java.util.Locale
+
+internal enum class MediaApp(val title:String,val packages:List<String>){
+    YOUTUBE("YouTube",listOf("com.google.android.youtube.vr","com.google.android.youtube","com.google.android.youtube.tv")),
+    STREMIO("Stremio",listOf("com.stremio.one","com.stremio.one.tv")),
+    NETFLIX("Netflix",listOf("com.netflix.mediaclient","com.netflix.ninja"))
+}
+internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean)
+internal object MediaRules{
+    private val commands=Regex("""^(?:please\s+)?(play|find|search\s+for)\s+(.+?)\s+(?:on|in)\s+(youtube|stremio|netflix)[.!]?$""",RegexOption.IGNORE_CASE)
+    private val search=Regex("""^(?:please\s+)?search\s+(youtube|stremio|netflix)\s+for\s+(.+?)[.!]?$""",RegexOption.IGNORE_CASE)
+    private val topic=Regex("""^(?:a\s+)?(?:video|film|movie)\s+about\s+(?:the\s+)?(.+)$""",RegexOption.IGNORE_CASE)
+    fun normalized(s:String)=s.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+""")," ").trim()
+    fun parse(text:String):MediaRequest?{
+        val cleaned=text.trim()
+        val first=commands.matchEntire(cleaned)
+        val second=if(first==null)search.matchEntire(cleaned) else null
+        if(first==null&&second==null)return null
+        val verb=first?.groupValues?.get(1)?.lowercase(Locale.ROOT)?:"search"
+        val appName=first?.groupValues?.get(3)?:second!!.groupValues[1]
+        val app=MediaApp.entries.firstOrNull{it.title.equals(appName,true)}?:return null
+        val raw=(first?.groupValues?.get(2)?:second!!.groupValues[2]).trim()
+        val about=if(app==MediaApp.YOUTUBE)topic.matchEntire(raw) else null
+        val query=(about?.groupValues?.get(1)?:raw).trim().trim('"').trim()
+        if(query.length !in 2..160||query.any{it.isISOControl()}||normalized(query).isBlank())return null
+        // Do not interpret compound tasks or account/payment commands as media titles.
+        if(Regex("""\b(?:then|and then|after that)\b""",RegexOption.IGNORE_CASE).containsMatchIn(query))return null
+        return MediaRequest(app,query,verb=="play",about!=null)
+    }
+    private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payment|billing|credit card|debit card|purchase|buy|rent|subscribe|subscription|upgrade|free trial|confirm purchase|checkout|donate|join membership|sponsored|advertisement|ad choices)\b""")
+    fun unsafe(label:String,id:String="")=sensitive.containsMatchIn(normalized(label+" "+id))
+    fun searchButton(label:String)=normalized(label) in setOf("search","search videos","search movies","search for videos","search for movies","search titles","search youtube","search stremio","search netflix","open search")
+    fun searchField(label:String,id:String)=normalized(label).split(' ').contains("search")||
+        normalized(id).split(' ').any{it=="search"||it=="searchbox"||it=="searchquery"||it=="searchbar"}
+    fun playButton(label:String)=normalized(label) in setOf("play","play movie","play video","watch","watch now","resume playback","resume")
+    fun pauseButton(label:String)=normalized(label) in setOf("pause","pause video","pause playback")
+    fun suggestion(id:String)=Regex("""\b(?:suggestion|suggestions|autocomplete|history|recent|query suggestion)\b""").containsMatchIn(normalized(id))
+    fun matches(request:MediaRequest,label:String):Boolean {
+        if(unsafe(label))return false
+        val q=normalized(request.query);val candidate=normalized(label)
+        if(q.isBlank()||candidate.isBlank())return false
+        return candidate==q||(request.topic&&(" "+candidate+" ").contains(" "+q+" "))
+    }
+    fun videoEvidence(label:String,id:String):Boolean=
+        Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""").containsMatchIn(label)||
+        normalized(id).split(' ').any{it in setOf("video","videos","thumbnail","result","watch")}
+}
