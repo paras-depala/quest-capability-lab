@@ -47,11 +47,11 @@ internal object HeadsetAcceptance {
     val started get() = setup.isNotEmpty()
     private var displayDeadline = 0L
 
-    fun begin(microphone: Boolean, backgroundVoice: Boolean, mediaAccessibility: Boolean) {
+    fun begin(microphone: Boolean, backgroundVoice: Boolean, mediaAccessibility: MediaAccessState) {
         setup = listOf(
             "Microphone permission · " + if (microphone) "Granted" else "Unavailable",
             "Background voice session · " + if (backgroundVoice) "Enabled" else "Off",
-            "Media accessibility service · " + if (mediaAccessibility) "Connected" else "Unavailable"
+            "Media accessibility service · " + mediaAccessibility.label
         )
         observed.clear()
         displayDeadline = 0L

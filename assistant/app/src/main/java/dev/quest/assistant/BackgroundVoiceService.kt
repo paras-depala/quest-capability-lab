@@ -91,7 +91,7 @@ class BackgroundVoiceService : Service() {
                 !permitted() -> finish("Background voice permission ended.")
                 window.expired(now) -> finish("Background voice session expired. Re-enable it in Permissions.")
                 !getSystemService(PowerManager::class.java).isInteractive -> finish("Background voice ended when the screen turned off.")
-                VoiceNavigation.reservesMicrophone() || VisionCapture.capturing() -> yieldToPanel()
+                VoiceNavigation.reservesMicrophone() || VisionCapture.capturing() || session.mediaSettingsOpen -> yieldToPanel()
                 else -> listenInBackground(now)
             }
             if (foreground) ui.postDelayed(this, 200)
@@ -140,7 +140,8 @@ class BackgroundVoiceService : Service() {
         session.microphoneAllowed && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun canListen() = foreground && permitted() && !window.expired(SystemClock.elapsedRealtime()) &&
-        getSystemService(PowerManager::class.java).isInteractive && !VoiceNavigation.reservesMicrophone() && !VisionCapture.capturing()
+        getSystemService(PowerManager::class.java).isInteractive && !VoiceNavigation.reservesMicrophone() &&
+        !VisionCapture.capturing() && !session.mediaSettingsOpen
 
     private fun yieldToPanel() {
         releaseAudio()

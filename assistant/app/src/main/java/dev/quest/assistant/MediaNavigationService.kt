@@ -14,8 +14,15 @@ import android.view.accessibility.AccessibilityNodeInfo
  * the service. No background reading, screenshots, arbitrary gestures or model input. */
 internal object MediaNavigation{
     private var service:MediaNavigationService?=null
-    fun attach(value:MediaNavigationService){service=value}
-    fun detach(value:MediaNavigationService){if(service===value)service=null}
+    fun attach(value:MediaNavigationService){
+        service=value
+        AssistantSession.mediaAccessibilityChanged()
+    }
+    fun detach(value:MediaNavigationService){
+        if(service!==value)return
+        service=null
+        AssistantSession.mediaAccessibilityChanged()
+    }
     fun available()=service!=null
     fun start(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
               complete:(MediaOutcome)->Unit):Boolean =

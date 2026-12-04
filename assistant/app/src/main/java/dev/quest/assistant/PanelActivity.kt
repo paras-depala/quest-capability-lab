@@ -80,6 +80,7 @@ class PanelActivity : Activity() {
     private var exportText:String?=null
     private var sessionDialog:AlertDialog?=null
     private var acceptanceDialog:AlertDialog?=null
+    private var mediaSetupFeedback:String?=null
     private var refreshAcceptanceDialog:(()->Unit)?=null
     private var pendingAcceptanceResults=false
     private val watcher:()->Unit={render()}
@@ -394,6 +395,7 @@ class PanelActivity : Activity() {
         if(::shellControl.isInitialized)shellControl.onResume()
         if(session.policy==null)sessionSettings(true)
         refreshShellStatus()
+        onMediaSetupFocusReturned()
     }
     override fun onPause(){
         visionDialog?.dismiss()
@@ -410,6 +412,7 @@ class PanelActivity : Activity() {
         if(hasFocus&&::voiceNav.isInitialized){
             voiceNav.claim()
             maybeStartBackgroundVoice()
+            onMediaSetupFocusReturned()
             maybeShowAcceptanceResults()
         }
         if(!hasFocus&&BackgroundVoiceService.enabled()&&!VoiceNavigation.reservesMicrophone())
@@ -424,6 +427,14 @@ class PanelActivity : Activity() {
     }
     private fun maybeShowAcceptanceResults(){
         if(pendingAcceptanceResults&&foreground&&hasWindowFocus()&&showAcceptance())pendingAcceptanceResults=false
+    }
+    private fun onMediaSetupFocusReturned(){
+        if(!foreground||(!hasWindowFocus()&&acceptanceDialog?.window?.decorView?.hasWindowFocus()!=true))return
+        session.mediaSettingsVisible(false)
+        if(session.waitingForAcceptanceMedia&&MediaNavigation.available()&&!session.busy&&
+            submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
+            if(session.resumeAcceptanceAfterMediaSetup())acceptanceDialog?.dismiss()
+        }
     }
     private fun render(){
         if(!::titleLine.isInitialized)return
@@ -454,9 +465,11 @@ class PanelActivity : Activity() {
         sendButton.isEnabled=!session.busy
         talkButton.isEnabled=true
         refreshListeningButton()
-        stopButton.isEnabled=session.busy||session.voiceModeActive||replySpeaking||tts?.isSpeaking==true||voiceApprovals.isActive()
+        stopButton.isEnabled=session.busy||session.waitingForAcceptanceMedia||session.voiceModeActive||
+            replySpeaking||tts?.isSpeaking==true||voiceApprovals.isActive()
         updateVoiceLine()
         refreshAcceptanceDialog?.invoke()
+        if(session.waitingForAcceptanceMedia&&MediaNavigation.available())window.decorView.post{onMediaSetupFocusReturned()}
         if(session.replySerial!=observedReply){
             observedReply=session.replySerial
             if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
@@ -549,21 +562,40 @@ class PanelActivity : Activity() {
     }
     private fun showMediaSetup(){
         if(!foreground||session.busy)return
-        stopListening()
-        val message=if(MediaNavigation.available())"The Android media navigation service is connected. Try 'Search YouTube for solar system', 'Play a video about the solar system on YouTube', or 'Play Breaking Bad on Stremio'. Native Netflix is supported only if installed and accessible; browser Netflix and VR surfaces without accessibility nodes are not supported yet."
-            else "Enable Quest Assistant media navigation in Android Accessibility settings yourself. This optional service reads only the active supported media app during a requested search/play task; it does not read pairing codes, passwords, other apps, or send screen contents online. No ADB or paid API is used. If Horizon OS does not expose or permit the service, this feature is unavailable."
-        val d=AlertDialog.Builder(this).setTitle("Media navigation").setMessage(message)
+        val state=MediaAccessibility.state(this)
+        val builder=AlertDialog.Builder(this).setTitle("Media navigation")
+            .setMessage(if(state==MediaAccessState.CONNECTED)
+                "The Android media navigation service is connected. Try “Search YouTube for solar system” or “Play Breaking Bad on Stremio.”"
+                else mediaSetupText(state))
             .setNegativeButton("Close",null)
-            .setPositiveButton("Open Accessibility settings"){_,_->
-                try{
-                    val intent=Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).setPackage("com.android.settings")
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
-                    val info=packageManager.resolveActivity(intent,PackageManager.ResolveInfoFlags.of(0L))?.activityInfo
-                    if(info?.packageName!="com.android.settings"||!info.exported)error("Settings not available")
-                    startActivity(intent)
-                }catch(_:Exception){session.report("Horizon OS does not expose Android Accessibility settings through this shortcut. No permission bypass was attempted.")}
-            }.create()
-        owned(d)
+        if(state!=MediaAccessState.CONNECTED){
+            builder.setNeutralButton("Quest Assistant app info"){_,_->openMediaSystemSettings(MediaAccessibility.SettingsPage.APP_INFO)}
+            builder.setPositiveButton("Accessibility settings"){_,_->openMediaSystemSettings(MediaAccessibility.SettingsPage.ACCESSIBILITY)}
+        }
+        owned(builder.create())
+    }
+    private fun mediaSetupText(state:MediaAccessState)=when(state){
+        MediaAccessState.ENABLED -> "Android reports the service is enabled. Waiting for Android to connect it."
+        else -> state.label+". Enable Quest Assistant media navigation in Android Accessibility. "+
+            "If Android shows Restricted setting, open Quest Assistant app info and select ⋮ → Allow restricted settings if offered. "+
+            "Then return to Accessibility and enable the service."
+    }
+    private fun openMediaSystemSettings(page:MediaAccessibility.SettingsPage):Boolean{
+        if(!foreground||session.busy)return false
+        voiceNav.suspendAudio();stopReplySpeech()
+        session.mediaSettingsVisible(true)
+        BackgroundVoiceService.yieldAudio()
+        mediaSetupFeedback=null
+        if(MediaAccessibility.open(this,page)){
+            refreshAcceptanceDialog?.invoke()
+            return true
+        }
+        session.mediaSettingsVisible(false)
+        val label=if(page==MediaAccessibility.SettingsPage.APP_INFO)"Quest Assistant app info" else "Accessibility settings"
+        val detail="Android could not open "+label+" from this shortcut."
+        mediaSetupFeedback=detail
+        session.report(detail)
+        return false
     }
     private fun mediaTarget(app:MediaApp):Pair<InstalledApps,AppTarget>?{
         if(!foreground||session.busy||submitDialog!=null||bridge.hasPendingApproval())return null
@@ -805,23 +837,46 @@ class PanelActivity : Activity() {
             .setView(ScrollView(this).apply{addView(content)})
             .setNegativeButton("Close",null).create()
         val instructions=label("Run device checks, test a public YouTube video with Pause and Resume, and search once in native Stremio and Netflix where available. The suite saves results on this headset.",14f)
+        val setupDetail=label("",14f,soft)
+        val appInfo=action("Quest Assistant app info"){openMediaSystemSettings(MediaAccessibility.SettingsPage.APP_INFO)}
+        val accessibility=action("Accessibility settings"){openMediaSystemSettings(MediaAccessibility.SettingsPage.ACCESSIBILITY)}
         val start=action("Run automatic checks"){
             if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&!session.busy&&
                 submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
                 stopReplySpeech()
-                dialog.dismiss()
-                if(session.startAcceptanceChecks()&&!HeadsetAcceptance.media.running())showAcceptance()
+                val state=MediaAccessibility.state(this)
+                if(state!=MediaAccessState.CONNECTED&&session.nativeToolsAllowed&&session.installedAppsAllowed){
+                    if(session.queueAcceptanceForMediaSetup()&&state!=MediaAccessState.ENABLED){
+                        if(!openMediaSystemSettings(MediaAccessibility.SettingsPage.APP_INFO))
+                            openMediaSystemSettings(MediaAccessibility.SettingsPage.ACCESSIBILITY)
+                    }
+                }else{
+                    dialog.dismiss()
+                    if(session.startAcceptanceChecks()&&!HeadsetAcceptance.media.running())showAcceptance()
+                }
             }
-        }
+        }.apply{contentDescription="Run automatic checks"}
         val stop=action("Stop automatic checks"){stopEverything()}
         val report=label("")
-        listOf(instructions,start,stop,report).forEach{content.addView(it)}
+        listOf(instructions,setupDetail,appInfo,accessibility,start,stop,report).forEach{content.addView(it)}
         refreshAcceptanceDialog={
             val running=HeadsetAcceptance.media.running()
-            instructions.visibility=if(running)View.GONE else View.VISIBLE
+            val waiting=session.waitingForAcceptanceMedia
+            val state=MediaAccessibility.state(this)
+            val guide=(!running&&state!=MediaAccessState.CONNECTED)
+            instructions.visibility=if(running||waiting)View.GONE else View.VISIBLE
+            setupDetail.visibility=if(guide)View.VISIBLE else View.GONE
+            setupDetail.text=buildString{
+                append(mediaSetupText(state))
+                if(waiting)append(" Checks will start when you return and the service connects.")
+                mediaSetupFeedback?.let{append("\n").append(it)}
+            }
+            appInfo.visibility=setupDetail.visibility
+            accessibility.visibility=setupDetail.visibility
             start.visibility=instructions.visibility
+            start.text=if(guide&&session.nativeToolsAllowed&&session.installedAppsAllowed)"Set up and run checks" else "Run automatic checks"
             start.isEnabled=!session.busy
-            stop.visibility=if(running)View.VISIBLE else View.GONE
+            stop.visibility=if(running||waiting)View.VISIBLE else View.GONE
             report.text=session.acceptanceReport()
         }
         content.addView(action("Export checks"){
@@ -834,6 +889,9 @@ class PanelActivity : Activity() {
         dialog.setOnDismissListener{if(acceptanceDialog===dialog){acceptanceDialog=null;refreshAcceptanceDialog=null}}
         refreshAcceptanceDialog?.invoke()
         owned(dialog)
+        dialog.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener{focused->
+            if(focused)onMediaSetupFocusReturned()
+        }
         return true
     }
     private fun updateVoiceLine(){

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -28,6 +29,9 @@ internal object AssistantSession {
     private val ui=Handler(Looper.getMainLooper())
     private val watchers=mutableSetOf<()->Unit>()
     @Volatile var mode="Chat"; private set
+    private var acceptanceMediaSetup:MediaSetupWait?=null
+    val waitingForAcceptanceMedia get()=acceptanceMediaSetup!=null
+    var mediaSettingsOpen=false; private set
     @Volatile var movement="Stationary"; private set
     @Volatile var reaction="Wave"; private set
     @Volatile var cooldownMs=1000L; private set
@@ -192,12 +196,15 @@ internal object AssistantSession {
     fun subscribe(listener:()->Unit){watchers.add(listener);listener()}
     fun unsubscribe(listener:()->Unit){watchers.remove(listener)}
     private fun changed(){watchers.toList().forEach{it()}}
+    fun mediaAccessibilityChanged(){changed()}
+    fun mediaSettingsVisible(visible:Boolean){mediaSettingsOpen=visible}
     private fun notice(text:String){status=text;changed()}
     fun selectMode(value:String){if(value !in listOf("Chat","Work"))return;mode=value;prefs.edit().putString("mode",value).apply();changed()}
     fun configure(approval:String,mic:Boolean,room:Boolean,speak:Boolean,remember:Boolean,
                   nativeTools:Boolean=false,confirmNative:Boolean=true,appTools:Boolean=false,
                   voiceApproval:Boolean=false,voiceFallback:Boolean=false,shellTools:Boolean=false,voiceNavigation:Boolean=false,
                   allowAllActions:Boolean=false) {
+        acceptanceMediaSetup=null
         HeadsetAcceptance.cancel("Session permissions changed.")
         policy=if(approval=="optional")"optional" else "always"
         if(!allowAllActions)confirmExplicitRequests=policy=="always"
@@ -277,6 +284,7 @@ internal object AssistantSession {
     }
     fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){setVoiceMode(allowed)}
     fun endOperationalSession(){
+        acceptanceMediaSetup=null;mediaSettingsOpen=false
         HeadsetAcceptance.cancel("The assistant session ended.")
         BackgroundVoiceService.disable(app)
         MediaNavigation.stop("Media navigation ended with the session.")
@@ -321,6 +329,7 @@ internal object AssistantSession {
     }
     fun signIn(reuse:String?, launch:(Uri)->Unit) {
         if(busy)return
+        acceptanceMediaSetup=null
         HeadsetAcceptance.cancel("The account context changed.")
         BackgroundVoiceService.disable(app)
         val attempt=++operation
@@ -349,12 +358,14 @@ internal object AssistantSession {
     }
     fun switchAccount(id:String) {
         if(busy)return
+        acceptanceMediaSetup=null
         HeadsetAcceptance.cancel("The account context changed.")
         BackgroundVoiceService.disable(app)
         try{client.select(id);loadAccount(resetUsage=true);changed();if(account?.enabled==true)refreshModels()}catch(e:Exception){connectionError=error(e);notice(connectionError)}
     }
     fun signOut(){
         if(busy)return
+        acceptanceMediaSetup=null
         HeadsetAcceptance.cancel("The account context changed.")
         BackgroundVoiceService.disable(app)
         resetUsageConfirmation();busy=true;changed()
@@ -410,12 +421,43 @@ internal object AssistantSession {
 
     /** Run automatic checks authorizes only this fixed media sweep. */
     fun startAcceptanceChecks():Boolean{
-        if(busy||!HeadsetAcceptance.media.start(nativePermissionEpoch))return false
+        if(busy||waitingForAcceptanceMedia||!HeadsetAcceptance.media.start(nativePermissionEpoch))return false
         HeadsetAcceptance.persist={report->prefs.edit().putString("acceptance_report",report).apply()}
         HeadsetAcceptance.begin(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED,
-            BackgroundVoiceService.enabled(),MediaNavigation.available())
+            BackgroundVoiceService.enabled(),MediaAccessibility.state(app))
         runNextAcceptanceProbe()
         return true
+    }
+    fun queueAcceptanceForMediaSetup():Boolean{
+        if(busy||waitingForAcceptanceMedia||HeadsetAcceptance.media.running()||
+            policy==null||!nativeToolsAllowed||!installedAppsAllowed)return false
+        val timeout=180_000L
+        val pending=MediaSetupWait(SystemClock.elapsedRealtime()+timeout,nativePermissionEpoch,operation)
+        acceptanceMediaSetup=pending
+        notice("Automatic checks are waiting for Quest Assistant media navigation to connect.")
+        ui.postDelayed({
+            if(acceptanceMediaSetup===pending){
+                acceptanceMediaSetup=null
+                notice("Media setup wait expired. Open Checks to start another run.")
+            }
+        },timeout)
+        return true
+    }
+    fun resumeAcceptanceAfterMediaSetup():Boolean{
+        val pending=acceptanceMediaSetup?:return false
+        return when(pending.decision(SystemClock.elapsedRealtime(),nativePermissionEpoch,operation,MediaNavigation.available())){
+            MediaSetupWait.Decision.WAIT -> false
+            MediaSetupWait.Decision.INVALID -> {
+                acceptanceMediaSetup=null
+                notice("The automatic check request ended during media setup.")
+                false
+            }
+            MediaSetupWait.Decision.RUN -> {
+                if(busy||!acceptanceScreenActive())return false
+                acceptanceMediaSetup=null
+                startAcceptanceChecks()
+            }
+        }
     }
     fun acceptanceReport():String=if(HeadsetAcceptance.started)HeadsetAcceptance.report()
         else prefs.getString("acceptance_report",null)?.let{"Last saved run\n\n"+it}?:HeadsetAcceptance.report()
@@ -635,11 +677,14 @@ internal object AssistantSession {
         return true
     }
     fun cancel(){
+        val waiting=waitingForAcceptanceMedia
+        acceptanceMediaSetup=null
         HeadsetAcceptance.cancel("Stopped by you.")
         MediaNavigation.stopByUser()
         cancelAuthRequested=true
         auth?.cancel()
         stop?.set(true);client.cancelResponse()
         if(busy)notice("Stopping current operation…")
+        else if(waiting)notice("Automatic checks cancelled.")
     }
 }
