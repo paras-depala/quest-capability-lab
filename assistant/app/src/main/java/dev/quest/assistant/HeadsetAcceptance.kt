@@ -30,10 +30,16 @@ internal object HeadsetAcceptance {
                 "Say Play a video about the solar system on YouTube and verify actual playback. Repeat the search and say Stop everything " +
                 "during navigation, then verify further actions stopped and listen to which effects already happened.",
             setOf(Signal.MEDIA_STARTED, Signal.MEDIA_STOPPED, Signal.STOP)),
-        Check("Stremio and Netflix native search",
-            "Try a title search in each available native app and verify the results in that app. Use Skip if either app is missing " +
-                "and record that case separately when sharing results. Use your existing access.",
+        Check("Stremio native search",
+            "Try a title search in native Stremio and verify the title in the real results. Use Skip if the app is missing.",
             setOf(Signal.MEDIA_STARTED)),
+        Check("Netflix native search",
+            "Try a title search in native Netflix and verify the title using your existing access. Use Skip if the app is missing.",
+            setOf(Signal.MEDIA_STARTED)),
+        Check("Pause and Resume",
+            "With a supported native player already playing, enable media navigation, Background voice and session approval for actions. " +
+                "Focus the player, say Hey Assistant, then Pause and verify playback stops. Say Resume and verify playback starts. " +
+                "Return to Ask mode, repeat Pause and verify playback is unchanged."),
         Check("Separate immersive app",
             "Open a separate immersive game and say Hey Assistant, then Status. Check whether the wake reply, status reply, " +
                 "microphone indicator and avatar are present. Report those four observations separately when sharing results.",

@@ -24,6 +24,10 @@ internal object VoiceTurnRouter {
             return VoiceTurn.Control(control)
         }
         if(modal)return VoiceTurn.Ignored("A menu is open. Say a control label, or say Assistant help.")
+        if(MediaRules.playbackCommand(text)!=null){
+            return if(value.usableForControl()) VoiceTurn.Control(UiSpeech("playback help"))
+                else VoiceTurn.Ignored("Playback command recognition uncertain; please repeat.")
+        }
         MediaApp.entries.firstOrNull{key=="open "+it.title.lowercase(java.util.Locale.ROOT)}?.let { app ->
             return if(value.usableForControl()) VoiceTurn.Control(UiSpeech("open media",app.name))
                 else VoiceTurn.Ignored("App command recognition uncertain; please repeat.")

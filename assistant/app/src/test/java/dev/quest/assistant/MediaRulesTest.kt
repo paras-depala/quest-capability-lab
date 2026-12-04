@@ -34,4 +34,19 @@ class MediaRulesTest{
         assertFalse(MediaRules.playButton("Play trailer"))
         assertTrue(MediaRules.pauseButton("Pause video"))
     }
+    @Test fun playbackUsesLiteralCommandsAndDistinctPlayerEvidence(){
+        assertEquals(PlaybackControl.PAUSE,MediaRules.playbackCommand("Pause."))
+        assertEquals(PlaybackControl.RESUME,MediaRules.playbackCommand("Resume playback."))
+        assertNull(MediaRules.playbackCommand("Pause the download"))
+        assertNull(MediaRules.playbackCommand("Pause and close the app"))
+        assertNull(MediaRules.playbackButton("Watch now"))
+        assertNull(MediaRules.playbackButton("Pause download"))
+        assertFalse(MediaRules.playerEvidence("Pause","com.example:id/download_control"))
+        assertTrue(MediaRules.playerEvidence("","com.example:id/videoPlayerControls"))
+        assertEquals(PlaybackControl.PAUSE,MediaRules.uniquePlaybackControl(1,0))
+        assertEquals(PlaybackControl.RESUME,MediaRules.uniquePlaybackControl(0,1))
+        assertNull(MediaRules.uniquePlaybackControl(1,1))
+        assertNull(MediaRules.uniquePlaybackControl(0,2))
+        assertNull(MediaRules.uniquePlaybackControl(0,0))
+    }
 }

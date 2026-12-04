@@ -400,6 +400,25 @@ internal object AssistantSession {
         notice(detail)
     }
 
+    fun controlPlayback(control:PlaybackControl,voiceScope:()->Boolean){
+        if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!allActionsPreauthorized||!voiceScope())return
+        val epoch=nativePermissionEpoch
+        val attempt=++operation
+        busy=true
+        notice("Checking the active media player…")
+        val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&allActionsPreauthorized&&voiceScope()}
+        val started=MediaNavigation.playback(control,permitted){detail->
+            if(operation==attempt){
+                busy=false
+                reportLocalReply(detail)
+            }
+        }
+        if(!started&&operation==attempt){
+            busy=false
+            reportLocalReply("Enable the media navigation service to use "+control.title+" on a supported native player.")
+        }
+    }
+
     /** No inference request for literal native media commands. The service
      * is scoped to one selected package and one approved, bounded task. */
     fun startMedia(prompt:String,request:MediaRequest,target:AppTarget,launch:()->ActionResult):Boolean{

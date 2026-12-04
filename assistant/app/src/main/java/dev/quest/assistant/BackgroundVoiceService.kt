@@ -190,7 +190,7 @@ class BackgroundVoiceService : Service() {
         when (command) {
             BackgroundVoiceWindow.Command.WAKE -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.WAKE)
-                speak("I'm listening. Say status, switch to Chat, switch to Work, or go to sleep.")
+                speak("I'm listening. Say status, switch to Work or Chat, Pause, Resume, or go to sleep.")
             }
             BackgroundVoiceWindow.Command.SLEEP -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.SLEEP)
@@ -221,7 +221,14 @@ class BackgroundVoiceService : Service() {
             }
             BackgroundVoiceWindow.Command.CHAT -> select("Chat")
             BackgroundVoiceWindow.Command.WORK -> select("Work")
+            BackgroundVoiceWindow.Command.PAUSE -> playback(PlaybackControl.PAUSE)
+            BackgroundVoiceWindow.Command.RESUME -> playback(PlaybackControl.RESUME)
         }
+    }
+
+    private fun playback(control: PlaybackControl) {
+        if (session.allActionsPreauthorized) session.controlPlayback(control, ::canListen)
+        else speak("Pause and Resume require session approval for native actions. Open Permissions to allow them, or use the player's controls.")
     }
 
     private fun select(mode: String) {
@@ -305,7 +312,9 @@ class BackgroundVoiceService : Service() {
     private fun show(detail: String) {
         if (!foreground || detail == notificationState) return
         notificationState = detail
-        notifications().notify(NOTIFICATION, notification(detail))
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            notifications().notify(NOTIFICATION, notification(detail))
+        }
     }
 
     private fun releaseAudio() {

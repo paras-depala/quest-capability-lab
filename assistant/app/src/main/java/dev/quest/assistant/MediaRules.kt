@@ -8,6 +8,10 @@ internal enum class MediaApp(val title:String,val packages:List<String>){
     NETFLIX("Netflix",listOf("com.netflix.mediaclient","com.netflix.ninja"))
 }
 internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean)
+internal enum class PlaybackControl(val title:String,val visibleTitle:String) {
+    PAUSE("Pause","Pause"), RESUME("Resume","Play or Resume");
+    fun opposite()=if(this==PAUSE)RESUME else PAUSE
+}
 internal object MediaRules{
     private val commands=Regex("""^(?:please\s+)?(play|find|search\s+for)\s+(.+?)\s+(?:on|in)\s+(youtube|stremio|netflix)[.!]?$""",RegexOption.IGNORE_CASE)
     private val search=Regex("""^(?:please\s+)?search\s+(youtube|stremio|netflix)\s+for\s+(.+?)[.!]?$""",RegexOption.IGNORE_CASE)
@@ -36,6 +40,26 @@ internal object MediaRules{
         normalized(id).split(' ').any{it=="search"||it=="searchbox"||it=="searchquery"||it=="searchbar"}
     fun playButton(label:String)=normalized(label) in setOf("play","play movie","play video","watch","watch now","resume playback","resume")
     fun pauseButton(label:String)=normalized(label) in setOf("pause","pause video","pause playback")
+    fun playbackCommand(text:String):PlaybackControl?=when(normalized(text)){
+        "pause","pause playback","pause media" -> PlaybackControl.PAUSE
+        "resume","resume playback","resume media" -> PlaybackControl.RESUME
+        else -> null
+    }
+    fun playbackButton(label:String):PlaybackControl?=when(normalized(label)){
+        "pause","pause playback","pause video" -> PlaybackControl.PAUSE
+        "play","play video","play movie","resume","resume playback" -> PlaybackControl.RESUME
+        else -> null
+    }
+    fun uniquePlaybackControl(pause:Int,resume:Int):PlaybackControl?=when{
+        pause==1&&resume==0 -> PlaybackControl.PAUSE
+        resume==1&&pause==0 -> PlaybackControl.RESUME
+        else -> null
+    }
+    fun playerEvidence(label:String,id:String):Boolean{
+        val words=normalized(id.replace(Regex("([a-z])([A-Z])"),"$1 $2")).split(' ')
+        return words.any{it in setOf("player","playback","seekbar","timebar","exo")}||
+            normalized(label) in setOf("playback position","seek","seek bar","video progress","closed captions","subtitles")
+    }
     fun suggestion(id:String)=Regex("""\b(?:suggestion|suggestions|autocomplete|history|recent|query suggestion)\b""").containsMatchIn(normalized(id))
     fun matches(request:MediaRequest,label:String):Boolean {
         if(unsafe(label))return false

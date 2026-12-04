@@ -49,6 +49,7 @@ class PanelActivity : Activity() {
     private var voiceMeter=""
     private var voiceDetail=""
     private var pendingBackgroundVoice=false
+    private var voicePermissionPromptOpen=false
     private lateinit var titleLine:TextView
     private lateinit var messages:LinearLayout
     private lateinit var connectionButton:Button
@@ -708,7 +709,7 @@ class PanelActivity : Activity() {
         val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Fresh consent — this session only",18f))
         val background=check("Keep Voice Mode available while using other apps for up to 30 minutes",BackgroundVoiceService.enabled(),"Background voice")
-        content.addView(label("Background voice listens locally for Hey Assistant or Stop everything. It can read task results aloud. Say Stop listening to turn it off, or uncheck this option.",13f,soft))
+        content.addView(label("Background voice listens locally for Hey Assistant or Stop everything. It can read task results aloud. Allow notifications to see the background voice status and Stop button. Say Stop listening to turn it off, or uncheck this option.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Allow ordinary native actions without individual confirmation",!session.nativeConfirmEach,"Skip action confirmation")
@@ -750,14 +751,8 @@ class PanelActivity : Activity() {
                 if(master.isChecked)force.isChecked=false
                 if(!session.shellToolsAllowed){shellControl.disconnect();LocalWirelessAdb.disconnect()}
                 voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
-                if(voice.isChecked){
-                    if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
-                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),23)
-                    else {
-                        voiceNav.enable()
-                        window.decorView.post{maybeStartBackgroundVoice()}
-                    }
-                }else{voiceNav.suspendAudio();if(!speak.isChecked)stopReplySpeech()}
+                if(voice.isChecked)enableVoiceAfterPermissions()
+                else{voiceNav.suspendAudio();if(!speak.isChecked)stopReplySpeech()}
             }
         if(!initial)builder.setNegativeButton("Cancel",null)
         val d=builder.create()
@@ -837,26 +832,38 @@ class PanelActivity : Activity() {
             stopListening();return
         }
         session.setVoiceMode(true);voiceDetail="";voiceState="Starting local Voice Mode…";updateVoiceLine()
-        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),23);return
+        enableVoiceAfterPermissions()
+    }
+    private fun enableVoiceAfterPermissions(){
+        val missing=buildList {
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                add(Manifest.permission.RECORD_AUDIO)
+            if(pendingBackgroundVoice&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+                add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        voiceNav.enable()
+        if(missing.isNotEmpty()){
+            voicePermissionPromptOpen=true
+            requestPermissions(missing.toTypedArray(),23)
+        }else{
+            voiceNav.enable()
+            window.decorView.post{maybeStartBackgroundVoice()}
+        }
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
         if(code==23){
-            if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED&&foreground&&session.voiceModeActive){
-                voiceNav.enable()
-                maybeStartBackgroundVoice()
-            }
-            else if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED){
+            voicePermissionPromptOpen=false
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
                 pendingBackgroundVoice=false
                 session.setVoiceMode(false);voiceDetail="Microphone permission denied.";updateVoiceLine()
+            }else if(foreground&&session.voiceModeActive){
+                voiceNav.enable()
+                maybeStartBackgroundVoice()
             }
         }
     }
     private fun maybeStartBackgroundVoice(){
-        if(!pendingBackgroundVoice||!foreground||!hasWindowFocus()||isFinishing||
+        if(!pendingBackgroundVoice||voicePermissionPromptOpen||!foreground||!hasWindowFocus()||isFinishing||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return
         pendingBackgroundVoice=false
         BackgroundVoiceService.enable(this)
@@ -898,6 +905,10 @@ class PanelActivity : Activity() {
         if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Stop.");return true}
         when(c.verb){
             "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(::requestMediaLaunch);return true}
+            "playback help"->{
+                localVoiceResult("For Pause and Resume, focus the supported media app and wake Background voice.")
+                return true
+            }
             "speak"->{if(!session.voiceModeActive)toggleVoiceMode() else {voiceDetail="Listening. Speak your prompt naturally.";updateVoiceLine()};return true}
             "ask","dictate"->{submitVoicePrompt(c.target);return true}
             "draft"->{if(session.microphoneAllowed){composer.setText(c.target);composer.setSelection(composer.text.length)};return true}

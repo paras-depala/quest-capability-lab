@@ -37,6 +37,15 @@ class BackgroundVoiceWindowTest {
         assertEquals(Command.OFF, command("Stop listening", interruptOnly = true))
     }
 
+    @Test fun playbackRequestsRequireWakeAndAnIdleTurn() {
+        assertNull(command("Pause"))
+        assertEquals(Command.WAKE, command("Hey Assistant"))
+        assertEquals(Command.PAUSE, command("Pause"))
+        assertEquals(Command.RESUME, command("Resume playback"))
+        assertNull(command("Pause", interruptOnly = true))
+        assertNull(command("Resume", score = .60f))
+    }
+
     @Test fun awakeWindowAndConsentHaveIndependentHardDeadlines() {
         assertEquals(Command.WAKE, command("Hey Assistant", now = 30_000))
         assertEquals(Command.STATUS, command("Status", now = 74_999))
