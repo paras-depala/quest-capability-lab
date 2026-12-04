@@ -37,6 +37,7 @@ internal object VoiceUiWords{
         if(opensAcceptanceChecks(s))return UiSpeech("click",HeadsetAcceptance.TITLE)
         parse(s)?.let{return it}
         val k=key(s)
+        if(modal&&k in setOf("discover stremio actions","export stremio actions"))return UiSpeech("click",k)
         val fixed=mapOf(
             "stop listening" to UiSpeech("mute"), "turn off voice mode" to UiSpeech("mute"),
             "stop voice mode" to UiSpeech("mute"), "stop" to UiSpeech("stop"),

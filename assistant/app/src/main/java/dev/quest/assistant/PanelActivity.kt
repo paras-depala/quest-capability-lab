@@ -857,11 +857,23 @@ class PanelActivity : Activity() {
                 }
             }
         }.apply{contentDescription="Run automatic checks"}
-        val stop=action("Stop automatic checks"){stopEverything()}
+        val scanDetail=label("Open Stremio screens and save an inventory of the controls Android exposes.",14f)
+        val discoverStremio=action("Discover Stremio actions"){
+            if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&
+                submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
+                stopReplySpeech()
+                if(session.startStremioDiscovery())dialog.dismiss()
+            }
+        }
+        val exportStremio=action("Export Stremio actions"){
+            session.stremioDiscoveryReport()?.let{exportFile("stremio-actions.json",it,"application/json")}
+        }
+        val stop=action("Stop checks or discovery"){stopEverything()}.apply{contentDescription="Stop automatic checks"}
         val report=label("")
-        listOf(instructions,setupDetail,appInfo,accessibility,start,stop,report).forEach{content.addView(it)}
+        listOf(instructions,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,stop,report)
+            .forEach{content.addView(it)}
         refreshAcceptanceDialog={
-            val running=HeadsetAcceptance.media.running()
+            val running=HeadsetAcceptance.media.running()||session.stremioDiscoveryRunning
             val waiting=session.waitingForAcceptanceMedia
             val state=MediaAccessibility.state(this)
             val guide=(!running&&state!=MediaAccessState.CONNECTED)
@@ -877,6 +889,10 @@ class PanelActivity : Activity() {
             start.visibility=instructions.visibility
             start.text=if(guide&&session.nativeToolsAllowed&&session.installedAppsAllowed)"Set up and run checks" else "Run automatic checks"
             start.isEnabled=!session.busy
+            discoverStremio.visibility=if(state==MediaAccessState.CONNECTED&&!running&&!waiting)View.VISIBLE else View.GONE
+            discoverStremio.isEnabled=!session.busy
+            scanDetail.visibility=discoverStremio.visibility
+            exportStremio.visibility=if(session.stremioDiscoveryReport()!=null&&!running)View.VISIBLE else View.GONE
             stop.visibility=if(running||waiting)View.VISIBLE else View.GONE
             report.text=session.acceptanceReport()
         }
@@ -1080,11 +1096,11 @@ class PanelActivity : Activity() {
         if(session.lastReply.isBlank()){session.report("No completed reply to save in this session.");return}
         exportFile("quest-assistant-answer.txt",session.lastReply)
     }
-    private fun exportFile(title:String,text:String){
+    private fun exportFile(title:String,text:String,mimeType:String="text/plain"){
         if(exportText!=null)return
         exportText=text
         try{startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,title),44)}
+            .setType(mimeType).putExtra(Intent.EXTRA_TITLE,title),44)}
         catch(_:Exception){exportText=null;session.report("File picker unavailable.")}
     }
     override fun onActivityResult(code:Int,result:Int,data:Intent?){

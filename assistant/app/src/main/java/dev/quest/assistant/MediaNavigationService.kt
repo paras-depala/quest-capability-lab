@@ -31,6 +31,8 @@ internal object MediaNavigation{
         service?.launchAcceptanceApp(probe,target)
             ?:ActionResult("unavailable","Media accessibility access ended before launch.")
     fun showAcceptanceResults(){service?.showAcceptanceResults()}
+    fun discoverStremio(target:AppTarget,allowed:()->Boolean,finished:(String,String,Boolean)->Unit):Boolean =
+        service?.beginStremioDiscovery(target,allowed,finished)==true
     fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
     fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean =
         service?.beginPlayback(control,target,permitted,complete)==true
@@ -69,6 +71,7 @@ class MediaNavigationService:AccessibilityService(){
     private val ui=Handler(Looper.getMainLooper())
     private var task:Task?=null
     private var playback:PlaybackTask?=null
+    private val stremioDiscovery=StremioActionDiscovery(this,ui){getRootInActiveWindow(0)}
     private val tick=Runnable{step()}
     private val playbackTick=Runnable{verifyPlayback()}
     override fun onServiceConnected(){
@@ -92,12 +95,21 @@ class MediaNavigationService:AccessibilityService(){
     }
     internal fun begin(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
                        complete:(MediaOutcome)->Unit):Boolean{
-        if(task!=null||playback!=null||target !in request.app.packages||!permitted())return false
+        if(task!=null||playback!=null||stremioDiscovery.active||target !in request.app.packages||!permitted())return false
         task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+75_000L)
         filter(target)
         status("Media navigation: waiting for "+request.app.title+" to become active.")
         ui.postDelayed(tick,900L)
         return true
+    }
+    internal fun beginStremioDiscovery(target:AppTarget,allowed:()->Boolean,finished:(String,String,Boolean)->Unit):Boolean{
+        if(task!=null||playback!=null||stremioDiscovery.active)return false
+        val started=stremioDiscovery.start(target,allowed){report,status,show->
+            filter(null)
+            finished(report,status,show)
+        }
+        if(started)filter(target.packageName)
+        return started
     }
     internal fun launchAcceptanceApp(probe:AcceptanceMediaChecks.Probe,target:AppTarget):ActionResult{
         val current=task
@@ -126,6 +138,7 @@ class MediaNavigationService:AccessibilityService(){
         cancelTask("Media accessibility access ended.",MediaEvidence.INTERRUPTED);MediaNavigation.detach(this);super.onDestroy()
     }
     internal fun cancelTask(reason:String,evidence:MediaEvidence=MediaEvidence.UNVERIFIED,player:PlaybackTarget?=null){
+        stremioDiscovery.cancel(reason)
         playback?.let{p->finishPlayback(p,reason+if(p.dispatched)" Android accepted the playback command before stopping." else "",evidence)}
         val t=task?:return
         task=null;ui.removeCallbacks(tick);filter(null)
@@ -134,6 +147,7 @@ class MediaNavigationService:AccessibilityService(){
     }
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
     internal fun cancelByUser(){
+        stremioDiscovery.cancel("Stremio discovery stopped by you. Partial results were saved.")
         playback?.let{p->
             HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STOPPED)
             finishPlayback(p,if(p.dispatched)"Stopped checking playback. Android accepted "+p.control.title+" before Stop."
@@ -159,7 +173,7 @@ class MediaNavigationService:AccessibilityService(){
         PlaybackTarget(app,target,root.windowId)
     }.getOrNull()
     internal fun beginPlayback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean{
-        if(task!=null||playback!=null||!permitted())return false
+        if(task!=null||playback!=null||stremioDiscovery.active||!permitted())return false
         try {
             val root=getRootInActiveWindow(0)
             val app=target.app
