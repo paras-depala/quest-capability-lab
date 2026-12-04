@@ -8,6 +8,7 @@ internal enum class MediaApp(val title:String,val packages:List<String>){
     NETFLIX("Netflix",listOf("com.netflix.mediaclient","com.netflix.ninja"))
 }
 internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean)
+internal data class PlaybackTarget(val app:MediaApp,val packageName:String,val windowId:Int)
 internal enum class PlaybackControl(val title:String,val visibleTitle:String) {
     PAUSE("Pause","Pause"), RESUME("Resume","Play or Resume");
     fun opposite()=if(this==PAUSE)RESUME else PAUSE

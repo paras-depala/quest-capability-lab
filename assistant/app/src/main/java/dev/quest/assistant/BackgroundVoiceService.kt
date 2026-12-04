@@ -68,6 +68,8 @@ class BackgroundVoiceService : Service() {
     private var grant = 0L
     private var capture: QuietSpeechCapture? = null
     private var captureForInterrupt = false
+    private var captureApproval: PlaybackApproval? = null
+    private var pendingApproval: PlaybackApproval? = null
     private var nextCapture = 0L
     private var observedReply = 0L
     private var tts: TextToSpeech? = null
@@ -147,30 +149,40 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun listenInBackground(now: Long) {
+        pendingApproval?.let { approval ->
+            if (!validApproval(approval, now)) {
+                pendingApproval = null
+                speak("Playback approval ended. Ask again while the player is active.")
+            }
+        }
         if (session.replySerial != observedReply) {
             observedReply = session.replySerial
             if (session.claimSpokenReply(observedReply)) speak(session.lastReply)
         }
-        val interruptOnly = session.busy || speaking
-        if (captureForInterrupt != interruptOnly) stopCapture()
+        val approval = pendingApproval?.takeIf { it.ready(now) && !speaking && !session.busy }
+        val interruptOnly = session.busy || speaking || pendingApproval != null && approval == null
+        if (captureForInterrupt != interruptOnly || captureApproval !== approval) stopCapture()
         if (capture == null && now >= nextCapture) {
             captureForInterrupt = interruptOnly
+            captureApproval = approval
             capture = QuietSpeechCapture(applicationContext,
                 ready = {
                     if (canListen()) {
                         HeadsetAcceptance.note(HeadsetAcceptance.Signal.BACKGROUND_MIC)
-                        showListening()
+                        if (approval == null) showListening()
+                        else {
+                            show("Listening for Approve or Deny")
+                            HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_ARMED)
+                        }
                     }
                 },
                 result = { value ->
                     stopCapture()
                     nextCapture = SystemClock.elapsedRealtime() + 180
-                    if (canListen()) {
-                        window.accept(value, SystemClock.elapsedRealtime(), session.busy || speaking || interruptOnly)
-                            ?.let(::handle)
-                    }
+                    if (canListen()) acceptTurn(value, approval, interruptOnly)
                 },
                 failure = { if (foreground) finish("Background microphone became unavailable. Voice Mode is available in the panel.") },
+                approval = approval != null,
                 interruptOnly = interruptOnly,
                 playback = speaking,
                 requireUnsilenced = true
@@ -179,6 +191,31 @@ class BackgroundVoiceService : Service() {
         if (speaking) show("Speaking · say Stop everything")
         else if (session.busy) show("Task running · say Stop everything")
         else if (notificationState.startsWith("Microphone listening")) showListening()
+    }
+
+    private fun acceptTurn(value: QuietTranscript?, approval: PlaybackApproval?, interruptOnly: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val interrupt = window.accept(value, now, true)
+        if (interrupt != null) {
+            handle(interrupt)
+            return
+        }
+        if (approval != null && pendingApproval === approval && approval.ready(now) && validApproval(approval, now)) {
+            when (ApprovalWords.local(value)) {
+                VoiceDecision.APPROVE -> {
+                    pendingApproval = null
+                    session.controlPlayback(approval.control, approval.target, true, ::canListen)
+                }
+                VoiceDecision.DENY -> {
+                    pendingApproval = null
+                    speak("Playback request denied.")
+                }
+                VoiceDecision.REPEAT -> askApproval(approval)
+                else -> Unit
+            }
+        } else if (pendingApproval == null && approval == null) {
+            window.accept(value, now, session.busy || speaking || interruptOnly)?.let(::handle)
+        }
     }
 
     private fun showListening() {
@@ -198,6 +235,7 @@ class BackgroundVoiceService : Service() {
             }
             BackgroundVoiceWindow.Command.STOP -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.STOP)
+                pendingApproval = null
                 stopSpeech()
                 val prior = session.replySerial
                 session.cancel()
@@ -227,8 +265,39 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun playback(control: PlaybackControl) {
-        if (session.allActionsPreauthorized) session.controlPlayback(control, ::canListen)
-        else speak("Pause and Resume require session approval for native actions. Open Permissions to allow them, or use the player's controls.")
+        if (!session.nativeToolsAllowed || !session.installedAppsAllowed || !MediaNavigation.available()) {
+            speak("Enable native app tools and the media navigation service to use Pause or Resume.")
+            return
+        }
+        val target = MediaNavigation.playbackTarget()
+        if (target == null) {
+            speak("Focus a supported native player to use " + control.title + ".")
+            return
+        }
+        if (session.allActionsPreauthorized) {
+            session.controlPlayback(control, target, false, ::canListen)
+        } else if (session.voiceApprovalAllowed) {
+            val approval = PlaybackApproval(control, target, session.nativePermissionEpoch,
+                session.operationToken(), SystemClock.elapsedRealtime())
+            pendingApproval = approval
+            askApproval(approval)
+        } else speak("Enable spoken approvals in Permissions or use the player's controls.")
+    }
+
+    private fun validApproval(approval: PlaybackApproval, now: Long) =
+        canListen() && !session.busy && session.voiceApprovalAllowed && session.nativeToolsAllowed &&
+            session.installedAppsAllowed && approval.valid(now, MediaNavigation.playbackTarget(),
+                session.nativePermissionEpoch, session.operationToken())
+
+    private fun askApproval(approval: PlaybackApproval) {
+        approval.waitForPrompt()
+        val prompt = approval.control.title + " playback in " + approval.target.app.title + "? Say Approve or Deny."
+        speak(prompt) { spoken ->
+            if (pendingApproval === approval) {
+                if (spoken) approval.promptSpoken(SystemClock.elapsedRealtime())
+                else pendingApproval = null
+            }
+        }
     }
 
     private fun select(mode: String) {
@@ -239,6 +308,7 @@ class BackgroundVoiceService : Service() {
     private fun stopCapture() {
         capture?.stop()
         capture = null
+        captureApproval = null
     }
 
     private fun stopSpeech() {
@@ -247,31 +317,37 @@ class BackgroundVoiceService : Service() {
         tts?.stop()
     }
 
-    private fun speak(text: String) {
+    private fun speak(text: String, onComplete: (Boolean) -> Unit = {}) {
         if (!canListen()) return
         stopSpeech()
         stopCapture()
         speaking = true
         val ticket = speechTicket
         val id = "background-voice-$ticket"
-        fun done() { if (ticket == speechTicket) stopSpeech() }
+        fun done(spoken: Boolean) {
+            if (ticket != speechTicket) return
+            stopSpeech()
+            onComplete(spoken)
+        }
         fun play() {
-            if (ticket != speechTicket || !canListen()) { done(); return }
-            val engine = tts ?: run { done(); return }
+            if (ticket != speechTicket || !canListen()) { done(false); return }
+            val engine = tts ?: run { done(false); return }
             val available = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired }
             val voice = available.firstOrNull { it.locale.language == Locale.getDefault().language }
                 ?: available.firstOrNull { it.locale.language == "en" }
             if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS) {
-                done()
+                done(false)
                 show("Offline speech playback unavailable · open the panel for results")
                 return
             }
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = Unit
-                override fun onDone(utteranceId: String?) { if (utteranceId == id) ui.post { done() } }
-                @Deprecated("Required by Android") override fun onError(utteranceId: String?) { onDone(utteranceId) }
+                override fun onDone(utteranceId: String?) { if (utteranceId == id) ui.post { done(true) } }
+                @Deprecated("Required by Android") override fun onError(utteranceId: String?) {
+                    if (utteranceId == id) ui.post { done(false) }
+                }
             })
-            if (engine.speak(text.take(3800), TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) done()
+            if (engine.speak(text.take(3800), TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) done(false)
         }
         if (ttsReady) play()
         else {
@@ -281,14 +357,14 @@ class BackgroundVoiceService : Service() {
                     if (ticket == speechTicket && speaking) {
                         ttsReady = code == TextToSpeech.SUCCESS
                         if (ttsReady) play() else {
-                            done()
+                            done(false)
                             show("Offline speech playback unavailable · open the panel for results")
                         }
                     }
                 }
             }
         }
-        ui.postDelayed({ done() }, 45_000)
+        ui.postDelayed({ done(false) }, 45_000)
     }
 
     private fun notifications() = getSystemService(NotificationManager::class.java)
@@ -318,6 +394,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun releaseAudio() {
+        pendingApproval = null
         stopCapture()
         if (speaking) stopSpeech()
     }

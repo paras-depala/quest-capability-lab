@@ -19,8 +19,9 @@ internal object MediaNavigation{
     fun start(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
               complete:(String)->Unit):Boolean =
         service?.begin(request,target,permitted,status,complete)==true
-    fun playback(control:PlaybackControl,permitted:()->Boolean,complete:(String)->Unit):Boolean =
-        service?.beginPlayback(control,permitted,complete)==true
+    fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
+    fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(String)->Unit):Boolean =
+        service?.beginPlayback(control,target,permitted,complete)==true
     fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}
     fun stopByUser(){service?.cancelByUser()}
     fun markLaunchAccepted(){service?.markLaunchAccepted()}
@@ -103,6 +104,7 @@ class MediaNavigationService:AccessibilityService(){
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
     internal fun cancelByUser(){
         playback?.let{p->
+            HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STOPPED)
             finishPlayback(p,if(p.dispatched)"Stopped checking playback. Android accepted "+p.control.title+" before Stop."
                 else "Playback command stopped.")
         }
@@ -120,19 +122,25 @@ class MediaNavigationService:AccessibilityService(){
         }
         cancelTask("Stopped media navigation."+evidence)
     }
-    internal fun beginPlayback(control:PlaybackControl,permitted:()->Boolean,complete:(String)->Unit):Boolean{
+    internal fun activePlaybackTarget():PlaybackTarget?=runCatching{
+        val root=getRootInActiveWindow(0)?:return null
+        val target=root.packageName?.toString()?:return null
+        val app=MediaApp.entries.firstOrNull{target in it.packages}?:return null
+        PlaybackTarget(app,target,root.windowId)
+    }.getOrNull()
+    internal fun beginPlayback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(String)->Unit):Boolean{
         if(task!=null||playback!=null||!permitted())return false
         try {
             val root=getRootInActiveWindow(0)
-            val target=root?.packageName?.toString()
-            val app=target?.let{packageName->MediaApp.entries.firstOrNull{packageName in it.packages}}
-            if(root==null||target==null||app==null){
-                complete("Focus a supported native media player to use "+control.title+".")
+            val app=target.app
+            if(root==null||root.packageName?.toString()!=target.packageName||root.windowId!=target.windowId||
+                target.packageName !in app.packages){
+                complete("The approved "+app.title+" player changed before "+control.title+".")
                 return true
             }
-            val p=PlaybackTask(control,app,target,root.windowId,permitted,complete,SystemClock.elapsedRealtime()+6_000L)
+            val p=PlaybackTask(control,app,target.packageName,target.windowId,permitted,complete,SystemClock.elapsedRealtime()+6_000L)
             playback=p
-            val nodes=collect(root,target)
+            val nodes=collect(root,target.packageName)
             if(!hasPlayerEvidence(nodes)){
                 finishPlayback(p,"The active "+app.title+" window did not expose identifiable player controls.")
                 return true
@@ -158,7 +166,7 @@ class MediaNavigationService:AccessibilityService(){
                 return true
             }
             p.dispatched=true
-            filter(target)
+            filter(target.packageName)
             ui.postDelayed(playbackTick,400L)
         }catch(_:Exception){
             val p=playback
@@ -201,6 +209,7 @@ class MediaNavigationService:AccessibilityService(){
             val nodes=collect(requireNotNull(root),p.target)
             val opposite=p.control.opposite()
             if(hasPlayerEvidence(nodes)&&observedPlaybackControl(nodes,p)==opposite){
+                HeadsetAcceptance.note(HeadsetAcceptance.Signal.PLAYER_CONTROL_CHANGED)
                 finishPlayback(p,p.app.title+" now shows "+opposite.visibleTitle+". "+
                     if(p.control==PlaybackControl.PAUSE)"Playback appears paused." else "Playback appears active.")
                 return

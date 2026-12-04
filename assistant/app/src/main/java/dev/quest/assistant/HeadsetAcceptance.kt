@@ -12,7 +12,8 @@ internal object HeadsetAcceptance {
         STOP("Stop command recognized in background"),
         MIC_OFF("Background voice stopped"),
         MEDIA_STARTED("Scoped media navigation began"),
-        MEDIA_STOPPED("Scoped media task stopped by request")
+        MEDIA_STOPPED("Scoped media task stopped by request"),
+        PLAYER_CONTROL_CHANGED("Same player window exposed the opposite playback control")
     }
     data class Check(val title: String, val instructions: String, val signals: Set<Signal> = emptySet())
     private val checks = listOf(
@@ -37,9 +38,10 @@ internal object HeadsetAcceptance {
             "Try a title search in native Netflix and verify the title using your existing access. Use Skip if the app is missing.",
             setOf(Signal.MEDIA_STARTED)),
         Check("Pause and Resume",
-            "With a supported native player already playing, enable media navigation, Background voice and session approval for actions. " +
-                "Focus the player, say Hey Assistant, then Pause and verify playback stops. Say Resume and verify playback starts. " +
-                "Return to Ask mode, repeat Pause and verify playback is unchanged."),
+            "With supported native media playing, enable media navigation and Background voice. In Ask mode, wake voice and say Pause. " +
+                "Listen for the app-specific request and say Deny. Confirm playback continues. Repeat and Approve, then check that playback stops. " +
+                "Request Resume, switch apps before approving and verify the original player stays paused. Return and try a fresh Resume.",
+            setOf(Signal.APPROVAL_ARMED, Signal.PLAYER_CONTROL_CHANGED)),
         Check("Separate immersive app",
             "Open a separate immersive game and say Hey Assistant, then Status. Check whether the wake reply, status reply, " +
                 "microphone indicator and avatar are present. Report those four observations separately when sharing results.",

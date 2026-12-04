@@ -400,14 +400,15 @@ internal object AssistantSession {
         notice(detail)
     }
 
-    fun controlPlayback(control:PlaybackControl,voiceScope:()->Boolean){
-        if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!allActionsPreauthorized||!voiceScope())return
+    fun controlPlayback(control:PlaybackControl,target:PlaybackTarget,individuallyApproved:Boolean,voiceScope:()->Boolean){
+        val approved={allActionsPreauthorized||individuallyApproved&&voiceApprovalAllowed}
+        if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!approved()||!voiceScope())return
         val epoch=nativePermissionEpoch
         val attempt=++operation
         busy=true
         notice("Checking the active media player…")
-        val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&allActionsPreauthorized&&voiceScope()}
-        val started=MediaNavigation.playback(control,permitted){detail->
+        val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&approved()&&voiceScope()}
+        val started=MediaNavigation.playback(control,target,permitted){detail->
             if(operation==attempt){
                 busy=false
                 reportLocalReply(detail)
