@@ -1,4 +1,4 @@
-# Quest Assistant v0.7
+# Quest Assistant v0.7.1
 
 A native, standalone Quest 3 / Quest 3S assistant. This is the actual application, not another diagnostic lab. Separate package ID: dev.quest.assistant. Earlier labs and evidence are untouched.
 
@@ -80,3 +80,10 @@ Foreground voice navigation uses bounded utterances for up to 30 minutes per act
 Approvals default to fast visual mode. Start recognition first; reveal the dialog on the actual onReadyForSpeech event, so speech can start when the dialog is shown. No initial TTS or artificial wait after reveal. If recognition does not start within three seconds, present manual buttons and report that the voice startup failed. Say Repeat to hear the specific approval spoken; recognition resumes only after speech completion. Actual audio startup latency, focus handling and all voice controls require real Quest testing. Stable signing/ChatGPT account persistence from v0.6 is unchanged.
 
 For hands-free export, say "Assistant click Save reply to Downloads" to create a new text file via MediaStore, without selecting a path. The original system picker remains available. Platform support must be verified on headset.
+
+
+## v0.7.1 — spoken prompt auto-submit
+
+Press Speak once or say "Assistant speak", then dictate normally. The speech request targets a 2000 ms complete and possibly-complete silence threshold using Android's segmented-session API. The platform recognizer may ignore these hints; actual endpoint timing and support for segmented sessions must be verified on Quest. There is no second Send click: final whole-utterance results or completed final segments are submitted through the normal requestSend path, never partial results. Ordinary typed messages still require an explicit Send. "Assistant ask [prompt]" and "Assistant dictate [prompt]" also submit automatically after the addressed utterance ends; "Assistant draft [text]" leaves a draft without submission. During an explicit speech capture, "Assistant stop" or "Assistant cancel" cancels the captured prompt. Context changes, cancellation, errors, empty/oversized transcripts and timeout prevent automatic submission. A failed recognition may retain completed segments as a draft. The existing fresh permissions, provider usage checks and individual native action approvals remain in force. Explicit system speech fallback consent is still required where offline recognition is unavailable. No background microphone, paid audio API, or new credentials are introduced.
+
+Test: say "Assistant speak", then "Tell me about London" (pause for about one second), "and include its history"; wait for speech recognition to complete. Verify both clauses are in the automatically submitted message and it is sent once. Repeat with a long pause to test the actual provider's end-of-speech timing; speak "Assistant cancel" to cancel a capture. Verify typed messages do not auto-send and requests requiring action approval still ask. If recognition ends early or ignores the configured timeout, report the observed behavior; a provider-independent voice activity detector would require additional implementation/testing.

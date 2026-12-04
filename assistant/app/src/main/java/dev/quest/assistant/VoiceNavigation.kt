@@ -99,8 +99,11 @@ internal class VoiceNavigation(private val activity:Activity,
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE,"en-GB");putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,offline)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false);putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,3)
+                // Addressed Assistant ask/dictate utterances also need room for a short pause.
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,SpokenPrompt.SILENCE_MS)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,SpokenPrompt.SILENCE_MS)
             })
-            ui.postDelayed({if(recognizer===sr&&ticket==generation)next(250)},18_000L)
+            ui.postDelayed({if(recognizer===sr&&ticket==generation)next(250)},60_000L)
         }catch(_:Exception){halt();nextAt=SystemClock.elapsedRealtime()+5000L;report("Voice navigation could not start.")}
     }
     private fun all(root:View):List<View>{

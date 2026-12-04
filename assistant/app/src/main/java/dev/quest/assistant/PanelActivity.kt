@@ -260,7 +260,7 @@ class PanelActivity : Activity() {
         box.addView(composer,LinearLayout.LayoutParams(-1,-2))
         force=CheckBox(this).apply{text="Require approval for this request";setTextColor(soft);textSize=12f}
         box.addView(force)
-        talkButton=action("Speak"){startVoice()}
+        talkButton=action("Speak"){startVoice()}.apply{contentDescription="Speak and auto-send"}
         sendButton=action("Send"){requestSend()}.apply{backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setTextColor(Color.BLACK)}
         stopButton=action("Stop"){stopEverything()}
         row(box,talkButton,stopButton,sendButton)
@@ -494,8 +494,9 @@ class PanelActivity : Activity() {
         if(!SpeechRecognizer.isRecognitionAvailable(this)){
             session.report("No compatible speech recognizer is exposed. Type, or use voice in the official ChatGPT browser.");return
         }
+        if(session.voiceSystemFallback){listen(false);return}
         AlertDialog.Builder(this).setTitle("Use the headset speech service?")
-            .setMessage("An on-device recognizer was not detected. The system speech provider may process audio online. It will only run for this explicit utterance. This app does not use a paid audio API. The transcript stays in the composer until you send it.")
+            .setMessage("An on-device recognizer was not detected. The system speech provider may process audio online. It will only run for this explicit utterance. This app does not use a paid audio API. Your finalized spoken prompt is sent automatically after the recognizer detects the end of speech (target: two seconds of silence). Existing request and action approvals still apply.")
             .setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->listen(false)}.create().let{owned(it)}
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
@@ -512,26 +513,58 @@ class PanelActivity : Activity() {
         if(::talkButton.isInitialized)talkButton.isEnabled=!session.busy
     }
     private fun listen(onDevice:Boolean){
-        if(!foreground||!session.microphoneAllowed||checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return
+        if(!foreground||session.busy||!session.microphoneAllowed||checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return
         voiceNav.suspendAudio();stopVoice();stopReplySpeech()
+        val capture=SpokenPrompt()
+        val thread=session.activeThreadId()
+        val profile=session.account?.id
+        val startingDraft=composer.text.toString()
+        val epoch=session.nativePermissionEpoch
         try{
             val recognizer=if(onDevice)SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
             speech=recognizer;listening=true
+            fun current()=speech===recognizer&&foreground&&!isFinishing&&!isDestroyed&&session.microphoneAllowed
+            fun contextUnchanged()=current()&&window.decorView.hasWindowFocus()&&!session.busy&&
+                session.activeThreadId()==thread&&session.account?.id==profile&&session.nativePermissionEpoch==epoch&&
+                composer.text.toString()==startingDraft&&submitDialog==null&&!bridge.hasPendingApproval()&&!voiceApprovals.isActive()
+            fun complete(whole:String?=null){
+                if(speech!==recognizer)return
+                val text=capture.finish(whole)
+                val safe=contextUnchanged()
+                stopVoice()
+                if(!safe){session.report("Speech capture ended after the context changed. Nothing was sent.");return}
+                if(text.isNullOrBlank()){session.report("No complete spoken prompt was recognized. Nothing was sent.");return}
+                val command=VoiceUiWords.parse(text)
+                if(command!=null&&command.verb in setOf("stop","back","mute")){
+                    if(command.verb=="mute"){session.setVoiceNavigation(false);voiceNav.suspendAudio()}
+                    session.report("Voice prompt cancelled. Nothing was sent.");return
+                }
+                composer.setText(text);composer.setSelection(composer.text.length)
+                session.report("Speech ended. Sending your spoken prompt…")
+                requestSend()
+            }
             recognizer.setRecognitionListener(object:RecognitionListener{
-                override fun onReadyForSpeech(params:Bundle?){if(speech===recognizer)session.report("Listening… speak now.")}
+                override fun onReadyForSpeech(params:Bundle?){if(current())session.report("Listening… speak naturally. Your prompt sends after about two seconds of silence.")}
                 override fun onBeginningOfSpeech(){}
                 override fun onRmsChanged(rmsdB:Float){}
                 override fun onBufferReceived(buffer:ByteArray?){}
-                override fun onEndOfSpeech(){if(speech===recognizer)session.report("Finishing speech recognition…")}
-                override fun onError(error:Int){if(speech===recognizer){stopVoice();session.report("Speech recognition unavailable or interrupted (code "+error+"). Type or use official ChatGPT voice.")}}
+                override fun onEndOfSpeech(){if(current())session.report("Finishing spoken prompt…")}
+                override fun onError(error:Int){
+                    if(speech!==recognizer)return
+                    val draft=capture.draft()
+                    val safe=contextUnchanged()
+                    capture.cancel();stopVoice()
+                    if(safe&&draft.isNotBlank()){composer.setText(draft);composer.setSelection(composer.text.length)}
+                    session.report("Speech recognition interrupted (code "+error+"). Nothing was automatically sent.")
+                }
                 override fun onResults(results:Bundle?){
                     if(speech!==recognizer)return
-                    val text=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    stopVoice()
-                    if(!text.isNullOrBlank()&&foreground){
-                        composer.setText(text);composer.setSelection(composer.text.length);session.report("Review your transcript, then press Send or say Assistant send.")
-                    }else session.report("No speech transcript returned.")
+                    complete(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
                 }
+                override fun onSegmentResults(segmentResults:Bundle){
+                    if(current())capture.segment(segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+                }
+                override fun onEndOfSegmentedSession(){if(speech===recognizer)complete()}
                 override fun onPartialResults(partialResults:Bundle?){}
                 override fun onEvent(eventType:Int,params:Bundle?){}
             })
@@ -540,9 +573,19 @@ class PanelActivity : Activity() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE,Locale.getDefault().toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,onDevice)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false)
+                // Request end-of-speech timing from the platform. Providers may
+                // ignore these hints or fall back to ordinary onResults.
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,SpokenPrompt.SILENCE_MS)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,SpokenPrompt.SILENCE_MS)
+                putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION,RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS)
             })
             session.report("Starting microphone…")
-        }catch(_:Exception){stopVoice();session.report("Speech service could not start. Typing remains available.")}
+            // Bound providers that never finish; do not submit partial text on timeout.
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if(speech===recognizer){capture.cancel();stopVoice();session.report("Voice capture timed out. Nothing was sent.")}
+            },120_000L)
+        }catch(_:Exception){capture.cancel();stopVoice();session.report("Speech service could not start. Typing remains available.")}
     }
     private fun enableVoice(online:Boolean){
         if(!foreground)return
@@ -560,9 +603,10 @@ class PanelActivity : Activity() {
         if(c.verb=="stop"){stopEverything();return true}
         if(modal)return false
         if(session.policy==null){session.report("Complete permissions first.");return true}
-        if(c.verb in setOf("ask","dictate","send","clear")&&session.busy){session.report("Agent busy. Say Assistant stop.");return true}
+        if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Assistant stop.");return true}
         when(c.verb){
-            "ask","dictate"->{if(!session.microphoneAllowed){session.report("Enable microphone requests first.");return true};composer.setText(c.target);composer.setSelection(composer.text.length);if(c.verb=="ask")requestSend();return true}
+            "speak"->{startVoice();return true}
+            "ask","dictate","draft"->{if(!session.microphoneAllowed){session.report("Enable microphone requests first.");return true};composer.setText(c.target);composer.setSelection(composer.text.length);if(c.verb!="draft")requestSend();return true}
             "send"->{requestSend();return true}
             "clear"->{composer.setText("");return true}
             "read"->{if(session.lastReply.isNotBlank())speak(session.lastReply,true);return true}
