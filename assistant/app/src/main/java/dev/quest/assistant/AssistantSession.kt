@@ -259,6 +259,7 @@ internal object AssistantSession {
         nativeConfirmEach=true;allActionsPreauthorized=false
     }
     fun setVoiceMode(active:Boolean){
+        if(!active)BackgroundVoiceService.disable(app)
         voiceModeActive=active
         voiceNavigationAllowed=active
         prefs.edit().putBoolean("ordinary_voice_navigation",active).apply()
@@ -272,6 +273,7 @@ internal object AssistantSession {
     }
     fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){setVoiceMode(allowed)}
     fun endOperationalSession(){
+        BackgroundVoiceService.disable(app)
         MediaNavigation.stop("Media navigation ended with the session.")
         VisionCapture.clear()
         app.stopService(android.content.Intent(app,VisionCaptureService::class.java))
@@ -314,6 +316,7 @@ internal object AssistantSession {
     }
     fun signIn(reuse:String?, launch:(Uri)->Unit) {
         if(busy)return
+        BackgroundVoiceService.disable(app)
         val attempt=++operation
         cancelAuthRequested=false
         busy=true;authStage="Opening authorization";connectionError="";status="Opening the official OpenAI authorization page…";changed()
@@ -340,10 +343,12 @@ internal object AssistantSession {
     }
     fun switchAccount(id:String) {
         if(busy)return
+        BackgroundVoiceService.disable(app)
         try{client.select(id);loadAccount(resetUsage=true);changed();if(account?.enabled==true)refreshModels()}catch(e:Exception){connectionError=error(e);notice(connectionError)}
     }
     fun signOut(){
         if(busy)return
+        BackgroundVoiceService.disable(app)
         resetUsageConfirmation();busy=true;changed()
         worker.execute {
             try{
@@ -381,6 +386,20 @@ internal object AssistantSession {
     fun clearHistory(){deleteConversation(activeThread)}
     fun operationToken():Long=operation
 
+    private var spokenReplySerial=0L
+    fun claimSpokenReply(serial:Long):Boolean{
+        if(serial!=replySerial||serial<=spokenReplySerial||lastReplyCancelled||lastReply.isBlank())return false
+        spokenReplySerial=serial
+        return true
+    }
+    fun yieldSpokenReply(serial:Long){
+        if(serial==replySerial&&serial==spokenReplySerial)spokenReplySerial=serial-1
+    }
+    fun reportLocalReply(detail:String){
+        lastReply=detail;lastReplyCancelled=false;replySerial++
+        notice(detail)
+    }
+
     /** No inference request for literal native media commands. The service
      * is scoped to one selected package and one approved, bounded task. */
     fun startMedia(prompt:String,request:MediaRequest,target:AppTarget,launch:()->ActionResult):Boolean{
@@ -414,7 +433,7 @@ internal object AssistantSession {
         }
         if(!started){busy=false;pendingPrompt="";notice("Media navigation could not start. Check the accessibility service.");return false}
         val actual=try{launch()}catch(_:Exception){ActionResult("failed","Android rejected the media app launch.")}
-        if(!actual.successful)MediaNavigation.stop(actual.detail)
+        if(actual.successful)MediaNavigation.markLaunchAccepted()else MediaNavigation.stop(actual.detail)
         return true
     }
 
@@ -501,7 +520,7 @@ internal object AssistantSession {
         return true
     }
     fun cancel(){
-        MediaNavigation.stop()
+        MediaNavigation.stopByUser()
         cancelAuthRequested=true
         auth?.cancel()
         stop?.set(true);client.cancelResponse()

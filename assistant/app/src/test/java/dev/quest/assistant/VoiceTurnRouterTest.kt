@@ -14,7 +14,19 @@ class VoiceTurnRouterTest {
         assertEquals(VoiceTurn.Control(UiSpeech("check","Installed apps")),VoiceTurnRouter.route(heard("Assistant check Installed apps"),true,false,true))
         assertTrue(VoiceTurnRouter.route(heard("Open permissions",.65f),false,false,true) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(heard("Approve"),false,false,true) is VoiceTurn.Ignored)
-        assertEquals(VoiceTurn.Prompt("Open YouTube"),VoiceTurnRouter.route(heard("Open YouTube"),false,false,true))
+        assertEquals(VoiceTurn.Control(UiSpeech("open media","YOUTUBE")),
+            VoiceTurnRouter.route(heard("Open YouTube"),false,false,false))
+        assertEquals(VoiceTurn.Control(UiSpeech("click","Work avatar")),
+            VoiceTurnRouter.route(heard("Switch to Work"),false,false,false))
+    }
+    @Test fun scopedMediaCommandsUseTheLocalRouteWithoutAnAccount(){
+        val words="Search YouTube for solar system"
+        assertEquals(VoiceTurn.Media(words,MediaRequest(MediaApp.YOUTUBE,"solar system",false,false)),
+            VoiceTurnRouter.route(heard(words),false,false,false))
+        assertTrue(VoiceTurnRouter.route(heard(words,.70f),false,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard(words),true,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard(words),false,true,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard("Open YouTube"),false,false,true,true) is VoiceTurn.Ignored)
     }
     @Test fun blockedContextsDoNotSubmit(){
         assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),true,false,true) is VoiceTurn.Ignored)

@@ -1,0 +1,36 @@
+package dev.quest.assistant
+
+internal class BackgroundVoiceWindow(startedAt: Long) {
+    enum class Command { WAKE, SLEEP, STOP, OFF, STATUS, CHAT, WORK }
+
+    private val deadline = startedAt + 30 * 60_000L
+    private var awakeUntil = 0L
+
+    fun expired(now: Long) = now >= deadline
+    fun awake(now: Long) = now < awakeUntil && !expired(now)
+    fun sleep() { awakeUntil = 0L }
+
+    fun accept(value: QuietTranscript?, now: Long, interruptOnly: Boolean): Command? {
+        if (expired(now)) return null
+        when (AbortWords.recognized(value)?.verb) {
+            "stop" -> { sleep(); return Command.STOP }
+            "mute" -> { sleep(); return Command.OFF }
+        }
+        if (interruptOnly || value?.usableForControl() != true) return null
+        val words = VoiceUiWords.key(value.text)
+        if (words in setOf("hey assistant", "hey quest assistant", "wake up assistant")) {
+            awakeUntil = now + 45_000L
+            return Command.WAKE
+        }
+        if (!awake(now)) return null
+        val command = when (words) {
+            "go to sleep", "sleep", "assistant sleep" -> Command.SLEEP
+            "status", "assistant status", "battery", "battery level" -> Command.STATUS
+            "switch to chat", "switch to chat avatar" -> Command.CHAT
+            "switch to work", "switch to work avatar" -> Command.WORK
+            else -> return null
+        }
+        if (command == Command.SLEEP) sleep() else awakeUntil = now + 45_000L
+        return command
+    }
+}

@@ -28,6 +28,7 @@ class PanelActivity : Activity() {
     private var replySpeaking=false
     private var spokenDraft:String?=null
     private var replyTicket=0L
+    private var replyInPlayback=0L
     private lateinit var shellControl:PrivilegedAppControl
     private lateinit var shellButton:Button
     private lateinit var visionButton:Button
@@ -47,6 +48,7 @@ class PanelActivity : Activity() {
     private var voiceState="Off"
     private var voiceMeter=""
     private var voiceDetail=""
+    private var pendingBackgroundVoice=false
     private lateinit var titleLine:TextView
     private lateinit var messages:LinearLayout
     private lateinit var connectionButton:Button
@@ -112,6 +114,7 @@ class PanelActivity : Activity() {
         layout.addView(label("QUEST ASSISTANT",13f,soft).apply{typeface=Typeface.DEFAULT_BOLD})
         layout.addView(navButton("+  New local chat"){session.newConversation();navDialog?.dismiss()})
         layout.addView(navButton("Open official ChatGPT ↗"){official()})
+        layout.addView(navButton("Acceptance checks"){navDialog?.dismiss();showAcceptance()})
         layout.addView(label("CHATGPT ACCOUNT  ·  BROWSER",11f,soft))
         layout.addView(navButton("Projects, recents, maps & sites ↗"){official()})
         layout.addView(navButton("GPTs ↗"){openBrowser(Uri.parse("https://chatgpt.com/gpts"))})
@@ -236,6 +239,7 @@ class PanelActivity : Activity() {
             {::voiceApprovals.isInitialized&&voiceApprovals.isActive()},
             {message->voiceDetail=message;updateVoiceLine()},::handleVoiceCommand,
             conversation=::submitVoicePrompt,canConverse={session.policy!=null&&session.canChat()},
+            media=::requestMedia,
             busy={session.busy},contextKey={voiceContextKey()},
             state={message->voiceState=message;voiceMeter="";updateVoiceLine()},
             audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()},
@@ -383,7 +387,7 @@ class PanelActivity : Activity() {
     }
     override fun onPause(){
         visionDialog?.dismiss()
-        foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech();super.onPause()
+        foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech(handoff=BackgroundVoiceService.enabled());super.onPause()
     }
     override fun onDestroy(){
         clearVision()
@@ -391,7 +395,15 @@ class PanelActivity : Activity() {
         if(isFinishing&&!enteringRoom)session.endOperationalSession()
         super.onDestroy()
     }
-    override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus&&::voiceNav.isInitialized)voiceNav.claim()}
+    override fun onWindowFocusChanged(hasFocus:Boolean){
+        super.onWindowFocusChanged(hasFocus)
+        if(hasFocus&&::voiceNav.isInitialized){
+            voiceNav.claim()
+            maybeStartBackgroundVoice()
+        }
+        if(!hasFocus&&BackgroundVoiceService.enabled()&&!VoiceNavigation.reservesMicrophone())
+            stopReplySpeech(handoff=true)
+    }
     private fun render(){
         if(!::titleLine.isInitialized)return
         titleLine.text=session.activeTitle()
@@ -428,7 +440,9 @@ class PanelActivity : Activity() {
             if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
             lastSubmittedPrompt=""
             spokenDraft=null
-            if(foreground&&!session.lastReplyCancelled&&(session.speakReplies||session.voiceModeActive)&&session.lastReply.isNotBlank())speak(session.lastReply)
+            if(foreground&&(!BackgroundVoiceService.enabled()||VoiceNavigation.reservesMicrophone())&&
+                !voiceApprovals.isActive()&&(session.speakReplies||session.voiceModeActive)&&session.claimSpokenReply(observedReply))
+                speak(session.lastReply,serial=observedReply)
         }
     }
 
@@ -524,30 +538,48 @@ class PanelActivity : Activity() {
             }.create()
         owned(d)
     }
-    private fun requestMedia(text:String,request:MediaRequest){
-        if(!foreground||session.busy)return
+    private fun mediaTarget(app:MediaApp):Pair<InstalledApps,AppTarget>?{
+        if(!foreground||session.busy||submitDialog!=null||bridge.hasPendingApproval())return null
+        if(session.policy==null){sessionSettings(true);return null}
         if(!session.nativeToolsAllowed||!session.installedAppsAllowed){
-            session.report("Enable native tools and installed-app tools in Permissions first.");sessionSettings(false);return
+            session.report("Enable native tools and installed-app tools in Permissions first.");sessionSettings(false);return null
         }
-        if(!MediaNavigation.available()){showMediaSetup();return}
         val apps=InstalledApps(this)
-        val target=apps.mediaTarget(request.app)
-        if(target==null){session.report("A supported native "+request.app.title+" package was not found. Browser playback is not supported by this pilot.");return}
+        val target=apps.mediaTarget(app)
+        if(target==null){localVoiceResult("Install a supported native "+app.title+" app to use this command.");return null}
+        return apps to target
+    }
+    private fun localVoiceResult(detail:String){
+        session.report(detail)
+        if(session.voiceModeActive)speak(detail)
+    }
+    private fun requestMediaLaunch(app:MediaApp){
+        val (apps,target)=mediaTarget(app)?:return
+        approveMedia("Open "+app.title+"?"){session.reportLocalReply(apps.launch(target).detail)}
+    }
+    private fun requestMedia(text:String,request:MediaRequest){
+        val (apps,target)=mediaTarget(request.app)?:return
+        if(!MediaNavigation.available()){showMediaSetup();return}
         val submit={
-            if(foreground&&!session.busy&&session.nativeToolsAllowed&&session.installedAppsAllowed){
-                voiceNav.suspendAudio();stopReplySpeech()
-                lastSubmittedPrompt=text
-                if(!session.startMedia(text,request,target){apps.launch(target)})lastSubmittedPrompt=""
-            }
+            voiceNav.suspendAudio();stopReplySpeech()
+            lastSubmittedPrompt=text.takeIf{it==composer.text.toString().trim()}.orEmpty()
+            if(!session.startMedia(text,request,target){apps.launch(target)})lastSubmittedPrompt=""
         }
+        val summary="Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"?"
+        approveMedia(summary,submit)
+    }
+    private fun approveMedia(summary:String,action:()->Unit){
+        val epoch=session.nativePermissionEpoch
+        val allowed={foreground&&!session.busy&&session.nativeToolsAllowed&&session.installedAppsAllowed&&session.nativePermissionEpoch==epoch}
+        val submit={if(allowed())action()}
         if(session.allActionsPreauthorized&&!force.isChecked)submit()
         else{
             val d=AlertDialog.Builder(this).setTitle("Approve media navigation?")
-                .setMessage("Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"? Only its visible media controls will be used. No payments or account changes.")
+                .setMessage(summary+" The action is limited to the selected app and its supported media controls.")
                 .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
             submitDialog=d
             d.setOnDismissListener{voiceApprovals.stopFor(d);if(submitDialog===d)submitDialog=null}
-            voiceApprovals.show(d,"Approve this local media search or playback task.",{foreground&&!session.busy},{d.dismiss();session.cancel()})
+            voiceApprovals.show(d,summary,allowed,{d.dismiss()},speakFirst=true)
         }
     }
     private fun requestSend(){
@@ -675,6 +707,8 @@ class PanelActivity : Activity() {
         val apps=check("Installed-app discovery and launching (targeted app names may be sent to AI)",session.installedAppsAllowed,"Installed apps")
         val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Fresh consent — this session only",18f))
+        val background=check("Keep Voice Mode available while using other apps for up to 30 minutes",BackgroundVoiceService.enabled(),"Background voice")
+        content.addView(label("Background voice listens locally for Hey Assistant or Stop everything. It can read task results aloud. Say Stop listening to turn it off, or uncheck this option.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Allow ordinary native actions without individual confirmation",!session.nativeConfirmEach,"Skip action confirmation")
@@ -708,6 +742,8 @@ class PanelActivity : Activity() {
         }
         val builder=AlertDialog.Builder(this).setTitle("Permissions").setView(ScrollView(this).apply{addView(content)})
             .setCancelable(!initial).setPositiveButton("Continue"){_,_->
+                pendingBackgroundVoice=voice.isChecked&&background.isChecked&&!BackgroundVoiceService.enabled()
+                if(!voice.isChecked||!background.isChecked)BackgroundVoiceService.disable(this)
                 session.configure(if(confirmRequests.isChecked)"always" else "optional",
                     voice.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
                     apps.isChecked,voice.isChecked,false,shell.isChecked,voice.isChecked,master.isChecked)
@@ -717,7 +753,10 @@ class PanelActivity : Activity() {
                 if(voice.isChecked){
                     if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                         requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),23)
-                    else voiceNav.enable()
+                    else {
+                        voiceNav.enable()
+                        window.decorView.post{maybeStartBackgroundVoice()}
+                    }
                 }else{voiceNav.suspendAudio();if(!speak.isChecked)stopReplySpeech()}
             }
         if(!initial)builder.setNegativeButton("Cancel",null)
@@ -733,10 +772,48 @@ class PanelActivity : Activity() {
         val base=session.activeThreadId()+"|"+session.account?.id+"|"+session.mode+"|"+session.nativePermissionEpoch+"|"+session.operationToken()
         return if(interrupting())base+"|stop-only" else base+"|"+composer.text.toString()
     }
+    private fun showAcceptance(){
+        if(!foreground||session.busy||voiceApprovals.isActive())return
+        HeadsetAcceptance.begin()
+        val check=HeadsetAcceptance.current()
+        val step=HeadsetAcceptance.step
+        val content=column()
+        val heading=if(check==null)"Acceptance summary" else "Check "+(step+1)+" of "+HeadsetAcceptance.total+" · "+check.title
+        val dialog=AlertDialog.Builder(this).setTitle(heading)
+            .setView(ScrollView(this).apply{addView(content)})
+            .setNegativeButton("Close",null).create()
+        if(check!=null){
+            content.addView(label(check.instructions))
+            val observed=HeadsetAcceptance.observedSignals()
+            if(observed.isNotBlank())content.addView(label("App events · "+observed,13f,soft))
+            content.addView(label("Say Run check to return to the panel. When ready, say Open acceptance checks, then Record pass, Record fail, or Skip check.",13f,soft))
+            content.addView(action("Read check"){speak(check.instructions,true)})
+            content.addView(action("Run check"){stopReplySpeech();dialog.dismiss()})
+            fun record(outcome:HeadsetAcceptance.Observation){
+                if(dialog.isShowing&&HeadsetAcceptance.confirm(step,outcome)){
+                    stopReplySpeech()
+                    dialog.dismiss()
+                    showAcceptance()
+                }
+            }
+            row(content,action("Record pass"){record(HeadsetAcceptance.Observation.PASSED)},
+                action("Record fail"){record(HeadsetAcceptance.Observation.FAILED)},
+                action("Skip check"){record(HeadsetAcceptance.Observation.SKIPPED)})
+        }else content.addView(label(HeadsetAcceptance.report()))
+        content.addView(action("Export checks"){
+            stopReplySpeech()
+            val version=packageManager.getPackageInfo(packageName,PackageManager.PackageInfoFlags.of(0L)).versionName
+            exportFile("quest-assistant-headset-checks.txt",HeadsetAcceptance.report()+
+                "\n\nApp "+version+" · "+android.os.Build.MODEL+" · Android "+android.os.Build.VERSION.RELEASE+"\n")
+        })
+        owned(dialog)
+        if(check!=null)speak(check.instructions,true)
+    }
     private fun updateVoiceLine(){
         if(!::voiceLine.isInitialized)return
         val text=if(!session.voiceModeActive)"Voice Mode: Off" else "Voice Mode: "+voiceState+voiceMeter
-        voiceLine.text=text+(if(voiceDetail.isNotBlank())"\n"+voiceDetail.take(240) else "")
+        val background=if(BackgroundVoiceService.enabled())" · Background voice enabled" else ""
+        voiceLine.text=text+background+(if(voiceDetail.isNotBlank())"\n"+voiceDetail.take(240) else "")
         refreshListeningButton()
     }
     private fun refreshListeningButton(){
@@ -747,6 +824,7 @@ class PanelActivity : Activity() {
         talkButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(active)orange else blue)
     }
     private fun stopListening(){
+        pendingBackgroundVoice=false
         voiceApprovals.useManual()
         session.setVoiceMode(false)
         voiceNav.suspendAudio()
@@ -767,11 +845,22 @@ class PanelActivity : Activity() {
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
         if(code==23){
-            if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED&&foreground&&session.voiceModeActive)voiceNav.enable()
+            if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED&&foreground&&session.voiceModeActive){
+                voiceNav.enable()
+                maybeStartBackgroundVoice()
+            }
             else if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED){
+                pendingBackgroundVoice=false
                 session.setVoiceMode(false);voiceDetail="Microphone permission denied.";updateVoiceLine()
             }
         }
+    }
+    private fun maybeStartBackgroundVoice(){
+        if(!pendingBackgroundVoice||!foreground||!hasWindowFocus()||isFinishing||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return
+        pendingBackgroundVoice=false
+        BackgroundVoiceService.enable(this)
+        updateVoiceLine()
     }
     private fun submitVoicePrompt(text:String){
         if(!foreground||!session.voiceModeActive||!session.microphoneAllowed||session.busy||
@@ -785,11 +874,16 @@ class PanelActivity : Activity() {
         composer.setText(text);composer.setSelection(composer.text.length)
         voiceState="Submitting spoken prompt…";updateVoiceLine();requestSend()
     }
-    private fun stopReplySpeech(){replyTicket++;replySpeaking=false;tts?.stop()}
+    private fun stopReplySpeech(handoff:Boolean=false){
+        if(handoff&&replyInPlayback!=0L)session.yieldSpokenReply(replyInPlayback)
+        replyInPlayback=0L
+        replyTicket++;replySpeaking=false;tts?.stop()
+    }
     private fun stopEverything(){
         clearVision()
         voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null
         voiceNav.suspendAudio();stopReplySpeech();session.cancel();localActions.cancelPending()
+        session.setMotion("Stationary")
         if(::bridge.isInitialized)bridge.abortPending()
         spokenDraft?.let{if(composer.text.toString()==it)composer.setText("")};spokenDraft=null
         voiceDetail="Stopped. Voice Mode remains available.";updateVoiceLine()
@@ -803,6 +897,7 @@ class PanelActivity : Activity() {
         if(session.policy==null){session.report("Complete permissions first.");return true}
         if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Stop.");return true}
         when(c.verb){
+            "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(::requestMediaLaunch);return true}
             "speak"->{if(!session.voiceModeActive)toggleVoiceMode() else {voiceDetail="Listening. Speak your prompt naturally.";updateVoiceLine()};return true}
             "ask","dictate"->{submitVoicePrompt(c.target);return true}
             "draft"->{if(session.microphoneAllowed){composer.setText(c.target);composer.setSelection(composer.text.length)};return true}
@@ -814,9 +909,10 @@ class PanelActivity : Activity() {
                 "settings","avatar settings"->{if(!session.busy)settings();return true}
                 "permissions","session permissions"->{if(!session.busy)sessionSettings(false);return true}
                 "media","media navigation","media setup"->{if(!session.busy)showMediaSetup();return true}
+                "acceptance checks"->{showAcceptance();return true}
                 "new chat","new conversation"->{session.newConversation();return true}
-                "chat","chat avatar"->{session.selectMode("Chat");return true}
-                "work","work avatar"->{session.selectMode("Work");return true}
+                "chat","chat avatar"->{session.selectMode("Chat");localVoiceResult("Chat selected.");return true}
+                "work","work avatar"->{session.selectMode("Work");localVoiceResult("Work selected.");return true}
                 "account","account model"->{accounts();return true}
                 "room","enter room"->{if(!session.busy)enterRoom();return true}
                 "shizuku","shizuku connection","shell app control","device control","wireless adb"->{if(!session.busy)showShellControl();return true}
@@ -825,11 +921,11 @@ class PanelActivity : Activity() {
         }
         return false
     }
-    private fun speak(text:String,explicit:Boolean=false){
+    private fun speak(text:String,explicit:Boolean=false,serial:Long=0L){
         if(!foreground||(!explicit&&!session.speakReplies&&!session.voiceModeActive)||voiceApprovals.isActive())return
-        stopReplySpeech();replySpeaking=true;voiceState=if(session.voiceModeActive)"Speaking — say Stop or Abort" else "Speaking";updateVoiceLine()
+        stopReplySpeech();replyInPlayback=serial;replySpeaking=true;voiceState=if(session.voiceModeActive)"Speaking — say Stop or Abort" else "Speaking";updateVoiceLine()
         val ticket=++replyTicket
-        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replySpeaking=false;render()}}
+        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replyInPlayback=0L;replySpeaking=false;render()}}
         fun play(){
             if(ticket!=replyTicket||!foreground||voiceApprovals.isActive()){done();return}
             val engine=tts?:run{done();return}
@@ -880,10 +976,13 @@ class PanelActivity : Activity() {
     }
     private fun saveAnswer(){
         if(session.lastReply.isBlank()){session.report("No completed reply to save in this session.");return}
+        exportFile("quest-assistant-answer.txt",session.lastReply)
+    }
+    private fun exportFile(title:String,text:String){
         if(exportText!=null)return
-        exportText=session.lastReply
+        exportText=text
         try{startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"quest-assistant-answer.txt"),44)}
+            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,title),44)}
         catch(_:Exception){exportText=null;session.report("File picker unavailable.")}
     }
     override fun onActivityResult(code:Int,result:Int,data:Intent?){
@@ -903,7 +1002,7 @@ class PanelActivity : Activity() {
         if(code!=44)return
         val text=exportText;exportText=null
         if(result==RESULT_OK&&text!=null)data?.data?.let{uri->
-            try{requireNotNull(contentResolver.openOutputStream(uri,"w")).use{it.write(text.toByteArray(Charsets.UTF_8))};session.report("Answer saved to selected file.")}
+            try{requireNotNull(contentResolver.openOutputStream(uri,"w")).use{it.write(text.toByteArray(Charsets.UTF_8))};session.report("Saved to selected file.")}
             catch(_:Exception){session.report("File could not be saved.")}
         }
     }

@@ -2,6 +2,21 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.0 voice candidate
+
+Working branch `codex/quest-voice-runtime`, based on `d7b8055`. The release workflow is dispatched for this branch.
+
+| Criterion | Status | Scope and outstanding evidence |
+|---|---|---|
+| VOICE-02 | IMPLEMENTED | Background voice is a separate in-process opt-in. The panel starts Android's typed microphone foreground service after the OS grant while focused. The service yields to the panel and immersive assistant room, uses the existing serialized offline recorder, and ends on revocation, screen-off, task removal or the 30-minute deadline. Wake activates local status and avatar selection for 45 seconds. Sleep returns to wake-only detection, and Stop listening releases the background microphone. Verify microphone delivery, wake and spoken results separately in adjacent apps and in a separate immersive app. Record firmware, mic indicator, release, and any audio silencing. [Android microphone foreground service rules](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone) |
+| UX-02, DEV-03 | IMPLEMENTED (partial) | Exact foreground commands select Chat or Work and launch or search supported native media apps with the existing permission and confirmation settings. Literal media requests work before account setup. Launcher acceptance and navigation results use separate evidence. Foreground setup, richer settings and background launches remain open. |
+| VOICE-01, SAFE-01 | IMPLEMENTED (partial) | Stop everything routes during local speech, model work and app navigation. Pending media approvals read the specific request before arming a decision. Media cancellation records the effects observed or dispatched before stopping. Verify echo, simultaneous media audio, latency, loss of target and cancellation during both the spoken prompt and actual task on the headset. |
+| QA-02 | IMPLEMENTED (initial) | Say “Open acceptance checks” or use the navigation menu. The checklist speaks each step, records local app events separately from explicit pass/fail/skip observations, and exports redacted text through the system picker on request. Grouped checks cover approval, wake and sleep, adjacent and immersive apps, media, cancellation and the existing Vision consent flow. Complete the device checklist on this candidate. |
+
+### Next actionable implementation
+
+Implement `MEDIA-04` with app-scoped Pause/Resume. Recognize the exact commands locally, bind to the foreground supported player under existing approval, re-observe the same package/window for playback-state evidence, and share cancellation with the existing media runtime. Relative or ambiguous controls, episode selection, Netflix web, and device verification remain open.
+
 ## Baseline evidence and next checks
 
 | Area | Status | Evidence / outstanding work |

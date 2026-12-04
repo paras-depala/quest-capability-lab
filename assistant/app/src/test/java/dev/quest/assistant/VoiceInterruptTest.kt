@@ -5,7 +5,7 @@ import org.junit.Test
 class VoiceInterruptTest {
     private fun heard(text:String,score:Float=.55f,noSpeech:Float=.2f)=QuietTranscript(text,score,noSpeech)
     @Test fun abortWordsWorkEvenWhenControlScoreIsTooLow(){
-        for(text in listOf("Abort","Stop.","Cancel","Assistant abort","Stop talking","Please stop")){
+        for(text in listOf("Abort","Stop.","Cancel","Assistant abort","Stop talking","Please stop","Stop everything")){
             assertEquals(VoiceTurn.Control(UiSpeech("stop")),VoiceTurnRouter.route(heard(text),false,true,true))
             assertEquals(VoiceTurn.Control(UiSpeech("stop")),VoiceTurnRouter.route(heard(text),false,false,true,true))
         }
@@ -21,6 +21,7 @@ class VoiceInterruptTest {
         assertEquals(VoiceDecision.APPROVE,ApprovalWords.local(heard("Approve.",.70f)))
         assertEquals(VoiceDecision.APPROVE,ApprovalWords.local(heard("I approve",.70f)))
         assertEquals(VoiceDecision.STOP,ApprovalWords.local(heard("Abort",.40f)))
+        assertEquals(VoiceDecision.STOP,ApprovalWords.local(heard("Stop everything",.40f)))
         assertNull(ApprovalWords.local(heard("Approve",.40f)))
         assertNull(ApprovalWords.local(heard("Approve",.9f,.9f)))
         for(text in listOf("yes","do not approve","approved","a proof","approve or deny")){

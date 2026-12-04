@@ -19,10 +19,14 @@ internal class VoiceNavigation(private val activity:Activity,
     private val report:(String)->Unit,private val custom:(UiSpeech,Boolean)->Boolean,
     private val rootOverride:(()->View?)?=null,
     private val conversation:(String)->Unit={},private val canConverse:()->Boolean={false},
+    private val media:((String,MediaRequest)->Unit)?=null,
     private val busy:()->Boolean={false},private val contextKey:()->String={""},
     private val state:(String)->Unit=report,private val audioLevel:(Int,Int)->Unit={_,_->},
     private val interruptOnly:()->Boolean=busy,private val playback:()->Boolean={false}){
-    companion object {private var owner:VoiceNavigation?=null}
+    companion object {
+        private var owner:VoiceNavigation?=null
+        fun reservesMicrophone():Boolean=owner?.reservesMicrophoneHere()==true
+    }
     private val ui=Handler(Looper.getMainLooper())
     private val dialogs=mutableListOf<AlertDialog>()
     private var resumed=false
@@ -62,6 +66,7 @@ internal class VoiceNavigation(private val activity:Activity,
     fun claim(){
         if(!resumed||destroyed)return
         if(owner!==this){owner?.halt();owner=this}
+        if(reservesMicrophoneHere())BackgroundVoiceService.yieldAudio()
         if(deadline==0L&&permitted())deadline=SystemClock.elapsedRealtime()+30*60_000L
     }
     fun enable(){if(!resumed||destroyed)return;halt();deadline=SystemClock.elapsedRealtime()+30*60_000L;nextAt=0;unavailable=false;claim();status("Starting local Voice Mode…") }
@@ -75,6 +80,8 @@ internal class VoiceNavigation(private val activity:Activity,
         val root=if(d!=null)d.window?.decorView else if(rootOverride!=null)rootOverride.invoke() else activity.window?.decorView
         return root?.takeIf{rootOverride!=null||it.hasWindowFocus()}
     }
+    private fun reservesMicrophoneHere()=resumed&&(rootOverride!=null||localRoot()!=null||
+        dialogs.isNotEmpty()||blocked())
     private fun halt(){generation++;val old=recognizer;recognizer=null;old?.stop()}
     private fun listen(root:View){
         if(activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
@@ -85,6 +92,7 @@ internal class VoiceNavigation(private val activity:Activity,
         val modal=dialogs.lastOrNull()!=null
         val stopOnly=interruptOnly()
         val playing=playback()
+        BackgroundVoiceService.yieldAudio()
         fun valid()=generation==ticket&&resumed&&owner===this@VoiceNavigation&&permitted()&&
             (SystemClock.elapsedRealtime()<deadline||stopOnly)&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing
         status("Starting local microphone…")
@@ -102,6 +110,8 @@ internal class VoiceNavigation(private val activity:Activity,
                         when(route){
                             is VoiceTurn.Control->dispatch(root,route.command)
                             is VoiceTurn.Prompt->conversation(route.text)
+                            is VoiceTurn.Media->media?.invoke(route.text,route.request)
+                                ?:report("Open the assistant panel for media requests.")
                             is VoiceTurn.Ignored->{report(route.reason+(value?.let{" Heard: "+it.text.take(100)}?:""))}
                         }
                     }

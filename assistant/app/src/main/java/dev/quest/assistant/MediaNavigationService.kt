@@ -20,6 +20,8 @@ internal object MediaNavigation{
               complete:(String)->Unit):Boolean =
         service?.begin(request,target,permitted,status,complete)==true
     fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}
+    fun stopByUser(){service?.cancelByUser()}
+    fun markLaunchAccepted(){service?.markLaunchAccepted()}
 }
 
 /** Android's OS-approved accessibility service. Only the selected native media
@@ -32,7 +34,7 @@ class MediaNavigationService:AccessibilityService(){
         var stage:Stage=Stage.SEARCH,var stageAt:Long=SystemClock.elapsedRealtime(),
         var actions:Int=0,var activeSeen:Boolean=false,var missingSince:Long=0L,
         var openedSearch:Boolean=false,var selected:Boolean=false,var fingerprint:Int=0,
-        var waitUntil:Long=0L,var selectedTitle:String=""
+        var waitUntil:Long=0L,var selectedTitle:String="",var launchAccepted:Boolean=false
     )
     private data class Node(val info:AccessibilityNodeInfo,val text:String,val description:String,val hint:String,val id:String){
         val label get()=text.ifBlank{description}.ifBlank{hint}
@@ -65,6 +67,7 @@ class MediaNavigationService:AccessibilityService(){
                        complete:(String)->Unit):Boolean{
         if(task!=null||target !in request.app.packages||!permitted())return false
         task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+75_000L)
+        HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STARTED)
         filter(target)
         status("Media navigation: waiting for "+request.app.title+" to become active.")
         ui.postDelayed(tick,900L)
@@ -86,6 +89,22 @@ class MediaNavigationService:AccessibilityService(){
         val t=task?:return
         task=null;ui.removeCallbacks(tick);filter(null)
         t.complete(reason)
+    }
+    internal fun markLaunchAccepted(){task?.launchAccepted=true}
+    internal fun cancelByUser(){
+        val t=task?:return
+        HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STOPPED)
+        val evidence=when {
+            t.stage==Stage.VERIFY -> " Play was requested. Playback state is unverified."
+            t.selected -> " A matching result was selected."
+            t.stage==Stage.RESULT -> " The search query was submitted or matching results were observed."
+            t.stage==Stage.SUBMIT -> " Search text was entered."
+            t.openedSearch -> " Search was opened."
+            t.activeSeen -> " The selected app became active."
+            t.launchAccepted -> " Android accepted the app launch request."
+            else -> ""
+        }
+        cancelTask("Stopped media navigation."+evidence)
     }
     private fun move(t:Task,stage:Stage,detail:String,delay:Long=700L){
         t.stage=stage;t.stageAt=SystemClock.elapsedRealtime();t.waitUntil=t.stageAt+delay

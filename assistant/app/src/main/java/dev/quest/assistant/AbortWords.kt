@@ -5,7 +5,8 @@ internal object AbortWords {
     private val stops=setOf("abort","stop","cancel","abort request","abort the request",
         "cancel request","cancel the request","stop talking","stop speaking","stop responding",
         "stop response","stop the response","stop please","please stop","please abort",
-        "abort please","cancel please","please cancel","stop now","abort now","cancel now")
+        "abort please","cancel please","please cancel","stop now","abort now","cancel now",
+        "stop everything","please stop everything")
     private val mutes=setOf("stop listening","turn off voice mode","stop voice mode")
     fun command(text:String):UiSpeech? {
         var key=VoiceUiWords.key(text)

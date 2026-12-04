@@ -45,12 +45,21 @@ internal object VoiceUiWords{
             "open permissions" to UiSpeech("click","Permissions"),
             "show permissions" to UiSpeech("click","Permissions"),
             "open account" to UiSpeech("click","Account"),
+            "open acceptance checks" to UiSpeech("click","Acceptance checks"),
+            "acceptance checks" to UiSpeech("click","Acceptance checks"),
+            "record pass" to UiSpeech("click","Record pass"),
+            "record fail" to UiSpeech("click","Record fail"),
+            "skip check" to UiSpeech("click","Skip check"),
+            "read check" to UiSpeech("click","Read check"),
+            "run check" to UiSpeech("click","Run check"),
             "open shizuku connection" to UiSpeech("click","Shizuku connection"),
             "shizuku connection" to UiSpeech("click","Shizuku connection"),
             "new chat" to UiSpeech("click","New chat"),
             "start a new chat" to UiSpeech("click","New chat"),
             "switch to work avatar" to UiSpeech("click","Work avatar"),
             "switch to chat avatar" to UiSpeech("click","Chat avatar"),
+            "switch to work" to UiSpeech("click","Work avatar"),
+            "switch to chat" to UiSpeech("click","Chat avatar"),
             "open room" to UiSpeech("click","Room"))
         fixed[k]?.let{return it}
         // In app-owned menus, natural label commands are local, not AI prompts.

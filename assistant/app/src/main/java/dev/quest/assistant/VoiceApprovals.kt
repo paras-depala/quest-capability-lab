@@ -37,14 +37,21 @@ internal class VoiceApprovals(private val activity:Activity,
         permitted()&&p.valid()&&SystemClock.elapsedRealtime()<p.deadline
     // Recognition is armed first. The actual onReadyForSpeech callback reveals
     // the approval. If the provider cannot start, show manual controls instead.
-    fun show(dialog:AlertDialog,description:String,valid:()->Boolean={true},onStop:()->Unit={}){
+    fun show(dialog:AlertDialog,description:String,valid:()->Boolean={true},onStop:()->Unit={},speakFirst:Boolean=false){
         if(!permitted()||!foreground()||destroyed||activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             dialog.show();ownDialog(dialog);return
         }
         if(current!=null){dialog.show();ownDialog(dialog);report("Another voice decision is pending; use the buttons.");return}
         stopOtherAudio()
         val p=Pending(dialog,description.take(600),valid,onStop,SystemClock.elapsedRealtime()+45_000L)
-        current=p;state("Preparing approval microphone…");listen(p)
+        current=p
+        if(speakFirst){
+            reveal(p)
+            prompt(p)
+        }else{
+            state("Preparing approval microphone…")
+            listen(p)
+        }
         ui.postDelayed({if(current===p&&!p.shown){if(active(p))fail(p,"Local microphone startup timed out.")else end(p)}},8000L)
         ui.postDelayed({if(current===p){if(active(p))fail(p,"Voice approval timed out.")else end(p)}},45_000L)
     }
@@ -71,10 +78,27 @@ internal class VoiceApprovals(private val activity:Activity,
         if(!active(p)){end(p);return}
         stopRecognizer();stopOtherAudio();runCatching{engine?.stop()}
         val ticket=++serial
+        var playbackEnded=false
         fun beginListening(){
-            if(current===p&&ticket==serial)ui.postDelayed({
+            if(current!==p||ticket!=serial||playbackEnded)return
+            playbackEnded=true
+            stopRecognizer()
+            ui.postDelayed({
                 if(active(p)&&ticket==serial)listen(p)
             },650)
+        }
+        fun listenForStop(){
+            if(!active(p)||ticket!=serial||playbackEnded)return
+            recognizer=QuietSpeechCapture(activity.applicationContext,
+                ready={},
+                result={value->
+                    if(active(p)&&ticket==serial&&!playbackEnded){
+                        if(p.dialog.window?.decorView?.hasWindowFocus()==true&&AbortWords.recognized(value)!=null){
+                            end(p);p.stop();onAbort()
+                        }else listenForStop()
+                    }
+                },
+                failure={},interruptOnly=true,playback=true).also{it.start()}
         }
         fun speak(){
             if(!active(p)||ticket!=serial)return
@@ -82,8 +106,7 @@ internal class VoiceApprovals(private val activity:Activity,
             val local=runCatching{t.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language==Locale.getDefault().language}
                 ?:t.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language=="en"}}.getOrNull()
             if(local==null){
-                report("No offline speech voice. Listening for your decision on the visible approval.")
-                beginListening();return
+                fail(p,"No offline speech voice.");return
             }
             t.setVoice(local)
             val id="approval-"+ticket
@@ -93,19 +116,17 @@ internal class VoiceApprovals(private val activity:Activity,
                 @Deprecated("Legacy callback")
                 override fun onError(utteranceId:String?){if(utteranceId==id)ui.post{if(current===p&&ticket==serial)fail(p,"Spoken approval prompt failed.")}}
             })
-            if(t.speak("Action requested. "+p.prompt+" Please state your decision after I finish speaking.",TextToSpeech.QUEUE_FLUSH,null,id)!=TextToSpeech.SUCCESS){
+            state("Speaking the request — say Stop everything to cancel")
+            if(t.speak("Action requested. "+p.prompt+" Say Approve or Deny when I'm done.",TextToSpeech.QUEUE_FLUSH,null,id)!=TextToSpeech.SUCCESS){
                 fail(p,"Spoken approval prompt failed.")
-            }
+            }else listenForStop()
         }
         if(ttsReady){speak();return}
         engine?.shutdown()
         engine=TextToSpeech(activity){code->ui.post{
             if(destroyed||ticket!=serial||current!==p)return@post
             ttsReady=code==TextToSpeech.SUCCESS
-            if(ttsReady)speak() else{
-                report("Speech playback unavailable. Listening for your decision on the visible approval.")
-                beginListening()
-            }
+            if(ttsReady)speak() else fail(p,"Spoken approval prompt failed.")
         }}
         // If initialization or utterance completion hangs, the total timeout stops
         // the attempt; never start listening while playback might still be active.
@@ -133,7 +154,11 @@ internal class VoiceApprovals(private val activity:Activity,
                         // Wait for actual dialog focus so no pre-prompt audio can authorize it.
                         fun armWhenFocused(){
                             if(!valid())return
-                            if(focused()){arm.set(true);state("Listening for Approve or Deny")}
+                            if(focused()){
+                                arm.set(true)
+                                HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_ARMED)
+                                state("Listening for Approve or Deny")
+                            }
                             else ui.postDelayed({armWhenFocused()},50L)
                         }
                         armWhenFocused()

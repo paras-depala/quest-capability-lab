@@ -39,7 +39,8 @@ internal class QuietSpeechCapture(private val context:Context,
     private val failure:(String)->Unit,
     private val approval:Boolean=false,private val armed:AtomicBoolean=AtomicBoolean(true),
     private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
-    private val interruptOnly:Boolean=false,private val playback:Boolean=false){
+    private val interruptOnly:Boolean=false,private val playback:Boolean=false,
+    private val requireUnsilenced:Boolean=false){
     companion object {
         private const val MODEL_SHA256="c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"
         private const val MODEL_SIZE=32166155L
@@ -145,6 +146,11 @@ internal class QuietSpeechCapture(private val context:Context,
                     if(r.recordingState!=AudioRecord.RECORDSTATE_RECORDING)error("Microphone not recording")
                 }
                 phase="reading microphone audio"
+                fun checkSilenced(){
+                    if(requireUnsilenced&&r.activeRecordingConfiguration?.isClientSilenced==true)
+                        error("Android silenced the microphone")
+                }
+                checkSilenced()
                 postReady()
                 while(!cancelled.get()){
                     var n=0
@@ -159,7 +165,10 @@ internal class QuietSpeechCapture(private val context:Context,
                     val rms=sqrt(squares/frame.size)
                     val threshold=maxOf(50.0,noise*2.7).coerceAtMost(1800.0)
                     val voiced=rms>=threshold
-                    if(++ticks%50==0)postLevel(rms.toInt(),threshold.toInt())
+                    if(++ticks%50==0){
+                        checkSilenced()
+                        postLevel(rms.toInt(),threshold.toInt())
+                    }
                     // Never accumulate approval audio before the dialog is actually
                     // visible. Its UI owner releases the arm after showing it.
                     if(!armed.get()){
