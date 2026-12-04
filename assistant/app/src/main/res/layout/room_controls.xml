@@ -8,6 +8,7 @@
     <Button android:id="@+id/recenter" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Bring avatars into view"/>
     <Button android:id="@+id/load_scene" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Load room geometry"/>
     <Button android:id="@+id/capture_scene" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open room setup"/>
+    <Button android:id="@+id/toggle_listening" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Start listening"/>
     <Button android:id="@+id/stop_motion" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Stop avatar movement"/>
     <Button android:id="@+id/return_panel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Switch to windowed mode"/>
 </LinearLayout>

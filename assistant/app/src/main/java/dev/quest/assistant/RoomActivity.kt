@@ -36,6 +36,7 @@ class RoomActivity : AppSystemActivity() {
     private lateinit var avatars: AvatarSystem
     private val session=AssistantSession
     private lateinit var voiceNav:VoiceNavigation
+    private var listenButton:Button?=null
     private var controls:android.view.View?=null
     private var statusView:TextView?=null
     private var roomPanel:Entity?=null
@@ -57,7 +58,8 @@ class RoomActivity : AppSystemActivity() {
         super.onCreate(savedInstanceState)
         session.init(this)
         voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},{!active||!sceneReady},
-            {message->roomDescription=message;updateStatus()},::roomVoice,rootOverride={controls},busy={session.busy})
+            {message->roomDescription=message;updateStatus()},::roomVoice,rootOverride={controls},busy={session.busy},
+            state={message->roomDescription=message;refreshListeningButton();updateStatus()})
         scene.enablePassthrough(true)
         systemManager.findSystem<LocomotionSystem>().enableLocomotion(false)
         avatars=AvatarSystem(this)
@@ -128,6 +130,12 @@ class RoomActivity : AppSystemActivity() {
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
+        if(code==34){
+            if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED&&session.voiceModeActive)voiceNav.enable()
+            else session.setVoiceMode(false)
+            refreshListeningButton()
+            return
+        }
         if(code==31){
             if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED&&session.roomAllowed)loadRealRoom()
             else{roomLoaded=false;roomDescription="Room permission denied";updateStatus()}
@@ -156,13 +164,28 @@ class RoomActivity : AppSystemActivity() {
             true
         }.getOrDefault(false)
     }
+    private fun refreshListeningButton(){
+        val active=session.voiceModeActive&&!voiceNav.needsRestart()
+        listenButton?.text=if(active)"Stop listening" else "Start listening"
+        listenButton?.contentDescription=listenButton?.text
+    }
+    private fun toggleRoomListening(){
+        if(session.voiceModeActive&&!voiceNav.needsRestart()){
+            session.setVoiceMode(false);voiceNav.suspendAudio();refreshListeningButton();return
+        }
+        session.setVoiceMode(true);refreshListeningButton()
+        if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),34);return
+        }
+        voiceNav.enable()
+    }
     private fun roomVoice(c:UiSpeech,modal:Boolean):Boolean{
-        if(c.verb=="mute"){session.setVoiceNavigation(false);voiceNav.suspendAudio();return true}
+        if(c.verb=="mute"){session.setVoiceMode(false);voiceNav.suspendAudio();refreshListeningButton();return true}
         if(c.verb=="stop"){session.cancel();session.setMotion("Stationary");return true}
         if(c.verb=="click")when(VoiceUiWords.key(c.target)){
             "chat","chat avatar"->{choose("Chat");return true}
             "work","work avatar"->{choose("Work");return true}
-            "assistant","settings","permissions"->{openOverlay();return true}
+            "assistant","settings","permissions","shizuku","shizuku connection"->{openOverlay();return true}
             "windowed mode","return panel"->{returnHome();return true}
         }
         return false
@@ -180,13 +203,15 @@ class RoomActivity : AppSystemActivity() {
     override fun registerPanels():List<PanelRegistration> = listOf(
         PanelRegistration(R.layout.room_controls){
             config{
-                width=.72f;height=.64f;fractionOfScreen=1f;layoutDpi=500
+                width=.72f;height=.76f;fractionOfScreen=1f;layoutDpi=500
                 layerConfig=LayerConfig()
             }
             panel{
                 val root=requireNotNull(rootView)
                 controls=root
                 statusView=root.findViewById(R.id.room_status)
+                listenButton=root.findViewById<Button>(R.id.toggle_listening).apply{setOnClickListener{toggleRoomListening()}}
+                refreshListeningButton()
                 root.findViewById<Button>(R.id.recenter).setOnClickListener{avatars.reposition=true}
                 root.findViewById<Button>(R.id.load_scene).setOnClickListener{requestRoom()}
                 root.findViewById<Button>(R.id.capture_scene).setOnClickListener{

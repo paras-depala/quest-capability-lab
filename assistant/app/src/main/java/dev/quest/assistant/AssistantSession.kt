@@ -254,6 +254,8 @@ internal object AssistantSession {
     }
     fun setVoiceMode(active:Boolean){
         voiceModeActive=active
+        voiceNavigationAllowed=active
+        prefs.edit().putBoolean("ordinary_voice_navigation",active).apply()
         if(active){
             voiceNavigationAllowed=true;voiceApprovalAllowed=true;microphoneAllowed=true
             prefs.edit().putBoolean("ordinary_voice_navigation",true)

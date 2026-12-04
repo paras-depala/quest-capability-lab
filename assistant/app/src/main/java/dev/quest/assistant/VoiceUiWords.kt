@@ -45,6 +45,8 @@ internal object VoiceUiWords{
             "open permissions" to UiSpeech("click","Permissions"),
             "show permissions" to UiSpeech("click","Permissions"),
             "open account" to UiSpeech("click","Account"),
+            "open shizuku connection" to UiSpeech("click","Shizuku connection"),
+            "shizuku connection" to UiSpeech("click","Shizuku connection"),
             "new chat" to UiSpeech("click","New chat"),
             "start a new chat" to UiSpeech("click","New chat"),
             "switch to work avatar" to UiSpeech("click","Work avatar"),

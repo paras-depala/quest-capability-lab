@@ -30,6 +30,8 @@ class PanelActivity : Activity() {
     private var replyTicket=0L
     private lateinit var shellControl:PrivilegedAppControl
     private lateinit var shellButton:Button
+    private var shellStatusView:TextView?=null
+    private var shellDialog:AlertDialog?=null
     private var submitDialog:AlertDialog?=null
     private var enteringRoom=false
     private lateinit var nativeButton:Button
@@ -237,7 +239,7 @@ class PanelActivity : Activity() {
             {voiceNav.suspendAudio();stopReplySpeech()},{message->voiceDetail=message;updateVoiceLine()},
             {message->voiceState=message;voiceMeter="";updateVoiceLine()},
             {voiceNav.register(it)},{stopEverything()})
-        shellControl=PrivilegedAppControl(this,{foreground&&session.shellToolsAllowed},{message->session.report(message)})
+        shellControl=PrivilegedAppControl(this,{foreground&&session.shellToolsAllowed},{message->session.report(message);refreshShellStatus()})
         headsetActions=HeadsetActions(this){voiceNav.register(it)}
         localActions=LocalActionController(this,headsetActions,voiceApprovals,shellControl)
         bridgeButton=action("Quest bridge: Off"){bridge.showSetup()}.apply{contentDescription="Quest bridge"}
@@ -245,7 +247,7 @@ class PanelActivity : Activity() {
             {!session.busy&&submitDialog==null&&sessionDialog?.isShowing!=true&&!replySpeaking},{voiceNav.register(it)})
         nativeButton=action("Native AI tools: Off"){if(!session.busy)sessionSettings(false)}.apply{contentDescription="Native tools"}
         row(root,nativeButton,bridgeButton)
-        shellButton=action("Shell app control"){showShellControl()}.apply{contentDescription="Shell app control"}
+        shellButton=action("Shizuku connection"){showShellControl()}.apply{contentDescription="Shizuku connection"}
         root.addView(shellButton)
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
@@ -266,7 +268,7 @@ class PanelActivity : Activity() {
         box.addView(composer,LinearLayout.LayoutParams(-1,-2))
         force=CheckBox(this).apply{text="Require approval for this request";setTextColor(soft);textSize=12f}
         box.addView(force)
-        talkButton=action("Voice Mode: Off"){toggleVoiceMode()}.apply{contentDescription="Voice Mode"}
+        talkButton=action("Start listening"){toggleVoiceMode()}.apply{contentDescription="Start listening"}
         sendButton=action("Send"){requestSend()}.apply{backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setTextColor(Color.BLACK)}
         stopButton=action("Stop"){stopEverything()}
         row(box,talkButton,stopButton,sendButton)
@@ -275,24 +277,45 @@ class PanelActivity : Activity() {
         setContentView(shell)
         render()
     }
+    private fun refreshShellStatus(){
+        if(!::shellControl.isInitialized)return
+        shellStatusView?.text=shellControl.status()+
+            if(!session.shellToolsAllowed)"\nSession Shizuku permission is OFF." else
+                if(session.allActionsPreauthorized)"\nSession actions pre-authorized." else "\nIndividual force-stop approval required."
+    }
     private fun showShellControl(){
-        if(!session.shellToolsAllowed){sessionSettings(false);return}
-        val connected=shellControl.ready()
-        AlertDialog.Builder(this).setTitle("Experimental Shizuku app control")
-            .setMessage(shellControl.status()+"\n\nThis uses only the ADB-shell backend, not root. It can request a force-stop of an explicitly selected non-system app. Every force-stop requires a separate approval. No arbitrary shell, input injection or screen capture. The service disconnects when this panel loses foreground.")
-            .setNegativeButton("Close",null)
-            .setPositiveButton(if(connected)"Disconnect" else "Connect / grant permission"){_,_->
-                if(connected){shellControl.disconnect();session.report("Shell app control disconnected.")}else shellControl.connect()
-            }.create().let{owned(it)}
+        if(shellDialog?.isShowing==true){refreshShellStatus();return}
+        val content=column()
+        shellStatusView=label(shellControl.status(),16f)
+        content.addView(shellStatusView)
+        content.addView(label("1. Install/open official Shizuku. 2. Start its service using authorized wireless or USB debugging. 3. Enable Shizuku in Permissions (or Allow all). 4. Connect and grant the official Shizuku permission. Return here; the connection continues automatically.",14f,soft))
+        content.addView(label("Only the restricted non-system app force-stop tool is supported. No arbitrary shell, root, input injection or screen capture. The service is released while this panel is inactive and reconnects on return if you requested it in this session. Force-stop may lose unsaved work.",13f,soft))
+        content.addView(action("Open Shizuku"){shellControl.openManager()})
+        content.addView(action("Official Shizuku downloads"){openBrowser(Uri.parse("https://github.com/RikkaApps/Shizuku/releases"))})
+        content.addView(action("Shizuku setup guide"){openBrowser(Uri.parse("https://shizuku.rikka.app/guide/setup/"))})
+        val d=AlertDialog.Builder(this).setTitle("Shizuku connection").setView(ScrollView(this).apply{addView(content)})
+            .setNegativeButton("Close",null).create()
+        content.addView(action("Session permissions"){d.dismiss();sessionSettings(false)})
+        content.addView(action("Connect to Shizuku"){
+            if(!session.shellToolsAllowed){d.dismiss();sessionSettings(false)}
+            else {shellControl.connect();refreshShellStatus()}
+        })
+        content.addView(action("Disconnect Shizuku"){shellControl.disconnect();session.report("Shizuku disconnected.");refreshShellStatus()})
+        content.addView(action("Refresh connection status"){refreshShellStatus()})
+        shellDialog=d
+        d.setOnDismissListener{if(shellDialog===d){shellDialog=null;shellStatusView=null}}
+        owned(d);refreshShellStatus()
     }
     override fun onStart(){super.onStart();if(::bridge.isInitialized)bridge.onVisible()}
     override fun onStop(){if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
     override fun onResume(){
         super.onResume();foreground=true;if(::localActions.isInitialized)localActions.onResume();session.subscribe(watcher);voiceNav.resume()
+        if(::shellControl.isInitialized)shellControl.onResume()
         if(session.policy==null)sessionSettings(true)
+        refreshShellStatus()
     }
     override fun onPause(){
-        foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.disconnect();session.unsubscribe(watcher);stopReplySpeech();super.onPause()
+        foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech();super.onPause()
     }
     override fun onDestroy(){
         if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);tts?.shutdown();tts=null
@@ -305,7 +328,8 @@ class PanelActivity : Activity() {
         titleLine.text=session.activeTitle()
         nativeButton.text=if(session.nativeToolsAllowed)"Native AI tools: "+(if(session.nativeConfirmEach)"Ask" else "Session allowed") else "Native AI tools: Off"
         nativeButton.isEnabled=!session.busy
-        shellButton.text=if(!session.shellToolsAllowed)"Shell app control: Off" else if(shellControl.ready())"Shell app control: Ready" else "Shell app control: Connect"
+        shellButton.text=if(!session.shellToolsAllowed)"Shizuku: permission off" else if(shellControl.ready())"Shizuku: Ready" else "Shizuku: Connect"
+        refreshShellStatus()
         shellButton.isEnabled=!session.busy
         val profile=session.account
         val model=session.models.firstOrNull{it.id==session.selectedModel}?.title ?: "No model selected"
@@ -319,7 +343,7 @@ class PanelActivity : Activity() {
         composer.isEnabled=!session.busy
         sendButton.isEnabled=!session.busy
         talkButton.isEnabled=true
-        talkButton.text=if(!session.voiceModeActive)"Voice Mode: Off" else if(voiceNav.needsRestart())"Restart Voice Mode" else "Voice Mode: On"
+        refreshListeningButton()
         stopButton.isEnabled=session.busy||session.voiceModeActive||replySpeaking||tts?.isSpeaking==true||voiceApprovals.isActive()
         updateVoiceLine()
         if(session.replySerial!=observedReply){
@@ -525,13 +549,26 @@ class PanelActivity : Activity() {
         if(!::voiceLine.isInitialized)return
         val text=if(!session.voiceModeActive)"Voice Mode: Off" else "Voice Mode: "+voiceState+voiceMeter
         voiceLine.text=text+(if(voiceDetail.isNotBlank())"\n"+voiceDetail.take(240) else "")
-        if(::talkButton.isInitialized)talkButton.text=if(!session.voiceModeActive)"Voice Mode: Off" else if(voiceNav.needsRestart())"Restart Voice Mode" else "Voice Mode: On"
+        refreshListeningButton()
+    }
+    private fun refreshListeningButton(){
+        if(!::talkButton.isInitialized)return
+        val active=session.voiceModeActive&&!voiceNav.needsRestart()
+        val title=if(active)"Stop listening" else "Start listening"
+        talkButton.text=title;talkButton.contentDescription=title
+        talkButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(active)orange else blue)
+    }
+    private fun stopListening(){
+        voiceApprovals.useManual()
+        session.setVoiceMode(false)
+        voiceNav.suspendAudio()
+        voiceState="Off";voiceMeter="";voiceDetail="Microphone off. Start listening to resume."
+        updateVoiceLine()
     }
     private fun toggleVoiceMode(){
         if(!foreground)return
         if(session.voiceModeActive&&!voiceNav.needsRestart()){
-            voiceApprovals.useManual();session.setVoiceMode(false);voiceNav.suspendAudio();stopReplySpeech()
-            voiceDetail="";updateVoiceLine();return
+            stopListening();return
         }
         session.setVoiceMode(true);voiceDetail="";voiceState="Starting local Voice Mode…";updateVoiceLine()
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
@@ -570,8 +607,7 @@ class PanelActivity : Activity() {
     }
     private fun handleVoiceCommand(c:UiSpeech,modal:Boolean):Boolean{
         if(c.verb=="mute"){
-            stopEverything();session.setVoiceMode(false);voiceNav.suspendAudio()
-            voiceDetail="";updateVoiceLine();return true
+            stopListening();return true
         }
         if(c.verb=="stop"){stopEverything();return true}
         if(modal)return false
@@ -593,6 +629,7 @@ class PanelActivity : Activity() {
                 "work","work avatar"->{session.selectMode("Work");return true}
                 "account","account model"->{accounts();return true}
                 "room","enter room"->{if(!session.busy)enterRoom();return true}
+                "shizuku","shizuku connection","shell app control"->{if(!session.busy)showShellControl();return true}
                 "close assistant"->{if(!session.busy)finishAndRemoveTask();return true}
             }
         }

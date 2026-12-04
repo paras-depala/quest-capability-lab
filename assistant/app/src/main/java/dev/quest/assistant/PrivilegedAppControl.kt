@@ -2,6 +2,7 @@ package dev.quest.assistant
 
 import android.app.Activity
 import android.content.ComponentName
+import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
@@ -25,34 +26,88 @@ internal class PrivilegedAppControl(private val activity:Activity,private val pe
     private var args:Shizuku.UserServiceArgs?=null
     private var closed=false
     private var connecting=false
+    private var wanted=false
+    private var awaitingPermission=false
+    private val permissionListener=Shizuku.OnRequestPermissionResultListener{code,result->
+        if(code==603&&!closed&&awaitingPermission){
+            awaitingPermission=false
+            if(result==PackageManager.PERMISSION_GRANTED){
+                report("Shizuku permission granted. Connecting when the assistant panel is active.")
+                if(wanted&&permitted())connectInternal(false)
+            }else{
+                wanted=false;releaseTransport();report("Shizuku permission denied. Elevated actions remain disabled.")
+            }
+        }
+    }
+    private val binderListener=Shizuku.OnBinderReceivedListener{
+        if(!closed&&wanted&&permitted())connectInternal(false)
+    }
+    private val deadListener=Shizuku.OnBinderDeadListener{
+        if(!closed){releaseTransport();awaitingPermission=false;report("Shizuku stopped. Elevated actions disabled.")}
+    }
+    init{
+        Shizuku.addRequestPermissionResultListener(permissionListener)
+        Shizuku.addBinderReceivedListener(binderListener)
+        Shizuku.addBinderDeadListener(deadListener)
+    }
+    fun installed():Boolean=runCatching{
+        activity.packageManager.getApplicationInfo("moe.shizuku.privileged.api",PackageManager.ApplicationInfoFlags.of(0L))
+        true
+    }.getOrDefault(false)
+    fun openManager(){
+        if(closed)return
+        val pkg="moe.shizuku.privileged.api"
+        if(!installed()){report("Official Shizuku is not installed. Install it from its official release page first.");return}
+        try{
+            val target=activity.packageManager.getLaunchIntentForPackage(pkg)
+                ?:Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+            activity.startActivity(target)
+        }catch(_:Exception){report("Open Shizuku manually from the headset app library.")}
+    }
     fun ready():Boolean=remote?.isBinderAlive==true&&runCatching{
         Shizuku.pingBinder()&&Shizuku.getUid()==2000&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
     fun status():String=try{
         when{
-            !Shizuku.pingBinder()->"Shizuku is not running. Start the official app using authorized debugging."
+            !installed()&&!Shizuku.pingBinder()->"Shizuku not detected. Install the official manager."
+            !Shizuku.pingBinder()->"Shizuku is installed but its service is not running. Start it using authorized debugging."
             Shizuku.getUid()!=2000->"Only the ADB-shell Shizuku backend is supported. Root is not used."
             Shizuku.getVersion()<13->"Shizuku API 13 or newer is required."
-            Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED->"Shizuku app permission has not been granted."
-            ready()->"ADB-shell app control is connected for this foreground panel."
+            awaitingPermission->"Waiting for your Shizuku permission decision."
+            Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED->"Shizuku is running. Grant Quest Assistant permission."
+            ready()->"Ready — restricted ADB-shell app control is connected for this foreground panel."
             connecting->"Connecting to the local restricted service."
             else->"Shizuku is available. The restricted service is not connected."
         }
     }catch(_:Exception){"Shizuku status is unavailable."}
     fun connect(){
-        if(closed||!permitted()){report("Enable experimental app force-stop in session permissions first.");return}
+        if(closed||!permitted()){report("Enable Shizuku app control in session permissions first.");return}
+        wanted=true
+        connectInternal(true)
+    }
+    fun onResume(){
+        if(!closed&&wanted&&permitted())connectInternal(false)
+    }
+    fun onPause(){releaseTransport()}
+    private fun connectInternal(requestGrant:Boolean){
+        if(closed||!wanted||!permitted())return
         try{
             if(!Shizuku.pingBinder()||Shizuku.getUid()!=2000||Shizuku.getVersion()<13){report(status());return}
             if(Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED){
-                Shizuku.requestPermission(603)
-                report("Grant Quest Assistant permission in Shizuku, then return and press Connect again.")
+                if(requestGrant&&!awaitingPermission){
+                    awaitingPermission=true
+                    try{Shizuku.requestPermission(603)}
+                    catch(e:Exception){awaitingPermission=false;throw e}
+                    report("Grant Quest Assistant permission in Shizuku, then return. Connection continues automatically.")
+                }else report(status())
                 return
             }
             if(ready()||connecting){report(status());return}
-            disconnect()
+            awaitingPermission=false
+            releaseTransport()
             val ticket=epoch.incrementAndGet()
             val serviceArgs=Shizuku.UserServiceArgs(ComponentName(activity,QuestShellService::class.java))
-                .tag("quest-stop-"+UUID.randomUUID().toString()).processNameSuffix("quest_stop").daemon(false).version(6)
+                .tag("quest-stop-"+UUID.randomUUID().toString()).processNameSuffix("quest_stop").daemon(false).version(7)
             val conn=object:ServiceConnection{
                 override fun onServiceConnected(name:ComponentName?,binder:IBinder?){
                     ui.post{
@@ -64,29 +119,36 @@ internal class PrivilegedAppControl(private val activity:Activity,private val pe
                                 if(closed||epoch.get()!=ticket)return@post
                                 connecting=false
                                 if(ok&&permitted()){remote=binder;report("Restricted ADB-shell app control ready.")}
-                                else{disconnect();report("Shizuku service identity check failed. Elevated tools remain disabled.")}
+                                else{wanted=false;releaseTransport();report("Shizuku service identity check failed. Elevated tools remain disabled.")}
                             }
                         }
                     }
                 }
                 override fun onServiceDisconnected(name:ComponentName?){
-                    ui.post{if(epoch.get()==ticket){disconnect();report("Shizuku disconnected. Elevated tools disabled.")}}
+                    ui.post{if(epoch.get()==ticket){releaseTransport();report("Shizuku disconnected. Elevated tools disabled.")}}
                 }
             }
             connection=conn;args=serviceArgs;connecting=true
             Shizuku.bindUserService(serviceArgs,conn)
             report("Connecting to restricted Shizuku service…")
             ui.postDelayed({
-                if(epoch.get()==ticket&&connecting){disconnect();report("Shizuku service connection timed out. Normal tools remain available.")}
+                if(epoch.get()==ticket&&connecting){wanted=false;releaseTransport();report("Shizuku service connection timed out. Normal tools remain available.")}
             },15_000)
-        }catch(_:Exception){disconnect();report("Shizuku connection failed. Normal tools remain available.")}
+        }catch(_:Exception){wanted=false;awaitingPermission=false;releaseTransport();report("Shizuku connection failed. Normal tools remain available.")}
     }
-    fun disconnect(){
+    fun disconnect(){wanted=false;awaitingPermission=false;releaseTransport()}
+    private fun releaseTransport(){
         epoch.incrementAndGet();remote=null;connecting=false
         val a=args;val c=connection;args=null;connection=null
         if(a!=null)runCatching{Shizuku.unbindUserService(a,c,true)}
     }
-    fun destroy(){closed=true;disconnect();worker.shutdown();ui.removeCallbacksAndMessages(null)}
+    fun destroy(){
+        closed=true;disconnect()
+        Shizuku.removeRequestPermissionResultListener(permissionListener)
+        Shizuku.removeBinderReceivedListener(binderListener)
+        Shizuku.removeBinderDeadListener(deadListener)
+        worker.shutdown();ui.removeCallbacksAndMessages(null)
+    }
     private fun invoke(binder:IBinder,code:Int,name:String?):Int{
         val request=Parcel.obtain();val reply=Parcel.obtain()
         try{

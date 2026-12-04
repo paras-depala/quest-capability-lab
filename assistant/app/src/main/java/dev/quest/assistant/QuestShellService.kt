@@ -15,7 +15,10 @@ import java.util.concurrent.TimeUnit
  * command, arbitrary user ID, file access, input injection, or generic IPC.
  */
 class QuestShellService(private val context:Context):Binder(){
-    private val ownerUid=context.applicationInfo.uid
+    private val ownerPackage="dev.quest.assistant"
+    private val ownerUid=try{
+        context.packageManager.getApplicationInfo(ownerPackage,PackageManager.ApplicationInfoFlags.of(0L)).uid
+    }catch(_:Exception){-1}
     companion object {
         internal const val DESCRIPTOR="dev.quest.assistant.shell.v1"
         internal const val CHECK=IBinder.FIRST_CALL_TRANSACTION
@@ -42,7 +45,7 @@ class QuestShellService(private val context:Context):Binder(){
         reply?.writeNoException();reply?.writeInt(status);return true
     }
     private fun stopPackage(name:String):Int {
-        if(!ShellAppPolicy.allowedName(name)||name==context.packageName)return 1
+        if(!ShellAppPolicy.allowedName(name)||name==ownerPackage)return 1
         val user=ownerUid/100000
         // The initial pilot is restricted to the primary headset user.
         if(user!=0)return 1
