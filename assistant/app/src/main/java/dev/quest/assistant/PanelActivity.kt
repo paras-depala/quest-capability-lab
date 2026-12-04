@@ -30,6 +30,10 @@ class PanelActivity : Activity() {
     private var replyTicket=0L
     private lateinit var shellControl:PrivilegedAppControl
     private lateinit var shellButton:Button
+    private lateinit var visionButton:Button
+    private var visionTicket=-1L
+    private var visionDialog:AlertDialog?=null
+    private val visionRequestCode=71
     private var shellStatusView:TextView?=null
     private var shellDialog:AlertDialog?=null
     private var submitDialog:AlertDialog?=null
@@ -248,7 +252,8 @@ class PanelActivity : Activity() {
         nativeButton=action("Native AI tools: Off"){if(!session.busy)sessionSettings(false)}.apply{contentDescription="Native tools"}
         row(root,nativeButton,bridgeButton)
         shellButton=action("Device control: Connect"){showShellControl()}.apply{contentDescription="Device control"}
-        root.addView(shellButton)
+        visionButton=action("Vision: capture"){openVision()}.apply{contentDescription="Vision"}
+        row(root,shellButton,visionButton)
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
         row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
@@ -375,9 +380,11 @@ class PanelActivity : Activity() {
         refreshShellStatus()
     }
     override fun onPause(){
+        visionDialog?.dismiss()
         foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech();super.onPause()
     }
     override fun onDestroy(){
+        clearVision()
         if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);tts?.shutdown();tts=null
         if(isFinishing&&!enteringRoom)session.endOperationalSession()
         super.onDestroy()
@@ -391,6 +398,12 @@ class PanelActivity : Activity() {
         shellButton.text=if(!session.shellToolsAllowed)"Device control: permission off" else if(LocalWirelessAdb.ready(session.nativePermissionEpoch))"Wireless ADB: Ready" else if(LocalWirelessAdb.paired(session.nativePermissionEpoch))"Wireless ADB: paired — connect" else if(shellControl.ready())"Shizuku: Ready" else "Device control: Connect"
         refreshShellStatus()
         shellButton.isEnabled=!session.busy
+        visionButton.text=when{
+            VisionCapture.frame()!=null->"Vision: review image"
+            VisionCapture.capturing()->"Vision: capturing — cancel"
+            else->"Vision: capture"
+        }
+        visionButton.isEnabled=!session.busy
         val profile=session.account
         val model=session.models.firstOrNull{it.id==session.selectedModel}?.title ?: "No model selected"
         accountLine.text=(profile?.label ?: "Not connected")+" · "+model+" · "+session.effort+"\n"+session.connectionStep()
@@ -422,6 +435,72 @@ class PanelActivity : Activity() {
             startActivity(Intent(this,RoomActivity::class.java).apply{action=Intent.ACTION_MAIN;addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)})
             finishAndRemoveTask()
         }catch(_:Exception){enteringRoom=false;session.report("Could not start the immersive room.")}
+    }
+    private fun clearVision(){
+        visionTicket=-1L;visionDialog?.dismiss();visionDialog=null
+        VisionCapture.clear()
+        stopService(Intent(this,VisionCaptureService::class.java))
+    }
+    private fun openVision(){
+        if(!foreground||session.busy)return
+        if(session.policy==null){sessionSettings(true);return}
+        if(bridge.hasPendingApproval()){session.report("Resolve the pending MCP approval first.");return}
+        if(VisionCapture.capturing()){
+            clearVision();session.report("Screen capture cancelled.");return
+        }
+        val jpeg=VisionCapture.frame()
+        if(jpeg!=null){reviewVision(jpeg);return}
+        stopListening()
+        val d=AlertDialog.Builder(this).setTitle("Capture a screen image?")
+            .setMessage("Choose a screen or application in Android's screen-sharing prompt. One still image will be captured locally after a short delay. You can review or discard it before anything is sent. Avoid passwords, payment screens and private information. Protected content may be blank.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Choose screen"){_,_->
+                if(foreground&&!session.busy){
+                    try{
+                        visionTicket=VisionCapture.begin()
+                        val manager=getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                        startActivityForResult(manager.createScreenCaptureIntent(),visionRequestCode)
+                    }catch(_:Exception){clearVision();session.report("Horizon OS did not open the screen-sharing consent prompt.")}
+                }
+            }.create()
+        d.show()
+    }
+    private fun reviewVision(jpeg:ByteArray){
+        if(visionDialog?.isShowing==true)return
+        val preview=android.graphics.BitmapFactory.decodeByteArray(jpeg,0,jpeg.size)
+            ?:run{clearVision();session.report("Screen preview could not be decoded.");return}
+        val content=column()
+        content.addView(label("Local preview — only this image will be shared. Check that the captured view is the intended app, not sensitive information. If the frame is black or incorrect, discard it.",14f,soft))
+        val image=ImageView(this).apply{setImageBitmap(preview);adjustViewBounds=true;scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription="Captured screen preview"}
+        content.addView(image,LinearLayout.LayoutParams(-1,dp(250)))
+        val question=EditText(this).apply{
+            hint="Ask about this image";setText(composer.text.toString().trim().ifBlank{"What can you see in this image?"})
+            setTextColor(Color.WHITE);isSaveEnabled=false;maxLines=4
+        }
+        content.addView(question)
+        content.addView(label("Uses your connected ChatGPT plan with a compatible image-capable model. No separate API key or paid fallback. Image bytes are not saved in local chat history.",13f,soft))
+        val d=AlertDialog.Builder(this).setTitle("Review and ask about screen")
+            .setView(ScrollView(this).apply{addView(content)})
+            .setNegativeButton("Discard"){_,_->clearVision();session.report("Screen image discarded.")}
+            .setPositiveButton("Send image to ChatGPT",null).create()
+        visionDialog=d
+        d.setOnDismissListener{
+            image.setImageDrawable(null);preview.recycle()
+            if(visionDialog===d)visionDialog=null
+        }
+        d.show()
+        d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            if(!foreground||session.busy||bridge.hasPendingApproval()||VisionCapture.frame()!==jpeg){
+                d.dismiss();session.report("Screen preview expired or the active session changed.");return@setOnClickListener
+            }
+            val text=question.text.toString().trim()
+            if(text.isBlank()||text.length>24_000){question.error="Enter a question";return@setOnClickListener}
+            if(!session.canChat()){session.report("Connect your ChatGPT plan and confirm included usage first.");return@setOnClickListener}
+            voiceNav.suspendAudio();stopReplySpeech()
+            if(session.send(text,vision=jpeg)){
+                d.dismiss();clearVision()
+            }
+        }
     }
     private fun requestSend(){
         val text=composer.text.toString().trim()
@@ -659,6 +738,7 @@ class PanelActivity : Activity() {
     }
     private fun stopReplySpeech(){replyTicket++;replySpeaking=false;tts?.stop()}
     private fun stopEverything(){
+        clearVision()
         voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null
         voiceNav.suspendAudio();stopReplySpeech();session.cancel();localActions.cancelPending()
         if(::bridge.isInitialized)bridge.abortPending()
@@ -758,6 +838,18 @@ class PanelActivity : Activity() {
     }
     override fun onActivityResult(code:Int,result:Int,data:Intent?){
         super.onActivityResult(code,result,data)
+        if(code==visionRequestCode){
+            val ticket=visionTicket;visionTicket=-1L
+            if(result!=RESULT_OK||data==null||!VisionCapture.takeConsent(ticket)){
+                clearVision();session.report("Screen-sharing authorization cancelled or expired.");return
+            }
+            try{
+                startForegroundService(Intent(this,VisionCaptureService::class.java).setAction(VisionCaptureService.ACTION_CAPTURE)
+                    .putExtra(VisionCaptureService.EXTRA_TICKET,ticket).putExtra(VisionCaptureService.EXTRA_CONSENT,data))
+                session.report("Capturing one local screen image. Review it using Vision.")
+            }catch(_:Exception){clearVision();session.report("Horizon OS rejected the screen capture service.")}
+            return
+        }
         if(code!=44)return
         val text=exportText;exportText=null
         if(result==RESULT_OK&&text!=null)data?.data?.let{uri->
