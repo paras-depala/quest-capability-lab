@@ -40,6 +40,7 @@ internal object AssistantSession {
     var confirmExplicitRequests=false; private set
     var voiceApprovalAllowed=false; private set
     var voiceNavigationAllowed=false; private set
+    var voiceModeActive=false; private set
     var voiceSystemFallback=false; private set
     var shellToolsAllowed=false; private set
     var nativePermissionEpoch=0L; private set
@@ -198,6 +199,7 @@ internal object AssistantSession {
         nativeConfirmEach=confirmNative
         voiceApprovalAllowed=voiceApproval;voiceSystemFallback=voiceFallback
         voiceNavigationAllowed=voiceNavigation
+        voiceModeActive=voiceNavigation&&mic
         prefs.edit().putBoolean("ordinary_mic",mic).putBoolean("ordinary_speak",speak)
             .putBoolean("ordinary_history",remember).putBoolean("ordinary_native",nativeTools)
             .putBoolean("ordinary_apps",appTools).putBoolean("ordinary_confirm_requests",confirmExplicitRequests)
@@ -246,16 +248,20 @@ internal object AssistantSession {
         // Persisting basic native availability NEVER persists a grant to act without approval.
         nativeConfirmEach=true
     }
-    fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){
-        voiceNavigationAllowed=allowed;voiceSystemFallback=allowed&&online
-        if(allowed){voiceApprovalAllowed=true;microphoneAllowed=true}
-        prefs.edit().putBoolean("ordinary_voice_navigation",allowed)
-            .putBoolean("ordinary_voice_approval",voiceApprovalAllowed).putBoolean("ordinary_mic",microphoneAllowed).apply()
+    fun setVoiceMode(active:Boolean){
+        voiceModeActive=active
+        if(active){
+            voiceNavigationAllowed=true;voiceApprovalAllowed=true;microphoneAllowed=true
+            prefs.edit().putBoolean("ordinary_voice_navigation",true)
+                .putBoolean("ordinary_voice_approval",true).putBoolean("ordinary_mic",true).apply()
+        }
+        voiceSystemFallback=false
         changed()
     }
+    fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){setVoiceMode(allowed)}
     fun endOperationalSession(){
         policy=null;roomAllowed=false;installedAppsAllowed=false;nativeConfirmEach=true
-        voiceSystemFallback=false;shellToolsAllowed=false;nativePermissionEpoch++
+        voiceModeActive=false;voiceSystemFallback=false;shellToolsAllowed=false;nativePermissionEpoch++
         restoreOrdinaryPreferences();changed()
     }
     fun chooseModel(id:String){if(!busy&&models.any{it.id==id}){selectedModel=id;persistAccount();changed()}}

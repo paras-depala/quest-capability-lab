@@ -30,6 +30,30 @@ internal object VoiceUiWords{
         }
         return null
     }
+    fun natural(s:String,modal:Boolean):UiSpeech?{
+        parse(s)?.let{return it}
+        val k=key(s)
+        val fixed=mapOf(
+            "stop listening" to UiSpeech("mute"), "turn off voice mode" to UiSpeech("mute"),
+            "stop voice mode" to UiSpeech("mute"), "stop" to UiSpeech("stop"),
+            "cancel" to UiSpeech("stop"), "repeat" to UiSpeech("read"),
+            "read reply" to UiSpeech("read"), "help" to UiSpeech("help"),
+            "scroll up" to UiSpeech("up"), "scroll down" to UiSpeech("down"),
+            "go back" to UiSpeech("back"), "close dialog" to UiSpeech("back"),
+            "open settings" to UiSpeech("click","Settings"),
+            "open permissions" to UiSpeech("click","Permissions"),
+            "show permissions" to UiSpeech("click","Permissions"),
+            "open account" to UiSpeech("click","Account"),
+            "new chat" to UiSpeech("click","New chat"),
+            "start a new chat" to UiSpeech("click","New chat"),
+            "switch to work avatar" to UiSpeech("click","Work avatar"),
+            "switch to chat avatar" to UiSpeech("click","Chat avatar"),
+            "open room" to UiSpeech("click","Room"))
+        fixed[k]?.let{return it}
+        // In app-owned menus, natural label commands are local, not AI prompts.
+        if(modal)return parse("Assistant "+s)
+        return null
+    }
     fun consensus(rows:List<String>,scores:FloatArray?):UiSpeech?{
         val first=rows.firstOrNull()?.let(::parse)?:return null
         val confidence=scores?.firstOrNull()

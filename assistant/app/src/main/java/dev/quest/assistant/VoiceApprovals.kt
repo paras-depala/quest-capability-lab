@@ -3,15 +3,11 @@ package dev.quest.assistant
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import java.util.concurrent.atomic.AtomicBoolean
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -25,16 +21,16 @@ import java.util.Locale
 internal class VoiceApprovals(private val activity:Activity,
     private val foreground:()->Boolean,private val permitted:()->Boolean,
     private val systemFallback:()->Boolean,private val stopOtherAudio:()->Unit,
-    private val report:(String)->Unit){
+    private val report:(String)->Unit,private val state:(String)->Unit=report){
     private val ui=Handler(Looper.getMainLooper())
     private var current:Pending?=null
-    private var recognizer:SpeechRecognizer?=null
+    private var recognizer:QuietSpeechCapture?=null
     private var engine:TextToSpeech?=null
     private var ttsReady=false
     private var destroyed=false
     private var serial=0L
     private data class Pending(val dialog:AlertDialog,val prompt:String,val valid:()->Boolean,
-        val stop:()->Unit,val deadline:Long,var attempts:Int=0,var listenGeneration:Long=0,var shown:Boolean=false,var ready:Boolean=false)
+        val stop:()->Unit,val deadline:Long,var attempts:Int=0,var listenGeneration:Long=0,var shown:Boolean=false,var ready:Boolean=false,var armed:AtomicBoolean=AtomicBoolean(false))
     fun isActive()=current!=null
     private fun active(p:Pending)=!destroyed&&current===p&&(!p.shown||p.dialog.isShowing)&&foreground()&&
         permitted()&&p.valid()&&SystemClock.elapsedRealtime()<p.deadline
@@ -47,8 +43,8 @@ internal class VoiceApprovals(private val activity:Activity,
         if(current!=null){dialog.show();report("Another voice decision is pending; use the buttons.");return}
         stopOtherAudio()
         val p=Pending(dialog,description.take(600),valid,onStop,SystemClock.elapsedRealtime()+45_000L)
-        current=p;report("Preparing approval microphone…");listen(p)
-        ui.postDelayed({if(current===p&&!p.shown){if(active(p))fail(p,"Microphone startup timed out.")else end(p)}},3000L)
+        current=p;state("Preparing approval microphone…");listen(p)
+        ui.postDelayed({if(current===p&&!p.shown){if(active(p))fail(p,"Local microphone startup timed out.")else end(p)}},8000L)
         ui.postDelayed({if(current===p){if(active(p))fail(p,"Voice approval timed out.")else end(p)}},45_000L)
     }
     private fun reveal(p:Pending){
@@ -59,16 +55,17 @@ internal class VoiceApprovals(private val activity:Activity,
     }
     private fun end(p:Pending){
         if(current!==p)return
-        current=null;serial++;stopRecognizer();runCatching{engine?.stop()}
+        p.armed.set(false);current=null;serial++;stopRecognizer();runCatching{engine?.stop()}
     }
     fun stopFor(dialog:AlertDialog?){val p=current;if(p!=null&&p.dialog===dialog)end(p)}
     fun stopAll(){current?.let{end(it)};stopRecognizer();runCatching{engine?.stop()}}
+    fun useManual(){current?.let{p->reveal(p);end(p)};state("Voice approval off")}
     fun destroy(){stopAll();destroyed=true;ui.removeCallbacksAndMessages(null);engine?.shutdown();engine=null;ttsReady=false}
     private fun stopRecognizer(){
-        val old=recognizer;recognizer=null
-        old?.let{runCatching{it.cancel()};runCatching{it.destroy()}}
+        current?.armed?.set(false)
+        val old=recognizer;recognizer=null;old?.stop()
     }
-    private fun fail(p:Pending,message:String){if(current===p){reveal(p);end(p);report(message+" Use the visible buttons.")}}
+    private fun fail(p:Pending,message:String){if(current===p){reveal(p);end(p);state("Manual approval required");report(message+" Use the visible buttons.")}}
     private fun prompt(p:Pending){
         if(!active(p)){end(p);return}
         stopRecognizer();stopOtherAudio();runCatching{engine?.stop()}
@@ -115,60 +112,64 @@ internal class VoiceApprovals(private val activity:Activity,
     private fun listen(p:Pending){
         if(!active(p)){end(p);return}
         if(p.attempts>=3){fail(p,"No unambiguous voice decision was received.");return}
-        val offline=runCatching{SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)}.getOrDefault(false)
-        if(!offline&&(!systemFallback()||!SpeechRecognizer.isRecognitionAvailable(activity))){
-            fail(p,"No usable on-device recognizer is available on this headset.");return
-        }
         stopRecognizer();p.attempts++;p.ready=false
-        val listening=++p.listenGeneration
-        try{
-            val sr=if(offline)SpeechRecognizer.createOnDeviceSpeechRecognizer(activity) else SpeechRecognizer.createSpeechRecognizer(activity)
-            recognizer=sr
-            fun valid()=active(p)&&recognizer===sr&&p.listenGeneration==listening
-            fun retry(){
-                stopRecognizer()
-                if(active(p)&&p.attempts<3){
-                    report("Voice decision unclear. Say approve, deny, cancel, stop or repeat.")
-                    ui.postDelayed({if(active(p)&&recognizer==null)listen(p)},600)
-                }else fail(p,"No unambiguous voice decision was received.")
-            }
-            sr.setRecognitionListener(object:RecognitionListener{
-                override fun onReadyForSpeech(params:Bundle?){if(valid()){p.ready=true;reveal(p);report("Listening for approval: say Approve, Deny, Cancel, Stop or Repeat.")}}
-                override fun onBeginningOfSpeech(){}
-                override fun onRmsChanged(rmsdB:Float){}
-                override fun onBufferReceived(buffer:ByteArray?){}
-                override fun onEndOfSpeech(){}
-                override fun onPartialResults(partialResults:Bundle?){}
-                override fun onEvent(eventType:Int,params:Bundle?){}
-                override fun onError(error:Int){
-                    if(!valid())return
-                    if(error==SpeechRecognizer.ERROR_NO_MATCH||error==SpeechRecognizer.ERROR_SPEECH_TIMEOUT)retry()
-                    else fail(p,"Speech recognition unavailable (code "+error+").")
-                }
-                override fun onResults(results:Bundle?){
-                    if(!valid())return
-                    if(!p.ready||!p.shown){retry();return}
-                    val hypotheses=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?:arrayListOf()
-                    val decision=ApprovalWords.parse(hypotheses,results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES))
-                    if(decision==null){retry();return}
-                    stopRecognizer()
-                    if(!active(p)){end(p);return}
-                    when(decision){
-                        VoiceDecision.REPEAT->{p.attempts=0;prompt(p)}
-                        VoiceDecision.APPROVE->{end(p);p.dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()}
-                        VoiceDecision.DENY,VoiceDecision.CANCEL->{end(p);p.dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.performClick()}
-                        VoiceDecision.STOP->{end(p);p.stop()}
+        val ticket=++p.listenGeneration
+        val arm=AtomicBoolean(false);p.armed=arm
+        fun valid()=active(p)&&p.listenGeneration==ticket
+        fun focused()=p.dialog.window?.decorView?.hasWindowFocus()==true
+        fun retry(){
+            stopRecognizer()
+            if(active(p)&&p.attempts<3){
+                state("Decision unclear — please repeat")
+                ui.postDelayed({if(active(p)&&recognizer==null)listen(p)},250)
+            }else fail(p,"No unambiguous voice decision was received.")
+        }
+        val capture=QuietSpeechCapture(activity.applicationContext,
+            ready={
+                if(valid()){
+                    p.ready=true;reveal(p)
+                    if(valid()&&p.shown){
+                        // Wait for actual dialog focus so no pre-prompt audio can authorize it.
+                        fun armWhenFocused(){
+                            if(!valid())return
+                            if(focused()){arm.set(true);state("Listening for Approve or Deny")}
+                            else ui.postDelayed({armWhenFocused()},50L)
+                        }
+                        armWhenFocused()
                     }
                 }
-            })
-            sr.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE,"en-GB")
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,offline)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,3)
-            })
-            ui.postDelayed({if(valid())retry()},12_000L)
-        }catch(_:Exception){fail(p,"Could not start headset speech recognition.")}
+            },
+            result={value->
+                if(valid()){
+                    if(!p.ready||!p.shown||!arm.get()||!focused()){retry()}
+                    else{
+                        val decision=if(value?.usableForControl()==true)ApprovalWords.parse(listOf(value.text),floatArrayOf(value.confidence))else null
+                        if(decision==null)retry()
+                        else{
+                            stopRecognizer()
+                            if(active(p)&&focused()){
+                                when(decision){
+                                    VoiceDecision.REPEAT->{p.attempts=0;prompt(p)}
+                                    VoiceDecision.APPROVE->{end(p);p.dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()}
+                                    VoiceDecision.DENY,VoiceDecision.CANCEL->{end(p);p.dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.performClick()}
+                                    VoiceDecision.STOP->{end(p);p.stop()}
+                                }
+                            }else end(p)
+                        }
+                    }
+                }
+            },
+            failure={message->if(valid())fail(p,message)},
+            approval=true,armed=arm,
+            stage={message->if(valid())state(message)})
+        recognizer=capture
+        capture.start()
+        // Focus/permission changes disarm the approval microphone and stop it.
+        fun watch(){
+            if(!valid()){if(current===p&&p.listenGeneration==ticket)end(p);return}
+            if(arm.get()&&!focused()){fail(p,"Approval lost window focus.");return}
+            ui.postDelayed({watch()},100L)
+        }
+        ui.postDelayed({watch()},100L)
     }
 }

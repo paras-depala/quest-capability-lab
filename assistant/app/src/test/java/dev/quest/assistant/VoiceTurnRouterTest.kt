@@ -1,0 +1,32 @@
+package dev.quest.assistant
+
+import org.junit.Assert.*
+import org.junit.Test
+class VoiceTurnRouterTest {
+    private fun heard(text:String,score:Float=.90f,noSpeech:Float=.10f)=QuietTranscript(text,score,noSpeech)
+    @Test fun conversationalSpeechDoesNotNeedWakeWord(){
+        assertEquals(VoiceTurn.Prompt("What is two plus two?"),VoiceTurnRouter.route(heard("What is two plus two?",.65f),false,false,true))
+        assertTrue(VoiceTurnRouter.route(heard("What is two plus two?",.3f),false,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard("Hello",.9f,.9f),false,false,true) is VoiceTurn.Ignored)
+    }
+    @Test fun onlyClearLocalCommandsCanDispatch(){
+        assertEquals(VoiceTurn.Control(UiSpeech("click","Permissions")),VoiceTurnRouter.route(heard("Open permissions"),false,false,true))
+        assertEquals(VoiceTurn.Control(UiSpeech("check","Installed apps")),VoiceTurnRouter.route(heard("Assistant check Installed apps"),true,false,true))
+        assertTrue(VoiceTurnRouter.route(heard("Open permissions",.65f),false,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard("Approve"),false,false,true) is VoiceTurn.Ignored)
+        assertEquals(VoiceTurn.Prompt("Open YouTube"),VoiceTurnRouter.route(heard("Open YouTube"),false,false,true))
+    }
+    @Test fun blockedContextsDoNotSubmit(){
+        assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),true,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),false,true,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),false,false,false) is VoiceTurn.Ignored)
+        assertEquals(VoiceTurn.Control(UiSpeech("stop")),VoiceTurnRouter.route(heard("Stop"),false,true,true))
+    }
+    @Test fun approvalEndpointIsShorterButStillRequiresSpeech(){
+        val e=QuietEndpoint(35,7)
+        repeat(12){e.accept(true)}
+        repeat(34){assertEquals(QuietEndpoint.Event.CONTINUE,e.accept(false))}
+        assertEquals(QuietEndpoint.Event.COMPLETE,e.accept(false))
+        assertFalse(heard("Approve",.65f).usableForControl())
+    }
+}

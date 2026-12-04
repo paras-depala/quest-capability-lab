@@ -10,9 +10,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
@@ -38,6 +35,10 @@ class PanelActivity : Activity() {
     private lateinit var bridgeButton:Button
     private lateinit var accountLine:TextView
     private lateinit var statusLine:TextView
+    private lateinit var voiceLine:TextView
+    private var voiceState="Off"
+    private var voiceMeter=""
+    private var voiceDetail=""
     private lateinit var titleLine:TextView
     private lateinit var messages:LinearLayout
     private lateinit var connectionButton:Button
@@ -57,10 +58,8 @@ class PanelActivity : Activity() {
     private lateinit var chatButton:Button
     private lateinit var workButton:Button
     private lateinit var force:CheckBox
-    private var speech:SpeechRecognizer?=null
     private var tts:TextToSpeech?=null
     private var ttsReady=false
-    private var listening=false
     private var foreground=false
     private var observedReply=0L
     private var exportText:String?=null
@@ -225,12 +224,17 @@ class PanelActivity : Activity() {
         connectionButton=action("Connect account"){accounts()}.apply{contentDescription="Account"}
         accountRow.addView(connectionButton)
         root.addView(accountRow)
-        voiceNav=VoiceNavigation(this,{session.voiceNavigationAllowed},{session.voiceSystemFallback},
-            {listening||replySpeaking||tts?.isSpeaking==true||(::voiceApprovals.isInitialized&&voiceApprovals.isActive())||
+        voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},
+            {replySpeaking||tts?.isSpeaking==true||(::voiceApprovals.isInitialized&&voiceApprovals.isActive())||
                 submitDialog!=null||(::bridge.isInitialized&&bridge.hasPendingApproval())},
-            {message->session.report(message)},::handleVoiceCommand)
-        voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceApprovalAllowed||session.voiceNavigationAllowed},{session.voiceSystemFallback},
-            {voiceNav.suspendAudio();stopVoice();stopReplySpeech()},{message->session.report(message)})
+            {message->voiceDetail=message;updateVoiceLine()},::handleVoiceCommand,
+            conversation=::submitVoicePrompt,canConverse={session.policy!=null&&session.canChat()},
+            busy={session.busy},contextKey={voiceContextKey()},
+            state={message->voiceState=message;voiceMeter="";updateVoiceLine()},
+            audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()})
+        voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceModeActive&&session.voiceApprovalAllowed&&session.microphoneAllowed},{false},
+            {voiceNav.suspendAudio();stopReplySpeech()},{message->voiceDetail=message;updateVoiceLine()},
+            {message->voiceState=message;voiceMeter="";updateVoiceLine()})
         shellControl=PrivilegedAppControl(this,{foreground&&session.shellToolsAllowed},{message->session.report(message)})
         headsetActions=HeadsetActions(this){voiceNav.register(it)}
         localActions=LocalActionController(this,headsetActions,voiceApprovals,shellControl)
@@ -241,11 +245,11 @@ class PanelActivity : Activity() {
         row(root,nativeButton,bridgeButton)
         shellButton=action("Shell app control"){showShellControl()}.apply{contentDescription="Shell app control"}
         root.addView(shellButton)
-        row(root,action("Start voice controls"){enableVoice(false)},action("Voice with system speech"){enableVoice(true)})
         chatButton=action("Chat avatar"){session.selectMode("Chat")}
         workButton=action("Work specialist"){session.selectMode("Work")}
         row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
         statusLine=label("",13f,soft);root.addView(statusLine)
+        voiceLine=label("Voice Mode: Off",13f,soft).apply{maxLines=4};root.addView(voiceLine)
         scroll=ScrollView(this).apply{isFillViewport=true}
         messages=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(8),dp(4),dp(8),dp(8))}
         scroll.addView(messages,ViewGroup.LayoutParams(-1,-2))
@@ -260,7 +264,7 @@ class PanelActivity : Activity() {
         box.addView(composer,LinearLayout.LayoutParams(-1,-2))
         force=CheckBox(this).apply{text="Require approval for this request";setTextColor(soft);textSize=12f}
         box.addView(force)
-        talkButton=action("Speak"){startVoice()}.apply{contentDescription="Speak and auto-send"}
+        talkButton=action("Voice Mode: Off"){toggleVoiceMode()}.apply{contentDescription="Voice Mode"}
         sendButton=action("Send"){requestSend()}.apply{backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setTextColor(Color.BLACK)}
         stopButton=action("Stop"){stopEverything()}
         row(box,talkButton,stopButton,sendButton)
@@ -286,10 +290,10 @@ class PanelActivity : Activity() {
         if(session.policy==null)sessionSettings(true)
     }
     override fun onPause(){
-        foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.disconnect();session.unsubscribe(watcher);stopVoice();stopReplySpeech();super.onPause()
+        foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.disconnect();session.unsubscribe(watcher);stopReplySpeech();super.onPause()
     }
     override fun onDestroy(){
-        if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);stopVoice();tts?.shutdown();tts=null
+        if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);tts?.shutdown();tts=null
         if(isFinishing&&!enteringRoom)session.endOperationalSession()
         super.onDestroy()
     }
@@ -312,13 +316,15 @@ class PanelActivity : Activity() {
         renderMessages();renderNav()
         composer.isEnabled=!session.busy
         sendButton.isEnabled=!session.busy
-        talkButton.isEnabled=!session.busy&&!listening
-        stopButton.isEnabled=session.busy||listening||replySpeaking||tts?.isSpeaking==true||voiceApprovals.isActive()
+        talkButton.isEnabled=true
+        talkButton.text=if(!session.voiceModeActive)"Voice Mode: Off" else if(voiceNav.needsRestart())"Restart Voice Mode" else "Voice Mode: On"
+        stopButton.isEnabled=session.busy||session.voiceModeActive||replySpeaking||tts?.isSpeaking==true||voiceApprovals.isActive()
+        updateVoiceLine()
         if(session.replySerial!=observedReply){
             observedReply=session.replySerial
             if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
             lastSubmittedPrompt=""
-            if(foreground&&session.speakReplies&&session.lastReply.isNotBlank())speak(session.lastReply)
+            if(foreground&&(session.speakReplies||session.voiceModeActive)&&session.lastReply.isNotBlank())speak(session.lastReply)
         }
     }
 
@@ -341,7 +347,7 @@ class PanelActivity : Activity() {
             return
         }
         val submit={
-            stopReplySpeech();stopVoice()
+            voiceNav.suspendAudio();stopReplySpeech()
             val epoch=session.nativePermissionEpoch
             val confirm=SubmissionPolicy.requiresNativeApproval(session.nativeConfirmEach,force.isChecked)
             val elevated=session.shellToolsAllowed&&shellControl.ready()
@@ -357,7 +363,7 @@ class PanelActivity : Activity() {
                 .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
             submitDialog=d
             d.setOnDismissListener{voiceApprovals.stopFor(d);if(submitDialog===d)submitDialog=null}
-            voiceApprovals.show(d,"Send your current message and recent local context to OpenAI.",{foreground&&session.canChat()&&!session.busy},{d.dismiss();session.cancel()})
+            voiceApprovals.show(d,"Send your current message and recent local context to OpenAI.",{foreground&&session.canChat()&&!session.busy},{d.dismiss();if(submitDialog===d)submitDialog=null;session.cancel()})
         }else submit()
     }
     private fun accounts(){
@@ -442,171 +448,114 @@ class PanelActivity : Activity() {
     private fun sessionSettings(initial:Boolean){
         if(sessionDialog?.isShowing==true)return
         val content=column()
-        content.addView(label("Remembered preferences",18f))
-        content.addView(label("Set these once. Ordinary native actions still require confirmation unless explicitly relaxed for this session. Local foreground voice only; no background listening.",13f,soft))
         fun check(title:String,selected:Boolean,name:String)=CheckBox(this).apply{text=title;contentDescription=name;isChecked=selected;content.addView(this)}
-        val mic=check("Allow microphone requests",session.microphoneAllowed,"Microphone")
-        val speak=check("Read replies aloud",session.speakReplies,"Read replies aloud")
+        val master=check("Allow all available capabilities for this session",false,"Allow all capabilities")
+        content.addView(label("Grants local voice input, basic native tools, installed-app discovery and launching, room geometry access and the experimental Shizuku tool. Does not grant root, bypass OS permission dialogs, enable payments, or approve individual actions. Shizuku must still be connected separately.",13f,soft))
+        content.addView(label("Remembered preferences",18f))
+        val voice=check("Enable local Voice Mode and spoken approvals (sends spoken prompts after silence)",session.voiceNavigationAllowed,"Voice Mode")
+        val speak=check("Read replies aloud when not in Voice Mode",session.speakReplies,"Read replies aloud")
         val remember=check("Save encrypted local conversation history",session.retainHistory,"Save chat history")
         val native=check("Enable basic native tools (battery, avatar, local messages, fixed websites)",session.nativeToolsAllowed,"Native tools")
         val apps=check("Installed-app discovery and launching (targeted app names may be sent to AI)",session.installedAppsAllowed,"Installed apps")
         val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests,"Confirm AI requests")
-        val voice=check("Hands-free voice approvals",session.voiceApprovalAllowed,"Voice approvals")
-        val navigation=check("Local foreground voice navigation",session.voiceNavigationAllowed,"Voice navigation")
-        content.addView(action("Start voice controls"){enableVoice(false);navigation.isChecked=true;voice.isChecked=true;mic.isChecked=true})
-        var fallbackControl:CheckBox?=null
-        content.addView(action("Voice with system speech"){enableVoice(true);navigation.isChecked=true;voice.isChecked=true;mic.isChecked=true;fallbackControl?.isChecked=true})
         content.addView(label("Fresh consent — this session only",18f))
-        content.addView(label("These grants are never saved. Money actions and arbitrary shell commands are unavailable. Force-stop always requires approval.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Experimental Shizuku force-stop",session.shellToolsAllowed,"Shell tools")
-        val fallback=check("System speech fallback (may process speech online)",session.voiceSystemFallback,"Speech fallback")
-        fallbackControl=fallback
-        // Start voice with system speech is an explicit fresh grant, not a persisted one.
         val skipAction=check("Allow ordinary native actions without individual confirmation",!session.nativeConfirmEach,"Skip action confirmation")
-        content.addView(label("Sending an explicit AI request counts as consent to send it, unless you enable extra request confirmation. Device actions ask individually by default. Voice approvals use exact words, not speaker authentication. Use the Permissions button at any time to change the settings.",13f,soft))
+        content.addView(label("Voice Mode uses the headset's local English speech model. When on, nearby speech can be interpreted as a prompt; microphone capture pauses while the app is not active or speaking. Voice decisions are not speaker authentication. Force-stop always requires approval. Allow all is never remembered; deselecting it restores the prior individual choices.",13f,soft))
+        val capabilities=listOf(voice,native,apps,room,shell)
+        var saved=BooleanArray(capabilities.size)
+        var updatingMaster=false
+        master.setOnCheckedChangeListener{_,checked->
+            if(!updatingMaster){
+                updatingMaster=true
+                if(checked){saved=BooleanArray(capabilities.size){capabilities[it].isChecked};capabilities.forEach{it.isChecked=true}}
+                else capabilities.forEachIndexed{k,b->b.isChecked=saved[k]}
+                updatingMaster=false
+            }
+        }
+        capabilities.forEach{box->box.setOnCheckedChangeListener{_,checked->
+            if(!updatingMaster&&!checked&&master.isChecked){updatingMaster=true;master.isChecked=false;updatingMaster=false}
+        }}
         val builder=AlertDialog.Builder(this).setTitle("Permissions").setView(ScrollView(this).apply{addView(content)})
             .setCancelable(!initial).setPositiveButton("Continue"){_,_->
                 session.configure(if(confirmRequests.isChecked)"always" else "optional",
-                    mic.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
-                    apps.isChecked,voice.isChecked,fallback.isChecked,shell.isChecked,navigation.isChecked)
+                    voice.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
+                    apps.isChecked,voice.isChecked,false,shell.isChecked,voice.isChecked)
                 if(!session.shellToolsAllowed)shellControl.disconnect()
-                voiceApprovals.stopAll();localActions.cancelPending("Permissions changed.")
-                if((voice.isChecked||navigation.isChecked||mic.isChecked)&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),22)
-                if(!mic.isChecked)stopVoice()
-                if(!speak.isChecked)stopReplySpeech()
-                if(navigation.isChecked)voiceNav.enable() else voiceNav.suspendAudio()
+                voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
+                if(voice.isChecked){
+                    if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),23)
+                    else voiceNav.enable()
+                }else{voiceNav.suspendAudio();if(!speak.isChecked)stopReplySpeech()}
             }
         if(!initial)builder.setNegativeButton("Cancel",null)
         val d=builder.create()
         sessionDialog=d;owned(d)
     }
 
-    private fun startVoice(){
-        if(session.busy||listening||voiceApprovals.isActive()||submitDialog!=null||bridge.hasPendingApproval())return
-        voiceNav.suspendAudio()
-        if(!session.microphoneAllowed){sessionSettings(false);return}
+    private fun voiceContextKey():String {
+        if(!::composer.isInitialized)return ""
+        return session.activeThreadId()+"|"+session.account?.id+"|"+session.mode+"|"+session.nativePermissionEpoch+
+            "|"+session.busy+"|"+composer.text.toString()
+    }
+    private fun updateVoiceLine(){
+        if(!::voiceLine.isInitialized)return
+        val text=if(!session.voiceModeActive)"Voice Mode: Off" else "Voice Mode: "+voiceState+voiceMeter
+        voiceLine.text=text+(if(voiceDetail.isNotBlank())"\n"+voiceDetail.take(240) else "")
+        if(::talkButton.isInitialized)talkButton.text=if(!session.voiceModeActive)"Voice Mode: Off" else if(voiceNav.needsRestart())"Restart Voice Mode" else "Voice Mode: On"
+    }
+    private fun toggleVoiceMode(){
+        if(!foreground)return
+        if(session.voiceModeActive&&!voiceNav.needsRestart()){
+            voiceApprovals.useManual();session.setVoiceMode(false);voiceNav.suspendAudio();stopReplySpeech()
+            voiceDetail="";updateVoiceLine();return
+        }
+        session.setVoiceMode(true);voiceDetail="";voiceState="Starting local Voice Mode…";updateVoiceLine()
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),21);return
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),23);return
         }
-        if(SpeechRecognizer.isOnDeviceRecognitionAvailable(this)){listen(true);return}
-        if(!SpeechRecognizer.isRecognitionAvailable(this)){
-            session.report("No compatible speech recognizer is exposed. Type, or use voice in the official ChatGPT browser.");return
-        }
-        if(session.voiceSystemFallback){listen(false);return}
-        AlertDialog.Builder(this).setTitle("Use the headset speech service?")
-            .setMessage("An on-device recognizer was not detected. The system speech provider may process audio online. It will only run for this explicit utterance. This app does not use a paid audio API. Your finalized spoken prompt is sent automatically after the recognizer detects the end of speech (target: two seconds of silence). Existing request and action approvals still apply.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->listen(false)}.create().let{owned(it)}
+        voiceNav.enable()
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
-        if(code==23){if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED&&foreground&&session.voiceNavigationAllowed)voiceNav.enable() else {session.setVoiceNavigation(false);session.report("Voice controls need microphone permission.")}}
-        if(code==22){if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED)session.report("Microphone permission denied. Voice approvals will use buttons.")}
-        if(code==21){if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED&&foreground&&session.microphoneAllowed)startVoice()
-            else session.report("Microphone permission denied. Typing remains available.")}
-    }
-    private fun stopVoice(){
-        listening=false
-        speech?.let{runCatching{it.cancel()};runCatching{it.destroy()}}
-        speech=null
-        if(::talkButton.isInitialized)talkButton.isEnabled=!session.busy
-    }
-    private fun listen(onDevice:Boolean){
-        if(!foreground||session.busy||!session.microphoneAllowed||checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return
-        voiceNav.suspendAudio();stopVoice();stopReplySpeech()
-        val capture=SpokenPrompt()
-        val thread=session.activeThreadId()
-        val profile=session.account?.id
-        val startingDraft=composer.text.toString()
-        val epoch=session.nativePermissionEpoch
-        try{
-            val recognizer=if(onDevice)SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
-            speech=recognizer;listening=true
-            fun current()=speech===recognizer&&foreground&&!isFinishing&&!isDestroyed&&session.microphoneAllowed
-            fun contextUnchanged()=current()&&window.decorView.hasWindowFocus()&&!session.busy&&
-                session.activeThreadId()==thread&&session.account?.id==profile&&session.nativePermissionEpoch==epoch&&
-                composer.text.toString()==startingDraft&&submitDialog==null&&!bridge.hasPendingApproval()&&!voiceApprovals.isActive()
-            fun complete(whole:String?=null){
-                if(speech!==recognizer)return
-                val text=capture.finish(whole)
-                val safe=contextUnchanged()
-                stopVoice()
-                if(!safe){session.report("Speech capture ended after the context changed. Nothing was sent.");return}
-                if(text.isNullOrBlank()){session.report("No complete spoken prompt was recognized. Nothing was sent.");return}
-                val command=VoiceUiWords.parse(text)
-                if(command!=null&&command.verb in setOf("stop","back","mute")){
-                    if(command.verb=="mute"){session.setVoiceNavigation(false);voiceNav.suspendAudio()}
-                    session.report("Voice prompt cancelled. Nothing was sent.");return
-                }
-                composer.setText(text);composer.setSelection(composer.text.length)
-                session.report("Speech ended. Sending your spoken prompt…")
-                requestSend()
+        if(code==23){
+            if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED&&foreground&&session.voiceModeActive)voiceNav.enable()
+            else if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED){
+                session.setVoiceMode(false);voiceDetail="Microphone permission denied.";updateVoiceLine()
             }
-            recognizer.setRecognitionListener(object:RecognitionListener{
-                override fun onReadyForSpeech(params:Bundle?){if(current())session.report("Listening… speak naturally. Your prompt sends after about two seconds of silence.")}
-                override fun onBeginningOfSpeech(){}
-                override fun onRmsChanged(rmsdB:Float){}
-                override fun onBufferReceived(buffer:ByteArray?){}
-                override fun onEndOfSpeech(){if(current())session.report("Finishing spoken prompt…")}
-                override fun onError(error:Int){
-                    if(speech!==recognizer)return
-                    val draft=capture.draft()
-                    val safe=contextUnchanged()
-                    capture.cancel();stopVoice()
-                    if(safe&&draft.isNotBlank()){composer.setText(draft);composer.setSelection(composer.text.length)}
-                    session.report("Speech recognition interrupted (code "+error+"). Nothing was automatically sent.")
-                }
-                override fun onResults(results:Bundle?){
-                    if(speech!==recognizer)return
-                    complete(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
-                }
-                override fun onSegmentResults(segmentResults:Bundle){
-                    if(current())capture.segment(segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
-                }
-                override fun onEndOfSegmentedSession(){if(speech===recognizer)complete()}
-                override fun onPartialResults(partialResults:Bundle?){}
-                override fun onEvent(eventType:Int,params:Bundle?){}
-            })
-            recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE,Locale.getDefault().toLanguageTag())
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,onDevice)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false)
-                // Request end-of-speech timing from the platform. Providers may
-                // ignore these hints or fall back to ordinary onResults.
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,SpokenPrompt.SILENCE_MS)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,SpokenPrompt.SILENCE_MS)
-                putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION,RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS)
-            })
-            session.report("Starting microphone…")
-            // Bound providers that never finish; do not submit partial text on timeout.
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                if(speech===recognizer){capture.cancel();stopVoice();session.report("Voice capture timed out. Nothing was sent.")}
-            },120_000L)
-        }catch(_:Exception){capture.cancel();stopVoice();session.report("Speech service could not start. Typing remains available.")}
+        }
     }
-    private fun enableVoice(online:Boolean){
-        if(!foreground)return
-        session.setVoiceNavigation(true,online)
-        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),23);return}
-        voiceNav.enable()
+    private fun submitVoicePrompt(text:String){
+        if(!foreground||!session.voiceModeActive||!session.microphoneAllowed||session.busy||
+            !window.decorView.hasWindowFocus()||submitDialog!=null||bridge.hasPendingApproval()||
+            voiceApprovals.isActive()||replySpeaking||session.policy==null)return
+        if(composer.text.toString().isNotBlank()){
+            voiceDetail="An unsent draft is present. Say Assistant clear draft first."
+            updateVoiceLine();return
+        }
+        composer.setText(text);composer.setSelection(composer.text.length)
+        voiceState="Submitting spoken prompt…";updateVoiceLine();requestSend()
     }
     private fun stopReplySpeech(){replyTicket++;replySpeaking=false;tts?.stop()}
     private fun stopEverything(){
         voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null
-        stopVoice();stopReplySpeech();session.cancel();localActions.cancelPending()
+        voiceNav.suspendAudio();stopReplySpeech();session.cancel();localActions.cancelPending()
     }
     private fun handleVoiceCommand(c:UiSpeech,modal:Boolean):Boolean{
-        if(c.verb=="mute"){session.setVoiceNavigation(false);voiceNav.suspendAudio();session.report("Voice navigation disabled.");return true}
+        if(c.verb=="mute"){
+            voiceApprovals.useManual();session.setVoiceMode(false);voiceNav.suspendAudio();stopReplySpeech()
+            voiceDetail="";updateVoiceLine();return true
+        }
         if(c.verb=="stop"){stopEverything();return true}
         if(modal)return false
         if(session.policy==null){session.report("Complete permissions first.");return true}
-        if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Assistant stop.");return true}
+        if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Stop.");return true}
         when(c.verb){
-            "speak"->{startVoice();return true}
-            "ask","dictate","draft"->{if(!session.microphoneAllowed){session.report("Enable microphone requests first.");return true};composer.setText(c.target);composer.setSelection(composer.text.length);if(c.verb!="draft")requestSend();return true}
+            "speak"->{if(!session.voiceModeActive)toggleVoiceMode() else {voiceDetail="Listening. Speak your prompt naturally.";updateVoiceLine()};return true}
+            "ask","dictate"->{submitVoicePrompt(c.target);return true}
+            "draft"->{if(session.microphoneAllowed){composer.setText(c.target);composer.setSelection(composer.text.length)};return true}
             "send"->{requestSend();return true}
             "clear"->{composer.setText("");return true}
             "read"->{if(session.lastReply.isNotBlank())speak(session.lastReply,true);return true}
@@ -625,8 +574,8 @@ class PanelActivity : Activity() {
         return false
     }
     private fun speak(text:String,explicit:Boolean=false){
-        if(!foreground||(!explicit&&!session.speakReplies)||voiceApprovals.isActive())return
-        voiceNav.suspendAudio();stopReplySpeech();replySpeaking=true
+        if(!foreground||(!explicit&&!session.speakReplies&&!session.voiceModeActive)||voiceApprovals.isActive())return
+        voiceNav.suspendAudio();stopReplySpeech();replySpeaking=true;voiceState="Speaking — microphone paused";updateVoiceLine()
         val ticket=++replyTicket
         fun done(){if(ticket==replyTicket){replySpeaking=false;render()}}
         fun play(){
@@ -651,7 +600,7 @@ class PanelActivity : Activity() {
         tts?.shutdown();tts=TextToSpeech(this){code->runOnUiThread{
             if(isDestroyed||ticket!=replyTicket)return@runOnUiThread
             ttsReady=code==TextToSpeech.SUCCESS
-            if(ttsReady&&foreground&&(explicit||session.speakReplies))play()else{done();if(!ttsReady)session.report("Speech playback unavailable.")}
+            if(ttsReady&&foreground&&(explicit||session.speakReplies||session.voiceModeActive))play()else{done();if(!ttsReady)session.report("Speech playback unavailable.")}
         }}
     }
     private fun saveToDownloads(){

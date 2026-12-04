@@ -15,7 +15,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
-internal data class QuietTranscript(val text:String,val confidence:Float)
+internal data class QuietTranscript(val text:String,val confidence:Float,val noSpeech:Float) {
+    fun usableForPrompt()=text.isNotBlank()&&text.length<=4000&&confidence.isFinite()&&noSpeech.isFinite()&&confidence>=.50f&&noSpeech<=.70f
+    fun usableForControl()=usableForPrompt()&&confidence>=.80f&&noSpeech<=.45f
+}
 
 /** Only our own CPU-only JNI library. No system speech recognition service. */
 internal object QuietNative {
@@ -32,7 +35,9 @@ internal object QuietNative {
  */
 internal class QuietSpeechCapture(private val context:Context,
     private val ready:()->Unit,private val result:(QuietTranscript?)->Unit,
-    private val failure:(String)->Unit){
+    private val failure:(String)->Unit,
+    private val approval:Boolean=false,private val armed:AtomicBoolean=AtomicBoolean(true),
+    private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->}){
     companion object {
         private const val MODEL_SHA256="c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"
         private const val MODEL_SIZE=32166155L
@@ -72,6 +77,8 @@ internal class QuietSpeechCapture(private val context:Context,
         synchronized(audioLock){record?.let{runCatching{if(it.recordingState==AudioRecord.RECORDSTATE_RECORDING)it.stop()}}}
     }
     private fun postReady(){ui.post{if(!cancelled.get())ready()}}
+    private fun postStage(text:String){ui.post{if(!cancelled.get())stage(text)}}
+    private fun postLevel(rms:Int,threshold:Int){ui.post{if(!cancelled.get())level(rms,threshold)}}
     private fun postResult(value:QuietTranscript?){ui.post{if(!cancelled.get())result(value)}}
     private fun postFailure(message:String){ui.post{if(!cancelled.get())failure(message)}}
     private fun clearRecord(r:AudioRecord){
@@ -88,23 +95,35 @@ internal class QuietSpeechCapture(private val context:Context,
         if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             postFailure("Microphone permission has not been granted.");return
         }
-        val endpoint=QuietEndpoint()
+        val endpoint=if(approval)QuietEndpoint(35,7) else QuietEndpoint()
         val frame=ShortArray(QuietEndpoint.FRAME_SAMPLES)
         val ring=Array(QuietEndpoint.PREROLL_FRAMES){ShortArray(frame.size)}
         val utterance=ShortArray((QuietEndpoint.MAX_FRAMES+QuietEndpoint.PREROLL_FRAMES+2)*frame.size)
-        var index=0;var ringCount=0;var used=0;var noise=70.0
+        var index=0;var ringCount=0;var used=0;var noise=30.0;var ticks=0
+        var phase="loading the English model"
         var pcm:ShortArray?=null
         try{
             if(!modelReady){
+                postStage("Loading local English speech model…")
                 if(!QuietNative.prepare(modelPath(app)))error("Could not initialize local model")
                 modelReady=true
             }
             if(cancelled.get())return
+            phase="opening the microphone"
+            postStage("Opening microphone…")
             val rate=QuietEndpoint.SAMPLE_RATE
             val minimum=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
             if(minimum<=0)error("Unsupported audio format")
-            val r=AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,rate,
-                AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,maxOf(minimum,frame.size*2*16))
+            // Prefer Android's recognizer input profile; fall back to the standard
+            // physical microphone if that profile is unavailable.
+            fun open(source:Int):AudioRecord?{
+                val candidate=runCatching{AudioRecord(source,rate,AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,maxOf(minimum,frame.size*2*16))}.getOrNull()?:return null
+                if(candidate.state==AudioRecord.STATE_INITIALIZED)return candidate
+                candidate.release();return null
+            }
+            val r=open(MediaRecorder.AudioSource.VOICE_RECOGNITION)?:open(MediaRecorder.AudioSource.MIC)
+                ?:error("Microphone input unavailable")
             try{
                 if(r.state!=AudioRecord.STATE_INITIALIZED)error("Microphone could not initialize")
                 synchronized(audioLock){
@@ -113,6 +132,7 @@ internal class QuietSpeechCapture(private val context:Context,
                     record=r;r.startRecording()
                     if(r.recordingState!=AudioRecord.RECORDSTATE_RECORDING)error("Microphone not recording")
                 }
+                phase="reading microphone audio"
                 postReady()
                 while(!cancelled.get()){
                     var n=0
@@ -125,9 +145,16 @@ internal class QuietSpeechCapture(private val context:Context,
                     var squares=0.0
                     for(v in frame){val x=v.toDouble();squares+=x*x}
                     val rms=sqrt(squares/frame.size)
-                    val threshold=maxOf(100.0,noise*3.0).coerceAtMost(2500.0)
+                    val threshold=maxOf(50.0,noise*2.7).coerceAtMost(1800.0)
                     val voiced=rms>=threshold
-                    if(!endpoint.active&&!voiced)noise=(noise*.96+rms*.04).coerceIn(25.0,1000.0)
+                    if(++ticks%50==0)postLevel(rms.toInt(),threshold.toInt())
+                    // Never accumulate approval audio before the dialog is actually
+                    // visible. Its UI owner releases the arm after showing it.
+                    if(!armed.get()){
+                        endpoint.reset();utterance.fill(0,0,used);used=0
+                        ring.forEach{it.fill(0)};ringCount=0;index=0;continue
+                    }
+                    if(!endpoint.active&&!voiced)noise=(noise*.94+rms*.06).coerceIn(10.0,650.0)
                     if(!endpoint.active){
                         frame.copyInto(ring[index])
                         index=(index+1)%ring.size;ringCount=minOf(ringCount+1,ring.size)
@@ -135,6 +162,7 @@ internal class QuietSpeechCapture(private val context:Context,
                     when(endpoint.accept(voiced)){
                         QuietEndpoint.Event.WAIT->Unit
                         QuietEndpoint.Event.START->{
+                            postStage(if(approval)"Hearing your decision…" else "Hearing speech…")
                             used=0
                             for(i in 0 until ringCount){
                                 val b=ring[(index-ringCount+i+ring.size)%ring.size]
@@ -149,10 +177,11 @@ internal class QuietSpeechCapture(private val context:Context,
                             // Ambiguous/noisy/overlong recordings never become commands.
                             utterance.fill(0,0,used);used=0
                             ring.forEach{it.fill(0)};ringCount=0;index=0
+                            postStage("Incomplete or overlong audio discarded. Listening…")
                         }
                         QuietEndpoint.Event.COMPLETE->{
                             // Preserve a little trailing silence; discard the rest.
-                            val kept=(used-(QuietEndpoint.SILENT_FRAMES-15)*frame.size).coerceAtLeast(frame.size)
+                            val kept=(used-(endpoint.silenceFrames-15)*frame.size).coerceAtLeast(frame.size)
                             val clip=ShortArray(maxOf(kept,rate*2))
                             utterance.copyInto(clip,0,0,kept)
                             pcm=clip
@@ -163,14 +192,16 @@ internal class QuietSpeechCapture(private val context:Context,
             }finally{clearRecord(r)}
             val clip=pcm?:return
             if(cancelled.get())return
+            phase="decoding speech"
+            postStage("Transcribing locally…")
             val metrics=FloatArray(2)
             val text=QuietNative.decode(clip,metrics)?.trim().orEmpty()
             if(cancelled.get())return
             val confidence=metrics[0];val noSpeech=metrics[1]
-            postResult(if(text.isNotBlank()&&text.length<=4000&&confidence.isFinite()&&noSpeech.isFinite()&&confidence>=.80f&&noSpeech<=.45f)
-                QuietTranscript(text,confidence)else null)
-        }catch(_:Exception){postFailure("Local speech recognition is unavailable. Voice navigation stopped; use Speak or restart voice controls.")}
-        catch(_:LinkageError){postFailure("The local speech engine could not load. Voice navigation stopped; use Speak.")}
+            postResult(if(text.isNotBlank()&&text.length<=4000&&confidence.isFinite()&&noSpeech.isFinite())
+                QuietTranscript(text,confidence,noSpeech)else null)
+        }catch(ex:Exception){postFailure("Local speech failed while "+phase+" ("+ex.javaClass.simpleName+"). Restart Voice Mode or type.")}
+        catch(_:LinkageError){postFailure("The local speech engine could not load. Voice Mode stopped.")}
         finally{frame.fill(0);ring.forEach{it.fill(0)};utterance.fill(0);pcm?.fill(0)}
     }
 }

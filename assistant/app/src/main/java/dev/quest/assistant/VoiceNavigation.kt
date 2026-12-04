@@ -17,7 +17,10 @@ import android.widget.*
 internal class VoiceNavigation(private val activity:Activity,
     private val permitted:()->Boolean,private val fallback:()->Boolean,private val blocked:()->Boolean,
     private val report:(String)->Unit,private val custom:(UiSpeech,Boolean)->Boolean,
-    private val rootOverride:(()->View?)?=null){
+    private val rootOverride:(()->View?)?=null,
+    private val conversation:(String)->Unit={},private val canConverse:()->Boolean={false},
+    private val busy:()->Boolean={false},private val contextKey:()->String={""},
+    private val state:(String)->Unit=report,private val audioLevel:(Int,Int)->Unit={_,_->}){
     companion object {private var owner:VoiceNavigation?=null}
     private val ui=Handler(Looper.getMainLooper())
     private val dialogs=mutableListOf<AlertDialog>()
@@ -29,13 +32,21 @@ internal class VoiceNavigation(private val activity:Activity,
     private var nextAt=0L
     private var unavailable=false
     private var lastRoot:View?=null
+    private var lastContext=""
+    private var voiceState="Off"
+    private fun status(message:String){if(voiceState!=message){voiceState=message;state(message)}}
     private val tick=object:Runnable{
         override fun run(){
             if(!resumed||destroyed)return
             val root=localRoot()
-            val allowed=owner===this@VoiceNavigation&&permitted()&&SystemClock.elapsedRealtime()<deadline&&root!=null&&!blocked()
-            if(!allowed||root!==lastRoot){halt();lastRoot=root}
-            if(allowed&&!unavailable&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(requireNotNull(root))
+            val ctx=contextKey()
+            val expired=deadline!=0L&&SystemClock.elapsedRealtime()>=deadline
+            val allowed=owner===this@VoiceNavigation&&permitted()&&!expired&&root!=null&&!blocked()
+            if(!allowed||root!==lastRoot||ctx!=lastContext){halt();lastRoot=root;lastContext=ctx}
+            if(!permitted())status("Off")
+            else if(expired)status("Session ended — restart Voice Mode")
+            else if(!allowed)status("Paused")
+            else if(allowed&&!unavailable&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(requireNotNull(root))
             ui.postDelayed(this,200L)
         }
     }
@@ -46,9 +57,10 @@ internal class VoiceNavigation(private val activity:Activity,
         if(owner!==this){owner?.halt();owner=this}
         if(deadline==0L&&permitted())deadline=SystemClock.elapsedRealtime()+30*60_000L
     }
-    fun enable(){if(!resumed||destroyed)return;deadline=SystemClock.elapsedRealtime()+30*60_000L;nextAt=0;unavailable=false;claim();report("Starting quiet local voice controls…") }
-    fun suspendAudio(){halt();nextAt=SystemClock.elapsedRealtime()+250L}
-    fun pause(){resumed=false;ui.removeCallbacks(tick);halt();if(owner===this)owner=null}
+    fun enable(){if(!resumed||destroyed)return;halt();deadline=SystemClock.elapsedRealtime()+30*60_000L;nextAt=0;unavailable=false;claim();status("Starting local Voice Mode…") }
+    fun suspendAudio(){halt();nextAt=SystemClock.elapsedRealtime()+250L;status("Paused")}
+    fun needsRestart()=unavailable||(deadline!=0L&&SystemClock.elapsedRealtime()>=deadline)
+    fun pause(){resumed=false;ui.removeCallbacks(tick);halt();status("Paused");if(owner===this)owner=null}
     fun destroy(){pause();destroyed=true;ui.removeCallbacksAndMessages(null);dialogs.clear()}
     private fun localRoot():View?{
         dialogs.removeAll{!it.isShowing}
@@ -59,23 +71,36 @@ internal class VoiceNavigation(private val activity:Activity,
     private fun halt(){generation++;val old=recognizer;recognizer=null;old?.stop()}
     private fun listen(root:View){
         if(activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
-            nextAt=SystemClock.elapsedRealtime()+3000L;return
+            unavailable=true;status("Microphone permission needed");return
         }
         val ticket=++generation
+        val ctx=contextKey()
+        val modal=dialogs.lastOrNull()!=null
         fun valid()=generation==ticket&&resumed&&owner===this@VoiceNavigation&&permitted()&&
-            SystemClock.elapsedRealtime()<deadline&&!blocked()&&localRoot()===root
+            SystemClock.elapsedRealtime()<deadline&&!blocked()&&localRoot()===root&&contextKey()==ctx
+        status("Starting local microphone…")
         val capture=QuietSpeechCapture(activity.applicationContext,
-            ready={if(valid()&&nextAt==0L){nextAt=1L;report("Quiet voice controls listening. Say Assistant help.")}},
+            ready={if(valid())status(if(busy())"Listening for Stop" else if(modal)"Listening for menu controls" else "Listening — speak naturally")},
             result={value->
                 if(valid()){
                     halt();nextAt=SystemClock.elapsedRealtime()+180L
-                    val cmd=value?.let{VoiceUiWords.consensus(listOf(it.text),floatArrayOf(it.confidence))}
-                    if(cmd!=null&&resumed&&owner===this@VoiceNavigation&&permitted()&&!blocked()&&localRoot()===root)dispatch(root,cmd)
+                    val route=VoiceTurnRouter.route(value,modal,busy(),canConverse())
+                    if(value!=null){
+                        val pct=(value.confidence*100).toInt().coerceIn(0,100)
+                        report("Heard: "+value.text.take(160)+" (recognition score "+pct+"%)")
+                    }
+                    if(resumed&&owner===this@VoiceNavigation&&permitted()&&!blocked()&&localRoot()===root&&contextKey()==ctx){
+                        when(route){
+                            is VoiceTurn.Control->dispatch(root,route.command)
+                            is VoiceTurn.Prompt->conversation(route.text)
+                            is VoiceTurn.Ignored->{report(route.reason+(value?.let{" Heard: "+it.text.take(100)}?:""))}
+                        }
+                    }
                 }else if(generation==ticket)halt()
             },
-            failure={message->
-                if(generation==ticket){halt();unavailable=true;report(message)}
-            })
+            failure={message->if(generation==ticket){halt();unavailable=true;status("Voice Mode unavailable");report(message)}},
+            stage={message->if(valid())status(message)},
+            level={rms,threshold->if(valid())audioLevel(rms,threshold)})
         recognizer=capture
         capture.start()
     }
@@ -112,7 +137,7 @@ internal class VoiceNavigation(private val activity:Activity,
         }
         when(c.verb){
             "help"->report("Say Assistant click, check, uncheck, hold, choose, type, scroll or back. Controls: "+(buttons+fields+spinners).mapNotNull{labels(it).firstOrNull()}.distinct().take(30).joinToString("; "))
-            "back"->{if(dialog!=null&&dialog.getButton(AlertDialog.BUTTON_NEGATIVE)!=null)dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick() else report("Say Assistant click followed by a visible control label.")}
+            "back"->{val button=dialog?.getButton(AlertDialog.BUTTON_NEGATIVE);if(button!=null&&button.visibility==View.VISIBLE&&button.isEnabled)button.performClick() else report("Say Assistant click followed by a visible control label.")}
             "click","hold","check","uncheck"->unique(buttons.filter{matches(it,c.target)}.filter{when(c.verb){"hold"->it.isLongClickable;"check","uncheck"->it is CompoundButton;else->true}}){v->
                 when(c.verb){"hold"->v.performLongClick();"check","uncheck"->{val b=v as CompoundButton;val desired=c.verb=="check";if(b.isChecked!=desired)b.performClick()};else->v.performClick()}
             }

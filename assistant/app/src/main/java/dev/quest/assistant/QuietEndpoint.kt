@@ -1,7 +1,8 @@
 package dev.quest.assistant
 
 /** 20 ms PCM frames, with a two-second trailing-silence endpoint. */
-internal class QuietEndpoint {
+internal class QuietEndpoint(val silenceFrames:Int=SILENT_FRAMES,private val minVoicedFrames:Int=12) {
+    init { require(silenceFrames in 25..SILENT_FRAMES); require(minVoicedFrames in 3..20) }
     companion object {
         const val SAMPLE_RATE=16_000
         const val FRAME_SAMPLES=320
@@ -25,8 +26,8 @@ internal class QuietEndpoint {
         }
         frames++
         if(voiced){voicedCount++;quiet=0}else quiet++
-        if(quiet>=SILENT_FRAMES){
-            val complete=voicedCount>=12
+        if(quiet>=silenceFrames){
+            val complete=voicedCount>=minVoicedFrames
             reset()
             return if(complete)Event.COMPLETE else Event.DROP
         }

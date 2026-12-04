@@ -56,8 +56,8 @@ class RoomActivity : AppSystemActivity() {
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         session.init(this)
-        voiceNav=VoiceNavigation(this,{session.voiceNavigationAllowed},{session.voiceSystemFallback},{!active||!sceneReady},
-            {message->roomDescription=message;updateStatus()},::roomVoice,rootOverride={controls})
+        voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},{!active||!sceneReady},
+            {message->roomDescription=message;updateStatus()},::roomVoice,rootOverride={controls},busy={session.busy})
         scene.enablePassthrough(true)
         systemManager.findSystem<LocomotionSystem>().enableLocomotion(false)
         avatars=AvatarSystem(this)
