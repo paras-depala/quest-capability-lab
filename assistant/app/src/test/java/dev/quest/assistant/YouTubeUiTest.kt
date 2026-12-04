@@ -96,6 +96,27 @@ class YouTubeUiTest {
         assertTrue(YouTubeUi(loose).videos(topic).isEmpty())
     }
 
+    @Test fun questResultsGridExposesATitleAndPlayActionInOneDescription() {
+        val exactTitle="Solar System - A Planet Tour"
+        val metadata="8 minutes, 31 seconds - Example Channel - Example - 1.4 M views - 2 years ago - play video"
+        val grid=Node(collection = true, id = "com.google.android.apps.youtube.vr.oculus:id/results_recycler_view")
+        val card=Node(parent = 0, labels = listOf("$exactTitle - $metadata"), clickable = true)
+        val decoy=Node(parent = 0, labels = listOf("$exactTitle - $metadata","Sponsored"),clickable = true)
+        val adapter=YouTubeUi(listOf(grid,card,decoy))
+        assertEquals(listOf(YouTubeUi.Video(exactTitle,1,1)),adapter.videos(topic.copy(query=exactTitle,topic=false)))
+        assertFalse(adapter.hasSelectedTitle(exactTitle))
+        assertTrue(YouTubeUi(listOf(grid,card,Node(labels=listOf(exactTitle)))).hasSelectedTitle(exactTitle))
+        assertTrue(YouTubeUi(listOf(grid.copy(id="other_results"),card)).videos(topic).isEmpty())
+    }
+
+    @Test fun questCompositeDescriptionsStillRequireVideoMetadataAndRejectPromotions() {
+        val grid=Node(collection=true,id="results_recycler_view")
+        val bare=Node(parent=0,labels=listOf("Solar System Tour - Example - play video"),clickable=true)
+        val ad=Node(parent=0,labels=listOf("Solar System Tour - 4 minutes, 2 seconds - Sponsored - 900 views - 3 days ago - play video"),
+            clickable=true)
+        assertTrue(YouTubeUi(listOf(grid,bare,ad)).videos(topic).isEmpty())
+    }
+
     @Test fun playerTitleMustMatchAndAdvertisementControlsInvalidateIt() {
         val player = listOf(Node(labels = listOf(title)), Node(labels = listOf("Pause"), clickable = true))
         assertTrue(YouTubeUi(player).hasSelectedTitle(title))

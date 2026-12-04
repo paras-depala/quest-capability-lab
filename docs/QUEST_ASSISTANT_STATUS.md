@@ -2,6 +2,12 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.17 YouTube Quest result descriptions
+
+The v0.12.16 native sweep submitted the YouTube query and failed at matching a result. A separate approved composer request left its YouTube 2D results in focus. Android exposed five topic-result cards as clickable children of the `results_recycler_view` grid and exposed the query field separately. Card descriptions combine title, spoken duration, channel metadata, views, age and the final Play video action using spaced hyphens. They have no individual video resource ID and lack the bullet-separated duration format handled previously. Only masked description patterns and structural evidence were retained.
+
+The new matcher recognizes the observed format inside that YouTube results grid. It verifies the result title and video metadata in the same card, rejects promotion and account-related actions, and leaves an unrelated result grid outside the special case. Result cards still in the search grid cannot independently establish the selected player's title. Next, verify the normal native YouTube search, selection and playback separately on the signed candidate.
+
 ## v0.12.16 Returning to the ranked stream and observing watch states
 
 **v0.12.15 installed and verified.** ADB applied the approved signed in-place update and matched the APK digest. The runner set only the two app-owned media permissions, then reached the main panel. It now waits for that panel to settle before judging readiness.
@@ -10,7 +16,19 @@ Both explicit requests confirmed S1E1 and completed their forward stream compari
 
 The next candidate tolerates changes to lower ranked cards while returning to the winner. It stops for a changed winner or a newly observed card that can tie or outrank it. The scanner reports movement in each direction, retains the exact original winner, and gives long round trips a bounded 150-second and 220-scroll budget. Earliest watch-order observation can inspect up to four viewports beyond the initial screen and read explicit accessibility state and action labels without invoking a watch-state action. It still requires an explicit state for the earliest candidate.
 
-**Next executable step:** build and verify the signed candidate, apply the authorized in-place update, and run the normal Breaking Bad S1E1 and Overlord fallback tests. Confirm Android playback separately from selection. The public catalogue establishes the boundary fixtures as S1E7 → S2E1 for Breaking Bad, or S1E13 → S2E1 for Overlord. Use the finale as the verified preceding episode before attempting the normal Next command across seasons.
+**v0.12.16 CI_PASS and install-over verified.** Code commit `d66f888716bbd430684841cdf37305034d2cc420` passed 111 Android unit tests, lint, native preflight, packaging and signing. The certificate matches v0.12.15. The authorized in-place update and two app-owned session choices passed on the Quest. Installed APK SHA-256 `8121f73537e927b56a0ee8539fe57f0a6e4cf97a69224ccac2106a19f828759b`. [Build 47434294702](https://github.com/paras-depala/quest-capability-lab/actions/runs/47434294702) · [APK 15895620818](https://github.com/paras-depala/quest-capability-lab/actions/runs/47434294702/artifacts/15895620818)
+
+**SAFE-01 partial DEVICE_PASS.** On v0.12.15, the normal assistant composer opened the exact named Breaking Bad media approval. The named PC check pressed Deny, observed the assistant panel still active and verified that the last playback attempt was unchanged. The check cleared only its own draft afterward. This proves the denial gate for this path. In-progress and voice Stop remain separate acceptance checks.
+
+**MEDIA-02 and NAV-01 partial device evidence on v0.12.16.** Breaking Bad S1E1 was independently identified by the app. The list comparison completed with 83 forward and 81 backward actions, each followed by an observed viewport change. The app tolerated 26 lower-ranked observations on return, reacquired its unique 2160p / 78 reported seed leader, and Android accepted the card click. The app timed out at `verify-playback` with no player controls. Two subsequent Stremio snapshots had four accessibility nodes and no labelled loading, error, seek or playback controls. Six later checks found no active Stremio Android playing session or started Stremio-owned audio player. This proves ranked selection dispatch, but no playback was observed.
+
+Overlord S1E1 completed with 43 forward and 42 backward observed viewport changes. It tolerated five lower-ranked changes and Android accepted the unique 1080p / 200 reported seed card. The earlier 202-seed count had changed. The assistant still stopped at `verify-playback` without controls or playback. Six delayed checks found no active Android playing session or started Stremio-owned audio player. The redacted report distinguishes these dispatches from playback.
+
+**Earliest unwatched remains blocked on the observed Stremio interface.** v0.12.16 observed six recognized episode rows after a bounded watch-order scroll, but zero explicit watch states. This includes the checks for accessibility text, state descriptions and labelled actions in episode branches. The assistant ended at `resolve-watch-order` without selecting an episode. The supported fallback requests an explicit season and episode.
+
+**Native sweep on the same v0.12.16 install.** The fresh **Acceptance checks** result observed Stremio's matching search result. YouTube submitted the public fixture query, but no verifiable matching result was recognized. Selection and playback remained unverified, so Pause and Resume were unavailable. The suite found no supported native Netflix launcher. The PC invoked the intended Checks action via verified keyboard focus after dismissing a different unexecuted test approval opened by a moving control.
+
+**Next executable step:** reproduce actual playback on a permitted Stremio source with an observable player before asserting end-to-end playback or testing Next on device. The catalogue establishes boundary fixtures S1E7 → S2E1 for Breaking Bad and S1E13 → S2E1 for Overlord. Start from a verified finale before attempting the normal Next command across seasons. The native media suite and consent checks can proceed independently.
 
 ## v0.12.15 Ranking by reported seed counts
 

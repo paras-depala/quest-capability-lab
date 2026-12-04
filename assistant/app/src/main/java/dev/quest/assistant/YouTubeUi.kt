@@ -33,6 +33,14 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         """(?:duration[ :]+)?(?:(?:\d{1,2}:)?\d{1,2}:\d{2}|\d+\s+(?:hours?|minutes?|seconds?)(?:[, ]+\d+\s+(?:minutes?|seconds?))*)""",
         RegexOption.IGNORE_CASE
     )
+    private val questResultGrid = "results_recycler_view"
+    private val questViews = Regex(
+        """\d[\d.,]*(?:\s*(?:[kmb]|thousand|million|billion))?\s+views?""", RegexOption.IGNORE_CASE
+    )
+    private val questAge = Regex(
+        """(?:(?:streamed|premiered)\s+)?(?:\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago|today|yesterday)""",
+        RegexOption.IGNORE_CASE
+    )
     private val videoIds = setOf("video", "video_card", "video_tile", "video_title", "video_thumbnail", "video_result")
     private val thumbnailIds = setOf("thumbnail", "video_thumbnail", "thumbnail_button")
     private val adMarker = Regex("""\b(?:ads?|sponsored|advertisement|promoted|rent|purchase)\b""")
@@ -70,10 +78,33 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         val titles = nodes.indices.mapNotNull { index ->
             val node = nodes[index]
             if (!node.safe || node.collection || MediaRules.suggestion(node.id)) return@mapNotNull null
+            questVideo(index, matchRequest)?.let { return@mapNotNull it }
             val title = matchingTitle(matchRequest, node) ?: return@mapNotNull null
             videoAt(index, title, matchRequest)
         }
         return titles.distinctBy { it.click ?: it.card }
+    }
+
+    private fun questVideo(index: Int, request: MediaRequest): Video? {
+        val card = nodes[index]
+        val collection = card.parent?.let { nodes[it] } ?: return null
+        if (!collection.collection || resource(collection.id) != questResultGrid) return null
+        val title = card.labels.mapNotNull(::questVideoTitle).distinct().singleOrNull() ?: return null
+        if (!MediaRules.matches(request, title)) return null
+        val group = branch(index, 18) ?: return null
+        if (group.any { nodes[it].collection || nodes[it].editable || nodes[it].password ||
+                isSensitiveResult(nodes[it]) }) return null
+        return Video(title, index, index.takeIf { card.clickable })
+    }
+
+    // Quest's native result tile exposes one title/duration/channel/views/age/Play video description.
+    private fun questVideoTitle(label: String): String? {
+        val parts = label.split(" - ").map(String::trim)
+        if (parts.size < 6 || key(parts.last()) != "play video") return null
+        val views = parts.lastIndex - 2
+        if (!questViews.matches(parts[views]) || !questAge.matches(parts[views + 1])) return null
+        val runtime = (1 until views - 1).filter { duration.matches(parts[it]) }.singleOrNull() ?: return null
+        return parts.take(runtime).joinToString(" - ").takeIf { it.isNotBlank() }
     }
 
     private fun videoAt(index: Int, title: String, request: MediaRequest): Video? {
@@ -102,8 +133,12 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     fun hasSelectedTitle(title: String): Boolean {
         val expected = key(title)
         if (expected.isEmpty() || nodes.any { node -> node.labels.any { playerAdLabel(it) } }) return false
-        return nodes.any { node -> node.safe && !MediaRules.suggestion(node.id) &&
-            node.labels.any { titleLines(it).any { label -> key(label) == expected } } }
+        return nodes.indices.any { index ->
+            val node = nodes[index]
+            node.safe && !MediaRules.suggestion(node.id) &&
+                ancestors(index, nodes.size).none { resource(nodes[it].id) == questResultGrid && nodes[it].collection } &&
+                node.labels.any { titleLines(it).any { label -> key(label) == expected } }
+        }
     }
 
     private fun matchingTitle(request: MediaRequest, node: Node): String? =
