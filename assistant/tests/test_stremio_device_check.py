@@ -29,6 +29,8 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertEqual("unexpected-episode", self.result(episode_season=1))
         self.assertEqual("unexpected-stream-rank", self.result(selected_seed_count=47))
         self.assertEqual("report-context-mismatch", self.result(request_kind="exact"))
+        self.assertEqual("ranking-expectation-unavailable",
+                         check.check_result(self.report, "next-season", "0.12.13", (2, 1), None))
 
     def test_accepted_click_cannot_prove_scroll_or_playback(self):
         self.assertEqual("compare-all-streams", self.result(stream_page_changes=0))

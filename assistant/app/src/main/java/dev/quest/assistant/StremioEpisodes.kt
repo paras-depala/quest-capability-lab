@@ -89,6 +89,14 @@ internal object StremioEpisodeRules {
         }.distinct().singleOrNull()
 
     data class StreamRank(val seeds: Int?, val resolution: Int?)
+    data class StreamComparison(
+        val resolution: Int?,
+        val atResolution: Int,
+        val withoutSeedCount: Int,
+        val greatestReportedSeeds: Int?,
+        val tiedReportedSeeds: Int,
+        val winner: Int?
+    )
 
     private const val SEED_COUNT = """(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,7})"""
     private val seeds = Regex("""(?:\b($SEED_COUNT)\s*seed(?:er)?s?\b|\bseed(?:er)?s?\s*[:=]?\s*($SEED_COUNT)\b|[👤👥]\uFE0F?\s*($SEED_COUNT)\b)""", RegexOption.IGNORE_CASE)
@@ -113,12 +121,14 @@ internal object StremioEpisodeRules {
 
     fun streamKey(labels: List<String>): String = seeds.replace(labels.joinToString("\n"), "seeders")
 
-    fun bestStream(ranks: List<StreamRank>): Int? {
-        val resolution = ranks.mapNotNull { it.resolution }.maxOrNull() ?: return null
+    fun compareStreams(ranks: List<StreamRank>): StreamComparison {
+        val resolution = ranks.mapNotNull { it.resolution }.maxOrNull()
+            ?: return StreamComparison(null, 0, 0, null, 0, null)
         val highest = ranks.indices.filter { ranks[it].resolution == resolution }
-        if (highest.size == 1) return highest.single()
-        val counts = highest.map { ranks[it].seeds ?: return null }
-        val mostSeeders = counts.maxOrNull()
-        return highest.filter { ranks[it].seeds == mostSeeders }.singleOrNull()
+        val known = highest.mapNotNull { ranks[it].seeds }
+        val mostSeeders = known.maxOrNull()
+        val leaders = if (mostSeeders == null) emptyList() else highest.filter { ranks[it].seeds == mostSeeders }
+        return StreamComparison(resolution, highest.size, highest.size - known.size, mostSeeders, leaders.size,
+            highest.singleOrNull() ?: leaders.singleOrNull())
     }
 }

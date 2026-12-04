@@ -75,18 +75,27 @@ class StremioEpisodesTest {
         assertEquals(StremioEpisodeRules.StreamRank(1234,1080), goodHd)
         val good4k = StremioEpisodeRules.streamRank(listOf("4K", "👤 1234"))!!
         val slow4k = StremioEpisodeRules.streamRank(listOf("4K", "12 seeders"))!!
-        assertEquals(1, StremioEpisodeRules.bestStream(listOf(requireNotNull(goodHd),good4k,slow4k)))
-        assertEquals(1, StremioEpisodeRules.bestStream(listOf(goodHd,slow4k)))
-        assertEquals(1, StremioEpisodeRules.bestStream(listOf(slow4k,good4k)))
+        assertEquals(1, StremioEpisodeRules.compareStreams(listOf(requireNotNull(goodHd),good4k,slow4k)).winner)
+        assertEquals(1, StremioEpisodeRules.compareStreams(listOf(goodHd,slow4k)).winner)
+        assertEquals(1, StremioEpisodeRules.compareStreams(listOf(slow4k,good4k)).winner)
         assertEquals(StremioEpisodeRules.StreamRank(61,2160),
             StremioEpisodeRules.streamRank(listOf("Provider 4K", "👥", "61   8 GB")))
         assertEquals(StremioEpisodeRules.streamKey(listOf("Provider 4K", "👥 61")),
             StremioEpisodeRules.streamKey(listOf("Provider 4K", "👥 60")))
-        assertNull(StremioEpisodeRules.bestStream(listOf(good4k,good4k)))
-        assertNull(StremioEpisodeRules.bestStream(listOf(good4k,StremioEpisodeRules.StreamRank(null,2160))))
-        assertNull(StremioEpisodeRules.bestStream(listOf(StremioEpisodeRules.StreamRank(900,null))))
+        assertNull(StremioEpisodeRules.compareStreams(listOf(good4k,good4k)).winner)
+        assertNull(StremioEpisodeRules.compareStreams(listOf(StremioEpisodeRules.StreamRank(900,null))).winner)
         assertNull(StremioEpisodeRules.streamRank(listOf("4K • Rent • 90 seeders")))
         assertNull(StremioEpisodeRules.streamRank(listOf("1080p • 40 seeders", "4K • 90 seeders")))
+    }
+
+    @Test fun omittedSeedsDoNotOutrankReportedSeedsOrHideATie() {
+        val missing = StremioEpisodeRules.StreamRank(null, 2160)
+        val known = StremioEpisodeRules.StreamRank(78, 2160)
+        val lower = StremioEpisodeRules.StreamRank(900, 1080)
+        val comparison = StremioEpisodeRules.compareStreams(listOf(missing, lower, known))
+        assertEquals(StremioEpisodeRules.StreamComparison(2160, 2, 1, 78, 1, 2), comparison)
+        assertNull(StremioEpisodeRules.compareStreams(listOf(missing, lower, missing)).winner)
+        assertNull(StremioEpisodeRules.compareStreams(listOf(missing, known, known)).winner)
     }
 
     @Test fun composeCardCombinesProviderQualityAndEmojiMetadata() {

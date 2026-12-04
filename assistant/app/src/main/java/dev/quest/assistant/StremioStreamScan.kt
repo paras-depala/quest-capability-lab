@@ -12,7 +12,10 @@ internal class StremioStreamScan {
         data object Unresolved : Step
     }
 
-    enum class Issue { RANK_UNRESOLVED, DUPLICATE_WINNER, CHANGED_WINNER, LIST_CHANGED, WINNER_MISSING }
+    enum class Issue {
+        RESOLUTION_UNAVAILABLE, SEED_COUNTS_UNAVAILABLE, SEED_COUNT_TIE,
+        DUPLICATE_WINNER, CHANGED_WINNER, LIST_CHANGED, WINNER_MISSING
+    }
     private data class Seen(val ranks: MutableSet<StremioEpisodeRules.StreamRank>, var visibleCopies: Int)
 
     private val seen = linkedMapOf<String, Seen>()
@@ -24,6 +27,8 @@ internal class StremioStreamScan {
     var complete = false
         private set
     var issue: Issue? = null
+        private set
+    var comparison: StremioEpisodeRules.StreamComparison? = null
         private set
 
     fun next(cards: List<Card>, viewport: Viewport): Step {
@@ -45,8 +50,13 @@ internal class StremioStreamScan {
             if (viewport.forward) return scroll(viewport, Step.Forward)
             complete = true
             val candidates = seen.flatMap { (key, entry) -> entry.ranks.map { Card(key, it) } }
-            val best = StremioEpisodeRules.bestStream(candidates.map(Card::rank))
-                ?: return unresolved(Issue.RANK_UNRESOLVED)
+            val ranking = StremioEpisodeRules.compareStreams(candidates.map(Card::rank))
+            comparison = ranking
+            val best = ranking.winner ?: return unresolved(when {
+                ranking.resolution == null -> Issue.RESOLUTION_UNAVAILABLE
+                ranking.greatestReportedSeeds == null -> Issue.SEED_COUNTS_UNAVAILABLE
+                else -> Issue.SEED_COUNT_TIE
+            })
             val winner = candidates[best].key
             val entry = seen.getValue(winner)
             if (entry.visibleCopies > 1) return unresolved(Issue.DUPLICATE_WINNER)

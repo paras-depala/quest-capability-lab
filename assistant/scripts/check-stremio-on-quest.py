@@ -20,6 +20,9 @@ NUMBER_FIELDS = (
     "episode_season", "episode_number", "maximum_rankable_streams_seen",
     "stream_scrolls_attempted", "stream_scrolls_accepted", "stream_page_changes",
     "selected_resolution", "selected_seed_count",
+    "highest_reported_resolution", "candidates_at_highest_resolution",
+    "missing_seed_counts_at_highest_resolution", "highest_reported_seed_count",
+    "ties_at_highest_reported_seed_count",
 )
 FLAG_FIELDS = (
     "active_window_seen", "episode_confirmed", "stream_container_seen",
@@ -37,6 +40,7 @@ STAGES = {
 }
 SCAN_ISSUES = {
     "rank-unresolved", "duplicate-winner", "changed-winner", "list-changed", "winner-missing",
+    "resolution-unavailable", "seed-counts-unavailable", "seed-count-tie",
     "scan-time-budget", "scroll-count-budget", "viewport-did-not-change",
 }
 
@@ -275,10 +279,12 @@ def check_result(report, job, version, episode, rank):
         return "compare-all-streams"
     if report.get("stream_click_accepted") is not True:
         return "select-stream"
-    if (report.get("selected_resolution"), report.get("selected_seed_count")) != rank:
-        return "unexpected-stream-rank"
     if report.get("playback_observed") is not True:
         return "verify-playback"
+    if rank is None:
+        return "ranking-expectation-unavailable"
+    if (report.get("selected_resolution"), report.get("selected_seed_count")) != rank:
+        return "unexpected-stream-rank"
     return None
 
 
@@ -295,6 +301,8 @@ def main():
     parser.add_argument("--approve-named-playback", action="store_true",
                         help="Apply the user's explicit approval to this one matching app-owned playback prompt.")
     parser.add_argument("--observe", action="store_true", help="Wait for the operator's normal voice request.")
+    parser.add_argument("--diagnose", action="store_true",
+                        help="Run without an independent expected rank and preserve the failure stage.")
     parser.add_argument("--series")
     parser.add_argument("--expect-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
     parser.add_argument("--previous-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
@@ -305,9 +313,9 @@ def main():
             and re.fullmatch(r"\d+\.\d+\.\d+", args.version)
             and re.fullmatch(r"[0-9a-fA-F]{64}", args.apk_sha256)):
         parser.error("Use an exact USB serial, app version and CI APK SHA-256.")
-    if playback_job and not (args.permitted_fixture and args.expect_episode
-                                         and args.expect_rank and min(args.expect_episode) > 0
-                                         and args.expect_rank[0] > 0 and args.expect_rank[1] >= 0):
+    valid_rank = args.expect_rank and args.expect_rank[0] > 0 and args.expect_rank[1] >= 0
+    if playback_job and not (args.permitted_fixture and args.expect_episode and min(args.expect_episode) > 0
+                             and (valid_rank or args.diagnose and args.expect_rank is None)):
         parser.error("Playback jobs require an operator-approved fixture and expected episode and rank.")
     if args.job == "session-media-setup" and not args.approve_app_session_media:
         parser.error("Session setup requires the user's explicit consent for native tools and installed-app access.")
@@ -371,12 +379,19 @@ def main():
                     evidence.update(redacted(report))
                     pending = "request-did-not-finish"
                     if report.get("finished") is True:
-                        failed = check_result(report, args.job, args.version, tuple(args.expect_episode),
-                                              tuple(args.expect_rank))
+                        episode = tuple(args.expect_episode)
+                        rank = tuple(args.expect_rank) if args.expect_rank else None
+                        failed = check_result(report, args.job, args.version, episode, rank)
+                        if report.get("stream_click_accepted") is True and (
+                                report.get("episode_season"), report.get("episode_number")) == episode:
+                            try:
+                                quest.verify_playback()
+                                evidence["android_playing_session_verified"] = True
+                            except Blocked as error:
+                                evidence["android_playing_session_verified"] = False
+                                failed = failed or str(error)
                         if failed:
                             raise Blocked(failed)
-                        quest.verify_playback()
-                        evidence["android_playing_session_verified"] = True
                         break
                 time.sleep(1.5)
             else:

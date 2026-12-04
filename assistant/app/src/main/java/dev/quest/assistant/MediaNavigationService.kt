@@ -516,8 +516,12 @@ class MediaNavigationService:AccessibilityService(){
                 check.stopAt="playback-observed"
                 val choice=requireNotNull(run.chosenStream)
                 val specs=listOfNotNull(choice.seeds?.let{"$it seeders"},choice.resolution?.let{"${it}p"}).joinToString(", ")
+                val comparison=if(check.streamScan=="visible-only")"visible" else "exposed"
+                val missing=check.streamComparison?.withoutSeedCount ?: 0
+                val disclosure=if(missing>0)" Some streams at this resolution did not report seed counts." else ""
                 cancelTask("Stremio is playing "+run.series.title+" "+requireNotNull(episode).number.label+
-                    " using the highest-ranked exposed stream ("+specs+").",MediaEvidence.PLAYER_CONTROL,
+                    " using the highest-ranked "+comparison+" stream with the reported metadata ("+specs+")."+disclosure,
+                    MediaEvidence.PLAYER_CONTROL,
                     PlaybackTarget(MediaApp.STREMIO,t.target,pause.windowId))
             }else if(now-t.stageAt>20_000L)cancelTask("Stremio accepted the stream selection. Playback remains unverified.")
             return
@@ -747,6 +751,7 @@ class MediaNavigationService:AccessibilityService(){
             }
         val step=scan.next(visibleStreams.map{it.card},StremioStreamScan.Viewport(rows,forward!=null,backward!=null))
         check.streamPageChanges=scan.pageChanges
+        check.streamComparison=scan.comparison
         if(scan.complete)check.streamScan=if(container==null)"visible-only" else "complete"
         when(step){
             StremioStreamScan.Step.Wait->{
@@ -775,7 +780,13 @@ class MediaNavigationService:AccessibilityService(){
             }
             StremioStreamScan.Step.Unresolved->{
                 check.streamSelectionIssue=scan.issue?.name?.lowercase()?.replace('_','-')
-                cancelTask("Stremio did not expose a unique highest-ranked stream we could select.")
+                val message=when(scan.issue){
+                    StremioStreamScan.Issue.RESOLUTION_UNAVAILABLE->"Stremio did not expose a stream with a reported resolution."
+                    StremioStreamScan.Issue.SEED_COUNTS_UNAVAILABLE->"Stremio did not report seed counts for the streams at the highest resolution."
+                    StremioStreamScan.Issue.SEED_COUNT_TIE->"More than one Stremio stream shared the highest reported resolution and seed count."
+                    else->"Stremio did not expose a unique highest-ranked stream we could select."
+                }
+                cancelTask(message)
             }
             is StremioStreamScan.Step.Play->{
                 check.uniqueRankedStream=true

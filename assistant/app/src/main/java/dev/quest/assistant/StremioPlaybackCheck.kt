@@ -26,6 +26,7 @@ internal class StremioPlaybackCheck(
     var candidateWithQuality = false
     var streamScan = "not-started"
     var streamSelectionIssue: String? = null
+    var streamComparison: StremioEpisodeRules.StreamComparison? = null
     var streamContainerSeen = false
     var streamScrolls = 0
     var streamScrollsAccepted = 0
@@ -69,6 +70,11 @@ internal class StremioPlaybackCheck(
         .put("quality_seen", candidateWithQuality)
         .put("stream_scan", streamScan)
         .put("stream_selection_issue", streamSelectionIssue)
+        .put("highest_reported_resolution", streamComparison?.resolution)
+        .put("candidates_at_highest_resolution", streamComparison?.atResolution)
+        .put("missing_seed_counts_at_highest_resolution", streamComparison?.withoutSeedCount)
+        .put("highest_reported_seed_count", streamComparison?.greatestReportedSeeds)
+        .put("ties_at_highest_reported_seed_count", streamComparison?.tiedReportedSeeds)
         .put("stream_container_seen", streamContainerSeen)
         .put("stream_scrolls_attempted", streamScrolls)
         .put("stream_scrolls_accepted", streamScrollsAccepted)
