@@ -3,6 +3,7 @@ package dev.quest.assistant
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import dev.quest.assistant.StremioStreamScan.Step
 import java.time.Instant
 
 class StremioEpisodesTest {
@@ -35,8 +36,13 @@ class StremioEpisodesTest {
         val check=StremioPlaybackCheck("com.stremio.twod","2.1.5")
         check.link="dispatched"
         check.activeWindow=true
+        check.episodeCandidates=2
+        check.episodeClickAttempted=true
         check.streamClickAccepted=true
         val report=check.json()
+        assertTrue(report.getBoolean("episode_click_attempted"))
+        assertFalse(report.getBoolean("episode_click_accepted"))
+        assertEquals(2,report.getInt("maximum_episode_action_candidates_seen"))
         assertTrue(report.getBoolean("stream_click_accepted"))
         assertFalse(report.getBoolean("playback_observed"))
         assertFalse(report.has("title"))
@@ -64,17 +70,83 @@ class StremioEpisodesTest {
         assertNull(StremioEpisodeRules.episodeNumber("Season 1"))
     }
 
-    @Test fun visibleStreamRankingPrefersSeedCountThenResolutionAndLeavesTiesUnresolved() {
+    @Test fun visibleStreamRankingPrefersResolutionThenSeedCountAndLeavesTiesUnresolved() {
         val goodHd = StremioEpisodeRules.streamRank(listOf("1080p", "1,234 seeders"))
         assertEquals(StremioEpisodeRules.StreamRank(1234,1080), goodHd)
         val good4k = StremioEpisodeRules.streamRank(listOf("4K", "👤 1234"))!!
         val slow4k = StremioEpisodeRules.streamRank(listOf("4K", "12 seeders"))!!
         assertEquals(1, StremioEpisodeRules.bestStream(listOf(requireNotNull(goodHd),good4k,slow4k)))
-        assertEquals(0, StremioEpisodeRules.bestStream(listOf(goodHd,slow4k)))
+        assertEquals(1, StremioEpisodeRules.bestStream(listOf(goodHd,slow4k)))
+        assertEquals(1, StremioEpisodeRules.bestStream(listOf(slow4k,good4k)))
+        assertEquals(StremioEpisodeRules.StreamRank(61,2160),
+            StremioEpisodeRules.streamRank(listOf("Provider 4K", "👥", "61   8 GB")))
+        assertEquals(StremioEpisodeRules.streamKey(listOf("Provider 4K", "👥 61")),
+            StremioEpisodeRules.streamKey(listOf("Provider 4K", "👥 60")))
         assertNull(StremioEpisodeRules.bestStream(listOf(good4k,good4k)))
         assertNull(StremioEpisodeRules.streamRank(listOf("4K • Rent • 90 seeders")))
         assertNull(StremioEpisodeRules.streamRank(listOf("1080p • 40 seeders", "4K • 90 seeders")))
     }
+
+    @Test fun numberedEpisodeRowAndDedicatedStreamHeadingHaveDistinctIdentities() {
+        val titles=mapOf("pilot" to first.number, "second" to second.number)
+        assertEquals(setOf(first.number),StremioEpisodeControls.identity(listOf("1. Pilot"),titles))
+        assertEquals(setOf(second.number),StremioEpisodeControls.identity(listOf("Episode 2: Second"),titles))
+        assertTrue(StremioEpisodeControls.identity(listOf("2. Pilot"),titles).isEmpty())
+        assertNull(StremioEpisodeControls.heading("1. Pilot",mapOf(first.number to "pilot")))
+        assertEquals(first.number,StremioEpisodeControls.heading("S01E01 – Pilot",mapOf(first.number to "pilot")))
+        assertNull(StremioEpisodeControls.heading("S02E01 – Pilot",mapOf(first.number to "pilot")))
+    }
+
+    @Test fun episodeActionCanBeOnTheRowOrANamedSibling() {
+        val root=control()
+        val row=control(0,clickable=true)
+        val title=control(1,first.number,"1. Pilot")
+        val watched=control(1,label="Mark as watched",clickable=true)
+        val secondEpisode=control(0,second.number,"2. Second",clickable=true)
+        assertEquals(setOf(1),StremioEpisodeControls.candidates(listOf(root,row,title,watched,secondEpisode),first.number))
+        val play=control(1,label="Show streams",clickable=true)
+        val grouped=row.copy(clickable=false)
+        assertEquals(setOf(4),StremioEpisodeControls.candidates(listOf(root,grouped,title,watched,play,secondEpisode),first.number))
+    }
+
+    @Test fun episodeActionRejectsStatusControlsSharedContainersAndAmbiguity() {
+        val root=control(clickable=true)
+        val group=control(0,clickable=true)
+        val title=control(1,first.number,"1. Pilot")
+        val unrelated=control(1,second.number,"2. Second")
+        val watched=control(1,first.number,"Mark as watched",clickable=true)
+        assertTrue(StremioEpisodeControls.candidates(listOf(root,group,title,unrelated,watched),first.number).isEmpty())
+        val named=control(1,label="Play",clickable=true)
+        assertTrue(StremioEpisodeControls.candidates(listOf(root,group.copy(usable=false),title,named),first.number).isEmpty())
+        val secondAction=named.copy(labels=listOf("Select episode"))
+        assertEquals(setOf(3,4),StremioEpisodeControls.candidates(
+            listOf(root,group.copy(clickable=false),title,named,secondAction),first.number))
+    }
+
+    @Test fun streamScanComparesOffscreenCardsAndReturnsToTheWinner() {
+        val scan=StremioStreamScan()
+        val top=listOf(stream("first",2160,20))
+        val middle=listOf(stream("best",2160,52),stream("third",2160,39))
+        val bottom=listOf(stream("hd",1080,740))
+        assertEquals(Step.Forward,scan.next(top,forward=true,backward=false))
+        assertEquals(Step.Wait,scan.next(top,forward=true,backward=false))
+        assertEquals(Step.Forward,scan.next(middle,forward=true,backward=true))
+        assertEquals(Step.Backward,scan.next(bottom,forward=false,backward=true))
+        assertTrue(scan.complete)
+        assertEquals(Step.Play("best"),scan.next(middle,forward=true,backward=true))
+    }
+
+    @Test fun streamScanDoesNotPickBetweenTiedTopCards() {
+        val scan=StremioStreamScan()
+        assertEquals(Step.Forward,scan.next(listOf(stream("one",2160,50)),forward=true,backward=false))
+        assertEquals(Step.Unresolved,scan.next(listOf(stream("two",2160,50)),forward=false,backward=true))
+    }
+
+    private fun control(parent:Int?=null, episode:EpisodeNumber?=null, label:String="", clickable:Boolean=false) =
+        StremioEpisodeControls.Control(parent,setOfNotNull(episode),listOfNotNull(label.takeIf{it.isNotBlank()}),"",true,clickable)
+
+    private fun stream(key:String, resolution:Int, seeds:Int) =
+        StremioStreamScan.Card(key,StremioEpisodeRules.StreamRank(seeds,resolution))
 
     @Test fun catalogueExcludesSpecialsFutureEpisodesAndForeignIds() {
         val meta=JSONObject("""{
