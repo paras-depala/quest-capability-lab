@@ -597,14 +597,14 @@ class PanelActivity : Activity() {
         session.report(detail)
         return false
     }
-    private fun mediaTarget(app:MediaApp):Pair<InstalledApps,AppTarget>?{
+    private fun mediaTarget(app:MediaApp,stremio2DOnly:Boolean=false):Pair<InstalledApps,AppTarget>?{
         if(!foreground||session.busy||submitDialog!=null||bridge.hasPendingApproval())return null
         if(session.policy==null){sessionSettings(true);return null}
         if(!session.nativeToolsAllowed||!session.installedAppsAllowed){
             session.report("Enable native tools and installed-app tools in Permissions first.");sessionSettings(false);return null
         }
         val apps=InstalledApps(this)
-        val launcher=apps.mediaLauncher(app)
+        val launcher=apps.mediaLauncher(app,stremio2DOnly)
         val target=launcher.target
         if(target==null){localVoiceResult(launcher.detail);return null}
         return apps to target
@@ -617,8 +617,8 @@ class PanelActivity : Activity() {
         val (apps,target)=mediaTarget(app)?:return
         approveMedia("Open "+app.title+"?"){session.reportLocalReply(apps.launch(target).detail)}
     }
-    private fun requestMedia(text:String,request:MediaRequest){
-        val (apps,target)=mediaTarget(request.app)?:return
+    private fun requestMedia(text:String,request:MediaRequest,reviewFirst:Boolean=false){
+        val (apps,target)=mediaTarget(request.app,request.stremio2DOnly)?:return
         if(!MediaNavigation.available()){showMediaSetup();return}
         val submit={
             voiceNav.suspendAudio();stopReplySpeech()
@@ -635,15 +635,16 @@ class PanelActivity : Activity() {
             }
             null -> "Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"?"
         }
-        approveMedia(summary,submit)
+        approveMedia(summary,reviewFirst,submit)
     }
-    private fun approveMedia(summary:String,action:()->Unit){
+    private fun approveMedia(summary:String,reviewFirst:Boolean=false,action:()->Unit){
         val epoch=session.nativePermissionEpoch
         val allowed={foreground&&!session.busy&&session.nativeToolsAllowed&&session.installedAppsAllowed&&session.nativePermissionEpoch==epoch}
         val submit={if(allowed())action()}
-        if(session.allActionsPreauthorized&&!force.isChecked)submit()
+        if(session.allActionsPreauthorized&&!force.isChecked&&!reviewFirst)submit()
         else{
-            val d=AlertDialog.Builder(this).setTitle("Approve media navigation?")
+            val title=if(reviewFirst)"Confirm the recognised media request" else "Approve media navigation?"
+            val d=AlertDialog.Builder(this).setTitle(title)
                 .setMessage(summary+" The action is limited to the selected app and its supported media controls.")
                 .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
             submitDialog=d
@@ -877,9 +878,20 @@ class PanelActivity : Activity() {
         val exportStremio=action("Export Stremio actions"){
             session.stremioDiscoveryReport()?.let{exportFile("stremio-actions.json",it,"application/json")}
         }
+        val testEpisode=action("Test Stremio episode playback"){
+            if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&!session.busy&&
+                submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
+                dialog.dismiss()
+                val phrase="Play Breaking Bad season 1 episode 1 in Stremio 2D"
+                MediaRules.parse(phrase)?.let{requestMedia(phrase,it,reviewFirst=true)}
+            }
+        }
+        val exportEpisode=action("Export Stremio playback check"){
+            session.stremioPlaybackReport()?.let{exportFile("stremio-playback-check.json",it,"application/json")}
+        }
         val stop=action("Stop checks or discovery"){stopEverything()}.apply{contentDescription="Stop automatic checks"}
         val report=label("")
-        listOf(instructions,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,stop,report)
+        listOf(instructions,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
             .forEach{content.addView(it)}
         refreshAcceptanceDialog={
             val running=HeadsetAcceptance.media.running()||session.stremioDiscoveryRunning
@@ -902,6 +914,9 @@ class PanelActivity : Activity() {
             discoverStremio.isEnabled=!session.busy
             scanDetail.visibility=discoverStremio.visibility
             exportStremio.visibility=if(session.stremioDiscoveryReport()!=null&&!running)View.VISIBLE else View.GONE
+            testEpisode.visibility=discoverStremio.visibility
+            testEpisode.isEnabled=!session.busy
+            exportEpisode.visibility=if(session.stremioPlaybackReport()!=null&&!session.busy)View.VISIBLE else View.GONE
             stop.visibility=if(running||waiting)View.VISIBLE else View.GONE
             report.text=session.acceptanceReport()
         }

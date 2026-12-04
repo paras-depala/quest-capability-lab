@@ -3,7 +3,7 @@ package dev.quest.assistant
 /** Local commands and conversation submission are deliberately different trust levels. */
 internal sealed class VoiceTurn {
     data class Control(val command:UiSpeech):VoiceTurn()
-    data class Media(val text:String,val request:MediaRequest):VoiceTurn()
+    data class Media(val text:String,val request:MediaRequest,val reviewFirst:Boolean=false):VoiceTurn()
     data class Prompt(val text:String):VoiceTurn()
     data class Ignored(val reason:String):VoiceTurn()
 }
@@ -33,8 +33,12 @@ internal object VoiceTurnRouter {
                 else VoiceTurn.Ignored("App command recognition uncertain; please repeat.")
         }
         MediaRules.parse(text)?.let { request ->
-            return if(value.usableForControl()) VoiceTurn.Media(text,request)
-                else VoiceTurn.Ignored("Media command recognition uncertain; please repeat.")
+            return when {
+                value.usableForControl() -> VoiceTurn.Media(text,request)
+                request.app==MediaApp.STREMIO&&request.episode is EpisodeSelection.Exact ->
+                    VoiceTurn.Media(text,request,reviewFirst=true)
+                else -> VoiceTurn.Ignored("Media command recognition uncertain; please repeat.")
+            }
         }
         if(!conversation)return VoiceTurn.Ignored("Open the assistant panel to converse.")
         if(key.isBlank())return VoiceTurn.Ignored("No clear speech recognized.")

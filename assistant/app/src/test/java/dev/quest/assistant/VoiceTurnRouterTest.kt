@@ -35,6 +35,18 @@ class VoiceTurnRouterTest {
         assertTrue(VoiceTurnRouter.route(heard(words),false,true,true) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(heard("Open YouTube"),false,false,true,true) is VoiceTurn.Ignored)
     }
+    @Test fun recognisableStremioEpisodeOffersReviewBeforeAnyUncertainVoiceAction() {
+        val phrase="Play Breaking Bad season 1 episode 1 in Stremio 2D"
+        val request=MediaRules.parse(phrase)!!
+        assertEquals(VoiceTurn.Media(phrase,request,reviewFirst=true),
+            VoiceTurnRouter.route(heard(phrase,.67f),false,false,false))
+        assertEquals(VoiceTurn.Media(phrase,request),
+            VoiceTurnRouter.route(heard(phrase),false,false,false))
+        assertTrue(VoiceTurnRouter.route(heard(phrase,.40f),false,false,false) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard(phrase),true,false,false) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard(phrase),false,true,false) is VoiceTurn.Ignored)
+    }
+
     @Test fun blockedContextsDoNotSubmit(){
         assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),true,false,true) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),false,true,true) is VoiceTurn.Ignored)
