@@ -4,7 +4,11 @@ Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b7
 
 ## v0.12.0 voice candidate
 
-Working branch `codex/quest-voice-runtime`, based on `d7b8055`. The first candidate, `a8350ff`, reached Android lint, which flagged the status notification's permission check. This revision requests notification access when background voice is enabled and updates the notification only with the Android grant. [First workflow run](https://github.com/paras-depala/quest-capability-lab/actions/runs/47301948321)
+Working branch `codex/quest-voice-runtime`, based on `d7b8055`. Candidate code commit `cf3c5c6743e2f9ed8cf657717e180c0a4cb1a4a5` is **CI_PASS**. GitHub Actions ran JVM unit tests, Android lint, APK assembly, native SPAKE2 verification and Android ARM64 preflight. The signed APK was uploaded with the same SHA-256 signing certificate fingerprint as v0.11.0 (`4a52c898855fdad9c74c3aaaf143962027f6ff2a107374f19ca5f569c988169e`). [Workflow 47303219573](https://github.com/paras-depala/quest-capability-lab/actions/runs/47303219573) · [Signed APK artifact](https://github.com/paras-depala/quest-capability-lab/actions/runs/47303219573/artifacts/15823989436)
+
+The first candidate, `a8350ff`, failed lint on the status notification permission check. Commit `d585d7d` requests notification access when background voice is enabled and gates notifications on the grant. Its workflow passed before the task-bound playback approval change. [First workflow run](https://github.com/paras-depala/quest-capability-lab/actions/runs/47301948321) · [Permission fix workflow](https://github.com/paras-depala/quest-capability-lab/actions/runs/47302647444)
+
+Physical acceptance is pending. The user reported the headset was connected. The private connector status read requested reauthentication, so this session obtained no authenticated device status. Install the signed candidate through the usual user-approved update and say “Open acceptance checks.” Export the observations through the system picker when ready.
 
 | Criterion | Status | Scope and outstanding evidence |
 |---|---|---|
@@ -40,7 +44,7 @@ Run the headset checklist on the signed candidate. Record Horizon OS and app ver
 | MEDIA-04, NAV-01 | NOT_STARTED / pilot partial | General scoped navigation, safe scroll and playback controls needed; avoid guessed coordinates and broad shell. |
 | WORK-02 | IMPLEMENTED / partial | GitHub connector and Actions workflow are working; persistent agent handoff now established via AGENTS.md. No self-updating app or on-device IDE yet. |
 | MEMORY-01 | IMPLEMENTED / partial | Encrypted history/account preferences and shared local persona chats; verify data handling, useful memory, official account boundaries. |
-| MCP-01 | IMPLEMENTED / partial | Authenticated private pilot; validate full end-to-end lifecycle and review security. |
+| MCP-01 | CI_PASS / partial | The bridge and its workflow match the last passing bridge run. The live status read required reauthentication on this candidate session. Validate authenticated status, approvals, expiry, and disconnect with the headset connected. [Bridge workflow 47252273186](https://github.com/paras-depala/quest-capability-lab/actions/runs/47252273186) |
 | SAFE-01, QA-01 | CI_PASS / partial | Unit coverage and green signed build path; more lifecycle, privacy and real-device negative tests. |
 | QA-02 | NOT_STARTED | Create voice-guided in-app acceptance suite with local evidence and grouped device checks. |
 
