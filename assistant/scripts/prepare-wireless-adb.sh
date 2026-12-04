@@ -35,6 +35,7 @@ def change(s,a,b):
     return s.replace(a,b,1)
 p=out/"PairingConnectionCtx.java"
 s=p.read_text()
+s=change(s,"    private DataInputStream mInputStream;","    private String diagnosticStage = \"PAIRING_INIT\";\n    public String getDiagnosticStage() { return diagnosticStage; }\n    private DataInputStream mInputStream;")
 s=change(s,"    private DataInputStream mInputStream;","    private Socket mSocket;\n    private DataInputStream mInputStream;")
 s=change(s,"            socket = new Socket(mHost, mPort);",'''            if (!"127.0.0.1".equals(mHost)) throw new IOException("Only local pairing is allowed");
             socket = new Socket();
@@ -43,6 +44,12 @@ s=change(s,"            socket = new Socket(mHost, mPort);",'''            if (!
             socket.setSoTimeout(10000);''')
 s=change(s,"        sslSocket.startHandshake();","        mSocket = sslSocket;\n        sslSocket.setSoTimeout(10000);\n        sslSocket.startHandshake();")
 s=change(s,"        Log.d(TAG, theirPeerInfo.toString());","        // Do not log peer identifiers.")
+s=change(s,"            socket.connect(new java.net.InetSocketAddress", "            diagnosticStage = \"TCP_CONNECT\";\n            socket.connect(new java.net.InetSocketAddress")
+s=change(s,"        SSLSocket sslSocket =","        diagnosticStage = \"TLS_HANDSHAKE\";\n        SSLSocket sslSocket =")
+s=change(s,"        byte[] keyMaterial = exportKeyingMaterial", "        diagnosticStage = \"TLS_EXPORTER\";\n        byte[] keyMaterial = exportKeyingMaterial")
+s=change(s,"        PairingAuthCtx pairingAuthCtx = PairingAuthCtx.createAlice", "        diagnosticStage = \"SPAKE2_INIT\";\n        PairingAuthCtx pairingAuthCtx = PairingAuthCtx.createAlice")
+s=change(s,"                    if (!doExchangeMsgs())", "                    diagnosticStage = \"SPAKE2\";\n                    if (!doExchangeMsgs())")
+s=change(s,"                    if (!doExchangePeerInfo())", "                    diagnosticStage = \"PEER_INFO\";\n                    if (!doExchangePeerInfo())")
 start=s.index("        try {\n            mInputStream.close();",s.index("    public void close()"))
 end=s.index("\n    }",start)
 s=s[:start]+'''        try {

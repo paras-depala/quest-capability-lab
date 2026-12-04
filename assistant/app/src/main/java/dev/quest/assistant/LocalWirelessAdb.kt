@@ -54,12 +54,19 @@ internal object LocalWirelessAdb {
     fun pair(port:Int,code:CharArray,epoch:Long,cancelled:AtomicBoolean):Boolean {
         require(port in 1..65535&&code.size==6&&code.all{it in '0'..'9'})
         val ticket=synchronized(lock){++generation;grant=null;generation}
-        val identity=freshIdentity()
         try{
+            val identity=try{freshIdentity()}catch(e:Exception){throw AdbSetupFailure("RSA_IDENTITY",e)}catch(e:LinkageError){throw AdbSetupFailure("RSA_IDENTITY",e)}
             if(cancelled.get())return false
             val bytes=ByteArray(code.size){code[it].code.toByte()}
             try{
-                PairingConnectionCtx(HOST,port,bytes,identity.key.private,identity.cert,"Quest Assistant").use{it.start()}
+                val pairing=try{PairingConnectionCtx(HOST,port,bytes,identity.key.private,identity.cert,"Quest Assistant")}
+                    catch(e:Exception){throw AdbSetupFailure("PAIRING_TLS_INIT",e)}
+                    catch(e:LinkageError){throw AdbSetupFailure("PAIRING_TLS_INIT",e)}
+                pairing.use{
+                    try{it.start()}
+                    catch(e:Exception){throw AdbSetupFailure(it.diagnosticStage,e)}
+                    catch(e:LinkageError){throw AdbSetupFailure(it.diagnosticStage,e)}
+                }
             }finally{bytes.fill(0)}
             synchronized(lock){
                 if(cancelled.get()||generation!=ticket)return false

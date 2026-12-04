@@ -47,7 +47,7 @@ class WirelessAdbActivity:Activity(){
         connectButton=button("Connect and verify shell"){connect()};root.addView(connectButton)
         status=label("");root.addView(status)
         root.addView(button("Forget local authorization"){
-            taskCancel.set(true);LocalWirelessAdb.disconnect();code.text?.clear()
+            taskCancel.set(true);busy=false;LocalWirelessAdb.disconnect();code.text?.clear()
             status.text="Local authorization forgotten. Remove Quest Assistant from Android's Paired devices list to revoke the OS-side pairing."
             refresh()
         })
@@ -100,11 +100,15 @@ class WirelessAdbActivity:Activity(){
         val cancelled=AtomicBoolean(false);taskCancel=cancelled
         busy=true;status.text=start;refresh()
         worker.execute{
-            val ok=runCatching{op(epoch,cancelled)}.getOrDefault(false)
+            val result=runCatching{op(epoch,cancelled)}
             runOnUiThread{
                 if(isDestroyed||cancelled.get()||session.nativePermissionEpoch!=epoch||!session.shellToolsAllowed)return@runOnUiThread
                 busy=false
-                status.text=if(ok)success else "Failed. Check the port, Wireless debugging and a fresh pairing code. No command was authorized."
+                status.text=when{
+                    result.getOrNull()==true->success
+                    result.isFailure->AdbSetupDiagnostics.describe(requireNotNull(result.exceptionOrNull()))
+                    else->"Failed [SESSION_OR_VERIFICATION]. Session authorization expired or the shell identity was not verified."
+                }
                 refresh()
             }
         }
