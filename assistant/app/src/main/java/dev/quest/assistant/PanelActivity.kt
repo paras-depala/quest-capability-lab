@@ -342,7 +342,7 @@ class PanelActivity : Activity() {
         shellStatusView=label(shellControl.status(),16f)
         content.addView(shellStatusView)
         content.addView(action("Wireless ADB pairing"){openWirelessPairing()})
-        content.addView(label("Direct, local pairing without a computer or Shizuku. Keep the Android pairing-code dialog visible in a separate panel. Pairing authorization lasts for this session.",13f,soft))
+        content.addView(label("Automatic local port discovery and connection without a computer or Shizuku. Open the Android pairing-code dialog and enter its six digits; manual ports remain available if discovery fails. Pairing authorization lasts for this session.",13f,soft))
         content.addView(action("Disconnect wireless ADB"){LocalWirelessAdb.disconnect();session.report("Wireless authorization forgotten. Remove the paired device in Android Settings to revoke its OS-side key.");refreshShellStatus()})
         content.addView(label("Optional Shizuku fallback: 1. Install/open official Shizuku. 2. Start its service using authorized wireless or USB debugging. 3. Enable Shizuku in Permissions (or Allow all). 4. Connect and grant the official Shizuku permission. Return here; the connection continues automatically.",14f,soft))
         content.addView(label("Only the restricted non-system app force-stop tool is supported. No arbitrary shell, root, input injection or screen capture. The service is released while this panel is inactive and reconnects on return if you requested it in this session. Force-stop may lose unsaved work.",13f,soft))
