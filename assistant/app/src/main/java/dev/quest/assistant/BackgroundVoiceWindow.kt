@@ -1,7 +1,7 @@
 package dev.quest.assistant
 
 internal class BackgroundVoiceWindow(startedAt: Long) {
-    enum class Command { WAKE, SLEEP, STOP, OFF, STATUS, CHAT, WORK, PAUSE, RESUME }
+    enum class Command { WAKE, SLEEP, STOP, OFF, STATUS, CHAT, WORK, PAUSE, RESUME, NEXT_EPISODE }
 
     private val deadline = startedAt + 30 * 60_000L
     private var awakeUntil = 0L
@@ -29,7 +29,7 @@ internal class BackgroundVoiceWindow(startedAt: Long) {
             "status", "assistant status", "battery", "battery level" -> Command.STATUS
             "switch to chat", "switch to chat avatar" -> Command.CHAT
             "switch to work", "switch to work avatar" -> Command.WORK
-            else -> when (playback) {
+            else -> if (StremioEpisodeRules.nextCommand(words)) Command.NEXT_EPISODE else when (playback) {
                 PlaybackControl.PAUSE -> Command.PAUSE
                 PlaybackControl.RESUME -> Command.RESUME
                 null -> return null

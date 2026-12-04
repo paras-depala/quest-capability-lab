@@ -39,6 +39,8 @@ internal object MediaNavigation{
     fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}
     fun stopByUser(){service?.cancelByUser()}
     fun markLaunchAccepted(){service?.markLaunchAccepted()}
+    fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?):Boolean =
+        service?.openStremioSeries(request,target,series,episode)==true
     fun openStremioSearch(request:MediaRequest,target:AppTarget):Boolean =
         service?.openStremioSearch(request,target)==true
 }
@@ -46,7 +48,7 @@ internal object MediaNavigation{
 /** Android's OS-approved accessibility service. Only the selected native media
  * app's active-window nodes are read, and only for a bounded task. */
 class MediaNavigationService:AccessibilityService(){
-    private enum class Stage{SEARCH,ENTER,SUBMIT,RESULT,PLAYER,VERIFY}
+    private enum class Stage{SEARCH,ENTER,SUBMIT,RESULT,PLAYER,VERIFY,STREMIO_ORDER,STREMIO_EPISODE,STREMIO_PLAYER}
     private data class Task(
         val request:MediaRequest,val target:String,val permitted:()->Boolean,
         val status:(String)->Unit,val complete:(MediaOutcome)->Unit,val deadline:Long,
@@ -57,8 +59,17 @@ class MediaNavigationService:AccessibilityService(){
         var promptSeenAt:Long=0L,var promptCloseAt:Long=0L,var promptClosed:Boolean=false,
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
         var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,
-        var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false
+        var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false,
+        var stremio:StremioAttempt?=null
     )
+    private data class StremioAttempt(
+        val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,
+        var season:Int=episode?.number?.season ?: series.episodes.first().number.season,
+        val watched:MutableMap<EpisodeNumber,StremioEpisodeRules.WatchStatus> = mutableMapOf(),
+        var clickedEpisode:Boolean=false,var observed:StremioEpisodeCursor?=null,
+        var chosenStream:StremioEpisodeRules.StreamRank?=null
+    )
+    private data class StremioStream(val control:AccessibilityNodeInfo,val rank:StremioEpisodeRules.StreamRank)
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
         val permitted:()->Boolean,val complete:(MediaOutcome)->Unit,val deadline:Long,
@@ -146,9 +157,20 @@ class MediaNavigationService:AccessibilityService(){
         val t=task?:return
         task=null;ui.removeCallbacks(tick);filter(null)
         HeadsetAcceptance.noteMedia(t.request,evidence)
-        t.complete(MediaOutcome(reason,evidence,player,t.searchObserved))
+        t.complete(MediaOutcome(reason,evidence,player,t.searchObserved,t.stremio?.observed))
     }
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
+    internal fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?):Boolean{
+        val t=task?:return false
+        if(request.app!=MediaApp.STREMIO||t.request!=request||t.target!=target.packageName||!t.permitted())return false
+        val link=StremioLinks.openEpisode(this,target,series.id,episode?.number)
+        if(link!=StremioLinks.Dispatch.DISPATCHED&&
+            (episode==null||StremioLinks.openEpisode(this,target,series.id,null)!=StremioLinks.Dispatch.DISPATCHED))return false
+        t.stremio=StremioAttempt(target,series,episode)
+        move(t,if(episode==null)Stage.STREMIO_ORDER else Stage.STREMIO_EPISODE,
+            if(episode==null)"checking episode order and watched status." else "opening "+episode.number.label+".",1500)
+        return true
+    }
     internal fun openStremioSearch(request:MediaRequest,target:AppTarget):Boolean{
         val t=task?:return false
         if(request.app!=MediaApp.STREMIO||t.request!=request||t.target!=target.packageName||
@@ -167,6 +189,8 @@ class MediaNavigationService:AccessibilityService(){
         }
         val t=task?:return
         val evidence=when {
+            t.stremio?.chosenStream!=null -> " Android accepted a stream selection before Stop."
+            t.stremio?.observed!=null -> " The episode was identified in Stremio."
             t.stage==Stage.VERIFY -> " Play was requested. Playback state is unverified."
             t.selected -> " Android accepted the matching result selection."
             t.stremioLinkDispatched -> " Android accepted the Stremio search link."
@@ -455,6 +479,152 @@ class MediaNavigationService:AccessibilityService(){
         }catch(_:Exception){cancelTask("The app interface could not be inspected or controlled. No fallback input was attempted.");return}
         if(task===t)ui.postDelayed(tick,650L)
     }
+    private fun advanceStremio(t:Task,nodes:List<Node>,now:Long){
+        val run=t.stremio?:return
+        val episode=run.episode
+        if(t.stage==Stage.STREMIO_PLAYER){
+            val pause=nodes.filter{it.safe&&it.labels.any(MediaRules::pauseButton)}
+                .mapNotNull{clickTarget(it,t.target)}.distinct().singleOrNull()
+            if(pause!=null&&hasPlayerEvidence(nodes)&&fingerprint(nodes)!=t.fingerprint){
+                val choice=requireNotNull(run.chosenStream)
+                val specs=listOfNotNull(choice.seeds?.let{"$it seeders"},choice.resolution?.let{"${it}p"}).joinToString(", ")
+                cancelTask("Stremio is playing "+run.series.title+" "+requireNotNull(episode).number.label+
+                    " using the highest-ranked exposed stream ("+specs+").",MediaEvidence.PLAYER_CONTROL,
+                    PlaybackTarget(MediaApp.STREMIO,t.target,pause.windowId))
+            }else if(now-t.stageAt>20_000L)cancelTask("Stremio accepted the stream selection. Playback remains unverified.")
+            return
+        }
+
+        val byNumber=run.series.episodes.associateBy{it.number}
+        val uniqueTitles=run.series.episodes.filter{it.title.isNotBlank()}
+            .groupBy{MediaRules.normalized(it.title)}.filterValues{it.size==1}.mapValues{it.value.single().number}
+        val identities=nodes.map{node->
+            if(!node.safe||node.info.isEditable)emptySet() else node.labels.flatMap{label->
+                listOfNotNull(StremioEpisodeRules.episodeNumber(label))+
+                    label.lineSequence().mapNotNull{uniqueTitles[MediaRules.normalized(it)]}.toList()
+            }.filter{it in byNumber}.toSet()
+        }
+        val seriesVisible=nodes.any{it.safe&&!it.info.isEditable&&
+            it.labels.any{label->MediaRules.normalized(label)==MediaRules.normalized(run.series.title)}}
+        if(episode==null){
+            if(seriesVisible)observeWatchStates(nodes,identities,run)
+            val first=StremioEpisodeRules.firstNotKnownWatched(run.series.episodes,run.watched)
+            if(first==null){
+                cancelTask("All released episodes of "+run.series.title+" are marked watched.")
+                return
+            }
+            if(run.watched[first.number]==StremioEpisodeRules.WatchStatus.UNWATCHED){
+                if(goToEpisode(t,run,first)){
+                    run.episode=first
+                    move(t,Stage.STREMIO_EPISODE,"opening earliest unwatched "+first.number.label+".",1500)
+                }
+            }else if(first.number.season!=run.season&&seriesVisible){
+                if(goToEpisode(t,run,first)){
+                    run.season=first.number.season
+                    move(t,Stage.STREMIO_ORDER,"checking watched status for season "+run.season+".",1500)
+                }
+            }else if(now-t.stageAt>13_000L){
+                cancelTask("Opened "+run.series.title+". Stremio did not expose a reliable watched status for "+
+                    first.number.label+". Say which season and episode to play.")
+            }
+            return
+        }
+
+        val matching=identities.indices.filter{identities[it]==setOf(episode.number)}
+        val numbered=matching.any{i->nodes[i].labels.any{StremioEpisodeRules.episodeNumber(it)==episode.number}}
+        val allNumbers=identities.flatten().toSet()
+        val selected=matching.any{index->nodes[index].info.isSelected||
+            nodes[index].parent?.let{nodes[it].info.isSelected}==true}
+        val streamHeading=nodes.any{it.safe&&it.labels.any{label->MediaRules.normalized(label) in
+            setOf("streams","available streams","select stream","choose a stream","sources")}}
+        val streams=stremioStreams(nodes,t,streamHeading)
+        val episodeConfirmed=matching.isNotEmpty()&&(seriesVisible||numbered)&&
+            (selected||allNumbers==setOf(episode.number))&&(streamHeading||streams.isNotEmpty())
+        if(episodeConfirmed){
+            run.observed=StremioEpisodeCursor(run.series.id,run.series.title,episode.number)
+            val best=StremioEpisodeRules.bestStream(streams.map{it.rank})
+            if(best!=null){
+                val stream=streams[best]
+                t.fingerprint=fingerprint(nodes)
+                if(act(t,stream.control,AccessibilityNodeInfo.ACTION_CLICK)){
+                    run.chosenStream=stream.rank
+                    move(t,Stage.STREMIO_PLAYER,"stream selected. Checking playback.",1800)
+                }
+            }else if(now-t.stageAt>15_000L)
+                cancelTask("Opened "+run.series.title+" "+episode.number.label+
+                    ". Stremio did not expose a unique stream with rankable seed or quality information.")
+            return
+        }
+
+        if(seriesVisible&&!streamHeading&&streams.isEmpty()&&!run.clickedEpisode){
+            val options=matching.filter{i->nodes[i].labels.none{StremioEpisodeRules.watchStatus(listOf(it))!=null}}
+                .mapNotNull{i->clickTarget(nodes[i],t.target)}.distinct()
+            val option=options.singleOrNull()
+            if(option!=null&&act(t,option,AccessibilityNodeInfo.ACTION_CLICK)){
+                run.clickedEpisode=true
+                move(t,Stage.STREMIO_EPISODE,"episode selected. Checking its stream list.",1500)
+                return
+            }
+        }
+        if(now-t.stageAt>15_000L)cancelTask("Requested "+run.series.title+" "+episode.number.label+
+            ". Stremio did not expose enough information to verify the episode and its stream list.")
+    }
+
+    private fun goToEpisode(t:Task,run:StremioAttempt,episode:StremioEpisode):Boolean{
+        if(task!==t||!t.permitted()||getRootInActiveWindow(0)?.packageName?.toString()!=t.target)return false
+        if(StremioLinks.openEpisode(this,run.target,run.series.id,episode.number)==StremioLinks.Dispatch.DISPATCHED)return true
+        cancelTask("Stremio could not open "+episode.number.label+" from its episode link.")
+        return false
+    }
+
+    private fun observeWatchStates(nodes:List<Node>,identities:List<Set<EpisodeNumber>>,run:StremioAttempt){
+        val children=nodes.indices.groupBy{nodes[it].parent}
+        val observed=mutableMapOf<EpisodeNumber,MutableSet<StremioEpisodeRules.WatchStatus>>()
+        identities.forEachIndexed{index,ids->
+            val number=ids.singleOrNull()?:return@forEachIndexed
+            for(parent in generateSequence(index){nodes[it].parent}.take(3)){
+                val subtree=smallBranch(parent,children)?:break
+                if(subtree.flatMap{identities[it]}.toSet()!=ids)break
+                val state=StremioEpisodeRules.watchStatus(subtree.filter{nodes[it].safe}.flatMap{nodes[it].labels})
+                if(state!=null){
+                    observed.getOrPut(number){mutableSetOf()}.add(state)
+                    break
+                }
+            }
+        }
+        observed.forEach{(number,states)->
+            val state=states.singleOrNull()
+            if(state==null)run.watched.remove(number) else run.watched[number]=state
+        }
+    }
+
+    private fun smallBranch(index:Int,children:Map<Int?,List<Int>>):List<Int>?{
+        val branch=mutableListOf(index)
+        var i=0
+        while(i<branch.size){
+            branch.addAll(children[branch[i++]].orEmpty())
+            if(branch.size>18)return null
+        }
+        return branch
+    }
+
+    private fun stremioStreams(nodes:List<Node>,t:Task,hasHeading:Boolean):List<StremioStream>{
+        val children=nodes.indices.groupBy{nodes[it].parent}
+        val candidates=nodes.indices.mapNotNull{index->
+            val node=nodes[index]
+            if(!node.safe||node.info.isEditable||!node.info.isClickable||
+                !supports(node.info,AccessibilityNodeInfo.ACTION_CLICK)||!eligible(node.info,t.target))return@mapNotNull null
+            val branch=smallBranch(index,children)?:return@mapNotNull null
+            val labels=branch.flatMap{nodes[it].labels}
+            if(labels.any{MediaRules.normalized(it) in setOf("trailer","watch trailer","play trailer")})return@mapNotNull null
+            val rank=StremioEpisodeRules.streamRank(labels)?:return@mapNotNull null
+            if(!hasHeading&&rank.seeds==null)return@mapNotNull null
+            index to StremioStream(node.info,rank)
+        }
+        val ancestors=candidates.flatMap{(index,_)->generateSequence(nodes[index].parent){nodes[it].parent}.toList()}.toSet()
+        return candidates.filter{it.first !in ancestors}.map{it.second}
+    }
+
     private fun advance(t:Task,nodes:List<Node>,now:Long){
         when(t.stage){
             Stage.SEARCH->{
@@ -550,6 +720,7 @@ class MediaNavigationService:AccessibilityService(){
                     move(t,Stage.PLAYER,"matching result selected.",1700)
                 }
             }
+            Stage.STREMIO_ORDER,Stage.STREMIO_EPISODE,Stage.STREMIO_PLAYER -> advanceStremio(t,nodes,now)
             Stage.PLAYER,Stage.VERIFY->{
                 val changed=fingerprint(nodes)!=t.fingerprint
                 val pausedControl=nodes.any{it.safe&&it.info.isEnabled&&it.labels.any(MediaRules::pauseButton)&&clickTarget(it,t.target)!=null}

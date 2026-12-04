@@ -2,6 +2,14 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.10 Stremio episode order and selection
+
+On v0.12.9 the user reported that the voice request opened Breaking Bad in Stremio with season one visible. No episode was selected. The v0.12.10 candidate resolves exact series titles and released episodes through Stremio's public Cinemeta catalogue, which returned Breaking Bad and episode S1E1 Pilot in verification. It sends Stremio's documented episode-specific link to the selected installed package without requesting autoplay. A unique safely identifiable episode row can be used when that route opens the series view.
+
+A named season and episode selects that exact episode. A series-only command checks for the earliest regular episode whose unwatched state is exposed after all earlier episodes are confirmed watched. Specials and future episodes are excluded from the regular sequence. The scanner cannot infer progress from an absent or unlabeled control. Next uses the last episode confirmed in the current assistant session. It follows catalogue order into the next season and does not modify watch history. The background next command requires the active Stremio window and follows the existing preauthorization or spoken approval path.
+
+Once the expected episode and its stream choices can be identified, the candidate ranks eligible visible stream rows by disclosed seed count, with resolution as the tiebreaker. An unavailable, unreadable or tied selection remains for the user to choose. After a click, the app checks for playback evidence instead of treating dispatch as playback. The headset still needs to verify visible episode and watched-state labels, candidate stream rows, selection, playback, and confirmed Next behaviour. [Stremio episode links](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/deep-links.md)
+
 ## v0.12.9 Stremio search through its documented route
 
 The Quest 3 / Android 14 discovery scan verified that Stremio 2D 2.1.5 handled all five probe requests and showed an active Stremio window. Board had the same structural inventory as the launcher, while Discover, Library, Search and the detail probe produced different inventories. Search and detail exposed the public sample title Friends. All pages through Search exposed a unique editable control with Set text and IME Enter but no recognised Search label or resource ID. The scan observed click and scroll actions but did not exercise title selection or playback.
