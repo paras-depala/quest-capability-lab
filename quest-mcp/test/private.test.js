@@ -1,0 +1,60 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {BridgeState,code,digest} from "../src/bridge-state.js";
+import {privateFetch} from "../src/private.js";
+const BASE="https://quest-mcp.evilmuffinface.workers.dev";
+const RESOURCE=BASE+"/device-mcp";
+const REDIRECT="https://chatgpt.com/connector_platform_oauth_redirect";
+function fixture(){
+  const m=new Map();let alarm=null;
+  const storage={get:async k=>structuredClone(m.get(k)),put:async(k,v)=>{m.set(k,structuredClone(v));},transaction:async fn=>fn(storage),getAlarm:async()=>alarm,setAlarm:async a=>{alarm=a;}};
+  const obj=new BridgeState({storage});
+  const env={OWNER_KEY:code(),DEVICE_KEY:code(),OAUTH_CLIENT_SECRET:code(),PRIVATE_BRIDGE:{idFromName:()=>0,get:()=>({fetch:(u,options)=>obj.fetch(new Request(u,options))})}};
+  const call=(path,options={})=>privateFetch(new Request(BASE+path,options),env);
+  const form=(path,params,headers={})=>call(path,{method:"POST",body:new URLSearchParams(params),headers});
+  return {env,call,form};
+}
+test("private endpoint refuses anonymous and device-only credentials; setup is locked without secrets",async()=>{
+  const {env,call}=fixture();
+  assert.equal((await call("/device-mcp")).status,401);
+  assert.match((await call("/device-mcp")).headers.get("WWW-Authenticate"),/oauth-protected-resource/);
+  const meta=await (await call("/.well-known/oauth-protected-resource/device-mcp")).json();
+  assert.equal(meta.resource,RESOURCE);
+  assert.equal((await call("/device-mcp",{headers:{Authorization:"Bearer "+env.DEVICE_KEY}})).status,401);
+  assert.equal((await call("/device/start",{method:"POST",body:JSON.stringify({session:code()})})).status,401);
+  delete env.OWNER_KEY;
+  assert.equal((await call("/device-mcp")).status,503);
+});
+test("browser owner consent, PKCE and client secret required; resource-bound grant is single use",async()=>{
+  const {env,call,form}=fixture();
+  const verifier=code(),challenge=await digest(verifier);
+  const query=new URLSearchParams({client_id:"quest-assistant-chatgpt",response_type:"code",redirect_uri:REDIRECT,resource:RESOURCE,scope:"quest.control offline_access",code_challenge_method:"S256",code_challenge:challenge,state:"test-state"});
+  assert.equal((await call("/oauth/authorize?"+new URLSearchParams({...Object.fromEntries(query),redirect_uri:"https://attacker.invalid/"}))).status,400);
+  const page=await call("/oauth/authorize?"+query);
+  assert.equal(page.status,200);
+  const tx=(await page.text()).match(/name=tx value='([A-Za-z0-9_-]{43})'/)[1];
+  assert.equal((await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},{Origin:"https://attacker.invalid"})).status,403);
+  assert.equal((await form("/oauth/authorize",{tx,owner:code()},{Origin:BASE})).status,403);
+  const approval=await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},{Origin:BASE});
+  assert.equal(approval.status,303);
+  const redirect=new URL(approval.headers.get("Location"));
+  assert.equal(redirect.origin+redirect.pathname,REDIRECT);
+  assert.equal(redirect.searchParams.get("state"),"test-state");
+  assert.equal(redirect.searchParams.get("iss"),BASE);
+  const params={client_id:"quest-assistant-chatgpt",client_secret:env.OAUTH_CLIENT_SECRET,grant_type:"authorization_code",code:redirect.searchParams.get("code"),code_verifier:verifier,resource:RESOURCE,redirect_uri:REDIRECT};
+  assert.equal((await form("/oauth/token",{...params,client_secret:code()})).status,401);
+  assert.equal((await form("/oauth/token",{...params,code_verifier:code()})).status,400);
+  assert.equal((await form("/oauth/token",{...params,resource:BASE+"/wrong"})).status,400);
+  const grant=await form("/oauth/token",params);assert.equal(grant.status,200);
+  const tokens=await grant.json();assert.match(tokens.access_token,/^[A-Za-z0-9_-]{43}$/);assert.ok(tokens.refresh_token);
+  assert.equal((await form("/oauth/token",params)).status,400);
+  // Access and device credentials cannot be interchanged.
+  const session=code();
+  const post=(key)=>call("/device/start",{method:"POST",body:JSON.stringify({session}),headers:{Authorization:"Bearer "+key}});
+  assert.equal((await post(tokens.access_token)).status,401);
+  assert.equal((await post(env.DEVICE_KEY)).status,200);
+  const refresh={client_id:"quest-assistant-chatgpt",client_secret:env.OAUTH_CLIENT_SECRET,grant_type:"refresh_token",refresh_token:tokens.refresh_token,resource:RESOURCE};
+  assert.equal((await form("/oauth/token",refresh)).status,200);
+  assert.equal((await form("/oauth/token",refresh)).status,400);
+  assert.equal((await call("/device-mcp",{headers:{Authorization:"Bearer "+tokens.access_token}})).status,401);
+});
