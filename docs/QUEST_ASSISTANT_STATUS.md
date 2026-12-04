@@ -1,0 +1,33 @@
+# Quest Assistant development checkpoint
+
+Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
+
+## Baseline evidence and next checks
+
+| Area | Status | Evidence / outstanding work |
+|---|---|---|
+| COST-01, ACCT-01 | IMPLEMENTED / partial device evidence | Existing plan text and image requests have worked; no API-key or paid fallback in code. User attestation of disabled credit use is not a live billing check. Verify model tiers and quota failure behavior. |
+| ACCT-02, WORK-01 | NOT_STARTED / partial infrastructure | Official site links and private MCP bridge; local Chat/Work personas are not official history/Work. Review official supported integration. |
+| UX-01, DEV-01, DEV-02 | IMPLEMENTED / partial device evidence | Allow all, targeted installed app tools; on-device wireless ADB pairing/connection automated except required OS consent/code. User reported setup worked; independently confirm exact close operation and fresh-session/revocation. |
+| UX-02, VOICE-01 | IMPLEMENTED / partial device evidence | Local speech mode, interruption/approval/voice navigation exist; assess complete hands-free flow, latency, false activation and recovery. |
+| VOICE-02, VOICE-03 | NOT_STARTED / partial | Activity-lifecycle voice implementation; design one consented foreground mic owner and test actual cross-app behavior. No unverified promise of in-game voice. |
+| AVATAR-01, AVATAR-02 | IMPLEMENTED / partial device evidence | Native lab avatars, MR geometry/interaction and 2D coexistence observed; real persistent anchors, robust movement, voice switch require verification. |
+| AVATAR-03 | BLOCKED_PLATFORM (simultaneous independent immersive apps) | User reported YouTube became a 2D window; a separate immersive game did not coexist with the avatars. Do not claim overlay support. Validate supported fallback. |
+| VISION-01 | DEVICE_PASS for captured YouTube panel only | User reported actual description of YouTube Home, tabs and thumbnails after v0.10.0. Retain behavior. Full immersive capture not established. |
+| VISION-02 | BLOCKED_EXTERNAL / unverified | User asked to move on without modifying existing capture. Revisit only with new permission and supported evidence. |
+| MEDIA-01, MEDIA-02, MEDIA-03 | CI_PASS for initial native pilot only | v0.11.0 green. Accessibility setup/native packages and literal search/play implemented. Test actual controls on headset. Stremio episode/stream and Netflix web still missing. |
+| MEDIA-04, NAV-01 | NOT_STARTED / pilot partial | General scoped navigation, safe scroll and playback controls needed; avoid guessed coordinates and broad shell. |
+| WORK-02 | IMPLEMENTED / partial | GitHub connector and Actions workflow are working; persistent agent handoff now established via AGENTS.md. No self-updating app or on-device IDE yet. |
+| MEMORY-01 | IMPLEMENTED / partial | Encrypted history/account preferences and shared local persona chats; verify data handling, useful memory, official account boundaries. |
+| MCP-01 | IMPLEMENTED / partial | Authenticated private pilot; validate full end-to-end lifecycle and review security. |
+| SAFE-01, QA-01 | CI_PASS / partial | Unit coverage and green signed build path; more lifecycle, privacy and real-device negative tests. |
+| QA-02 | NOT_STARTED | Create voice-guided in-app acceptance suite with local evidence and grouped device checks. |
+
+## First autonomous implementation slice
+1. Inspect v0.11.0 test reports and current voice/permission lifecycles. Audit whether media navigation can run and report after the main panel loses focus, and ensure Stop is actually reachable.
+2. Implement the unified voice command/session architecture incrementally, with a consented foreground microphone service feasibility check and a clear single-owner lifecycle. Preserve the existing usable voice mode if firmware rejects the new path.
+3. Add a small voice-guided headset acceptance panel covering media service availability, YouTube search/play, Stremio search, spoken stop, app switching, and current working regressions. Collect local result flags and sanitized diagnostic stages; export only by user action. Batch hardware questions.
+4. Continue next feasible acceptance slices without asking for routine architecture approval. Use actual CI results, not estimates. Stop/notify on required user-only grant, inability to access repo, spending risk or when only platform-blocked work remains.
+
+## Billing and external dependencies
+No separately billed AI or audio calls. Existing authorized plan only, paid credits disabled by user. No new Chinese third-party packages. No paid GitHub/Cloudflare resources, additional billing settings or new secrets without explicit approval. Stable signed APK updates retain identity. User must install and grant Android permissions manually; no unattended headset access is available.

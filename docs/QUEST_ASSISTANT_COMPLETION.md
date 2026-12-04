@@ -1,0 +1,62 @@
+# Quest Assistant completion contract
+
+Baseline: v0.11.0 on Quest 3 (Horizon OS v2.10 was reported during development). This is a living engineering contract reconstructed from the user's project decisions and actual repository. Preserve the original intent and all existing verified functionality; add missing requirements when found rather than pretending this list is exhaustive.
+
+## Product outcome
+A voice-first personal embodied assistant on Quest 3: open it, grant this session's permissions, and interact conversationally with a blue Chat avatar or orange Work avatar without routine controller/hand use. Use the user's existing ChatGPT plan and official account integrations where supported. Carry out explicit permitted nonfinancial headset tasks to completion, ask only when required by consent, ambiguity or an external blocker, speak actual outcomes, and stop immediately on command. Do not require a PC at runtime. User must remain in control of permission grants, costs and updates.
+
+## Architecture decisions
+- Keep UI/avatars separate from the assistant runtime. Extract a lifecycle-safe session engine, voice I/O, local command router, typed action dispatcher, evidence log and optional model reasoning adapter. Preserve existing working local speech/ADB/vision rather than rebuilding them.
+- A single microphone owner. Start an explicitly enabled microphone foreground service while a visible activity has permission; test headset background, concurrent 2D apps, other immersive apps, audio focus, battery/thermal behavior and stop conditions. Wake phrase or deliberate conversational mode with audible/visible indicators, interruption and offline deterministic control. No covert listening, permanent sensor grant or auto-mic start after boot. Respect Android/Horizon lifecycle and OS restrictions.
+- Make all app-owned controls accessible by natural voice: open/close panels, choose avatar/chat/model/effort, search recents, permissions, read/stop/repeat, dictate/edit/send, capture/review/discard, launch/close, navigation, result/approval. Use stable semantic control IDs instead of OCR or coordinates for own UI. Manual controls remain emergency/accessibility fallback.
+- For other apps, prefer official search/deep links and platform media controls where supported; then user-enabled target-scoped accessibility node actions. Use existing reviewed screen vision only when explicitly granted and needed. Do not conflate a screenshot pixel with a touch coordinate, infer protected content, or automate sensitive OS prompts. Current vision behavior must not be changed without a new user request or necessary security fix.
+- Generalize navigation into a bounded observe → choose typed action → revalidate active target → execute → verify state loop, with a task goal, action/time budgets, explicit cancellation, failure stop, and success predicate. Local state machines for frequent media/voice tasks; model reasoning for genuinely ambiguous allowed tasks using included plan only. No uncontrolled click loop, generalized shell, or model-selected target outside an explicitly approved scope.
+- Existing direct wireless ADB is a restricted authorized transport, not broad permission to act everywhere. Keep pairing consent manual, automatic local discovery/verification and optional Shizuku fallback. Do not introduce a new dependency on a PC. OS-side wireless debugging revocation must stop future effects.
+- Official ChatGPT Chat/Work/Projects/history/memory are separate from local personas. Preserve the account integration and private MCP route; investigate official APIs and supported tools, clearly distinguish access from a local approximation. Do not scrape account sessions or claim unavailable features.
+- For coding/work: prefer official Codex/Work cloud jobs, explicit repository scopes, source-controlled patches, test/review, stable signed builds and user-approved install. The assistant may propose self-improvements through this pipeline, not dynamically execute downloaded privileged code or silently replace itself.
+- Voice quality: evaluate official subscription-backed Live/voice routes if supported. Until a documented compatible route exists, retain local speech recognition and TTS and improve latency, echo suppression, recognition, barge-in and natural turn-taking. Never call separately billed audio endpoints.
+
+## Acceptance criteria
+
+A status of CI_PASS is not DEVICE_PASS. The following list is deliberately strict. For each criterion record implementation commit, automated evidence, relevant device/OS/app versions, actual observation and remaining limitation in the checkpoint. Use NOT_STARTED, IMPLEMENTED, CI_PASS, DEVICE_PASS, BLOCKED_PLATFORM, or BLOCKED_EXTERNAL. Do not mark an entire group DEVICE_PASS on the basis of one subfeature.
+
+| ID | Required behavior | Acceptance test |
+|---|---|---|
+| COST-01 | Included ChatGPT plan only, no additional spend | Code inspection confirms no paid/API-key fallback; user confirms paid credits off, exhausted/quota-denied request stops; CI and hosting within free quotas. |
+| ACCT-01 | Secure sign-in, account/model persistence and eligible reasoning up to Extra High | Authenticate via official flow, restart/update without losing permitted encrypted state, select available model/effort and complete real request; revoke/sign out safely. |
+| ACCT-02 | Existing ChatGPT history/projects/memory and genuine Work access where officially supported | Test actual supported account integration; if unavailable document exact API limitation, use official UI/private MCP route; never present local history as official sync. |
+| UX-01 | Startup permission choices and autonomy modes | Test fresh session, Allow all, ask mode, forced individual approval, revoked permissions and relaunch; monetary operations always blocked or individually approved. |
+| UX-02 | All ordinary app-owned controls voice operable | Complete startup-to-chat, switch personas/models, edit/send, review, navigate, approve/deny, stop, manage settings and chats without hand/controller interaction after required OS grants. |
+| VOICE-01 | Natural ongoing conversation | Multiple spoken turns, interrupt speech, cancel a running task, verify latency and recognition on Quest; no unexpected prompts from own TTS or nearby media. |
+| VOICE-02 | Voice control while using other apps | Start consented service from visible app; verify wake/command/reply/Stop in adjacent YouTube/Stremio/browser and separate immersive app if OS allows; verify mic release, status indicator and safe timeout. |
+| VOICE-03 | Spoken recovery/setup | Voice-guided session grants, connect/reconnect, app state, errors, update instructions; OS prompts remain manual where not controllable by supported APIs. Never fake permissions or read secrets. |
+| AVATAR-01 | Distinct Chat and Work avatars, voice switch, hand/controller optional | Verify both in passthrough, voice selects correct persona, gesture/reaction extensibility; preserve fallback panel. |
+| AVATAR-02 | Stable placement, follow/patrol/companion modes | Real room/anchor recovery across relaunch, supported floor/collision clearance, stop on invalid tracking/permission. No synthetic success. |
+| AVATAR-03 | Availability while using other apps and games | Test 2D coexistence and exclusive immersive transitions. If simultaneous independent MR avatars are prohibited, provide tested voice/2D fallback and record original requirement as blocked. |
+| DEV-01 | Launch supported installed apps by natural language | Discover exact package, launch real native app, no arbitrary browser/store fallback, verify actual state as available. |
+| DEV-02 | Close eligible apps | Pair/connect local ADB with explicit OS consent, say close app, verify command and real closure; protected apps denied, revoke/stop prevents subsequent operations. |
+| DEV-03 | Voice-first device actions and state | Battery/status, avatar, fixed sites, local messages, app switching, settings, supported media commands; inspect actual outcomes and distinguish unsupported actions. |
+| VISION-01 | User-selected still capture and screen understanding | Retain current capture behavior, local preview, image-capable plan request, no pixel storage in history; verify specific 2D app and approved full display if exposed. |
+| VISION-02 | Immersive vision when OS permits | Test immersive capture separately; do not assume panel capture proves it. Protected content remains excluded; do not alter current capture without request. |
+| MEDIA-01 | YouTube search and playback by voice | Open app, enter query, select relevant result, initiate playback; actual playback observed, no accidental ads/purchase/account actions. |
+| MEDIA-02 | Stremio title, season/episode and permitted stream selection | Explicit request, correct title/episode, select authorized playback option without paid/account changes; report inability rather than guessing. |
+| MEDIA-03 | Netflix supported playback | Test native app if installed; implement supported browser-origin-scoped navigation for Netflix web where available, no password/payment/DRM bypass. |
+| MEDIA-04 | Playback controls | Voice pause/resume, next episode, subtitle control where supported, report confirmed state; no global blind taps. |
+| NAV-01 | Reusable bounded app navigation | Test inspect → semantic action → reobserve, scroll, edit/search, result selection, stale-node/window change, ambiguity, unsupported UI, Stop. Expand app allowlist only with evidence and scope. |
+| WORK-01 | Real task completion not just chat persona | Official supported Work/Codex handoff, task state and result access, files only explicitly selected, user-approved permissions and truthful output. |
+| WORK-02 | Software creation/self-improvement | Cloud repository workflow, implement/test/review patches, run CI, signed APK artifact and explicit user installation. No arbitrary self-modifying privileged runtime. |
+| MEMORY-01 | Persistent useful context and shared local threads | Encrypted, user-manageable history and ordinary preferences; no persisted sensitive grants; retrieve/delete selected context; separate official memory from local. |
+| MCP-01 | Authenticated official ChatGPT-to-headset tools | Verify private bridge auth, local approval, actual results, cancellation, expiry, disconnect and no public-device data leakage. |
+| SAFE-01 | Stop and consent security | Cancel speech, model requests, media and device actions; account/session change, loss of scope, timeout, denial and protected UI fail closed. No financial or arbitrary privileged effects. |
+| QA-01 | Robust signed releases | Targeted tests, native ARM64 crypto checks, Android lint, APK packaging, stable certificate, install-over regression, minimal redacted diagnostics and rollback artifact. |
+| QA-02 | Voice-guided completion harness | Consolidated on-device acceptance runner for real tests, voice prompts/results, explicit manual OS/device observation when needed; no simulated PASS or automatic public evidence upload. |
+
+## Implementation order
+1. Baseline & automated regression: audit v0.11.0 runtime and next physical media tests; improve repeatable voice-guided acceptance runner and evidence handling.
+2. Voice-first runtime: permission/session recovery, unified voice command routing, reliable interrupt and foreground mic lifecycle, natural own-UI control. Keep all other features available.
+3. Typed action/navigation runtime: scope app/window, observation and verification, bounded retry only for nonmutating observations, safe action cancellation. Extend native media search/play, episode controls and browser-specific support as verified.
+4. Official account/Work/Codex and memory integration; improve voice quality via supported included-plan facilities; expand authorized file/task tools.
+5. Spatial robustness, persistent anchors, real room movement and cross-app fallback. Do not attempt to evade exclusive immersive limitations.
+6. End-to-end headset regression, review security/consent/billing, release and record remaining platform blockers.
+
+Proceed with independent tasks while waiting for headset checks. Batch tests so the user is not asked for feedback after every code change. "Complete" means all feasible criteria demonstrated on the device, original blocked criteria documented with evidence and supported fallback, and the user can assess any gap. No guarantee that every desired capability is possible on Horizon OS or exposed by official ChatGPT interfaces.
