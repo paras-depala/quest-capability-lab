@@ -29,11 +29,11 @@ function configurationStatus(e){
 const json=(v,status=200,extra={})=>Response.json(v,{status,headers:{"Cache-Control":"no-store",...extra}});
 const fail=(error,status=400)=>json({error},status);
 // Do not echo arbitrary incoming header values or any credential material.
-const originError=(request,stage)=>json({error:"invalid_origin",diagnosticVersion:"0.3.5",stage,origin:request.headers.get("Origin")===null?"missing":request.headers.get("Origin")==="null"?"opaque":"unexpected"},403);
+const originError=(request,stage)=>json({error:"invalid_origin",diagnosticVersion:"0.3.6",stage,origin:request.headers.get("Origin")===null?"missing":request.headers.get("Origin")==="null"?"opaque":"unexpected"},403);
 const bearer=r=>r.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1]??"";
 const equal=async(a,b)=>{const x=await digest(a),y=await digest(b);let diff=0;for(let i=0;i<x.length;i++)diff|=x.charCodeAt(i)^y.charCodeAt(i);return diff===0;};
 const epoch=e=>digest(e.OWNER_KEY+"."+e.OAUTH_CLIENT_SECRET+"."+e.DEVICE_KEY);
-const authorizationFailure=(reason,status=400)=>json({error:"invalid_or_expired_authorization",diagnosticVersion:"0.3.5",stage:"owner_authorization",reason,action:"Start a fresh connection in ChatGPT."},status);
+const authorizationFailure=(reason,status=400)=>json({error:"invalid_or_expired_authorization",diagnosticVersion:"0.3.6",stage:"owner_authorization",reason,action:"Start a fresh connection in ChatGPT."},status);
 const rpc=async(e,path,body)=>{
   const stub=e.PRIVATE_BRIDGE.get(e.PRIVATE_BRIDGE.idFromName("single-owner-v1"));
   const r=await stub.fetch("https://internal.invalid/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -53,8 +53,14 @@ const requestedScope=s=>{
 };
 // strict-origin preserves Origin on same-origin HTML form POSTs, without sending path/query in Referer.
 // Keep the redirect and key-generator responses on no-referrer.
-const html=(body,status=200)=>new Response("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Quest Assistant authorization</title></head><body>"+body+"</body></html>",{
-  status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"strict-origin","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff"}});
+const html=(body,status=200,referrerPolicy="strict-origin")=>new Response("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Quest Assistant authorization</title></head><body>"+body+"</body></html>",{
+  status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":referrerPolicy,"Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff"}});
+// The callback URI is fixed and the state/code/issuer are URL-encoded; also escape
+// its HTML attribute context. Never include secrets, external scripts or analytics.
+function callbackPage(callback){
+  const href=callback.toString().replaceAll("&","&amp;").replaceAll('"',"&quot;").replaceAll("'","&#39;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+  return html("<h1>Owner authorization accepted</h1><p>Authorization protocol 0.3.6</p><p>Your owner key was accepted and the single-use authorization code was verified in storage. ChatGPT is not connected yet.</p><p><a href=\""+href+"\" referrerpolicy=\"no-referrer\" rel=\"noreferrer\">Continue to ChatGPT</a></p><p>Click the link promptly in this same tab, within the two-minute code lifetime. Keep your original ChatGPT tab open. If the connection is not completed, check the original ChatGPT tab and start a fresh connection if needed. Do not copy or share the callback address.</p>",200,"no-referrer");
+}
 async function form(request){
   if(!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded"))throw Error("form_required");
   const raw=await request.text();if(raw.length>8192)throw Error("too_large");
@@ -84,15 +90,17 @@ async function authorize(request,e,url){
     const tx=await sealRequest(e,{version:1,id:code(),epoch:await epoch(e),issued,expires:issued+AUTH_REQUEST_MS,
       client:CLIENT,state:p.get("state"),redirect:REDIRECT,resource:RESOURCE,challenge:p.get("code_challenge"),scope});
     if(tx.length>7000)return fail("invalid_request");
-    return html("<h1>Connect your Quest Assistant</h1><p>Authorization protocol 0.3.5</p><p>Authorize the official ChatGPT plugin to request limited actions on your headset. Each command still requires local approval. No screen access is enabled.</p><p>Enter the OWNER_KEY you created in Cloudflare. Never enter your OpenAI password here. This authorization request expires after ten minutes.</p><form method=post action='/oauth/authorize'><input type=hidden name=tx value='"+tx+"'><label>Owner key <input type=password name=owner autocomplete=new-password autocapitalize=none autocorrect=off spellcheck=false required></label><button type=submit>Authorize</button></form>");
+    return html("<h1>Connect your Quest Assistant</h1><p>Authorization protocol 0.3.6</p><p>Authorize the official ChatGPT plugin to request limited actions on your headset. Each command still requires local approval. No screen access is enabled.</p><p>Enter the OWNER_KEY you created in Cloudflare. Never enter your OpenAI password here. This authorization request expires after ten minutes.</p><form method=post action='/oauth/authorize'><input type=hidden name=tx value='"+tx+"'><label>Owner key <input type=password name=owner autocomplete=new-password autocapitalize=none autocorrect=off spellcheck=false required></label><button type=submit name=handoff value=manual>Authorize</button> <button type=submit name=handoff value=redirect>Authorize and redirect automatically</button></form><p>The first button shows a confirmation page before returning to ChatGPT.</p>");
   }
   if(request.method!=="POST")return fail("method_not_allowed",405);
   if(request.headers.get("Origin")!==BASE)return originError(request,"oauth_authorize_post");
   const p=await form(request),tx=p.get("tx"),owner=p.get("owner")?.trim();
+  const handoff=p.get("handoff");
+  if(handoff!==null&&!["manual","redirect"].includes(handoff))return fail("invalid_request");
   // The generated credential cannot contain whitespace. Normalize only surrounding
   // whitespace from the submitted field; never alter configured secrets or internal characters.
-  if(!secretOK(owner))return html("<h1>Authorization denied</h1><p>Diagnostic 0.3.5: owner_key_invalid_format</p><p>The submitted owner key must contain exactly 43 letters, digits, hyphens or underscores. Check for missing characters, labels, quotation marks or internal spaces. Use Back, clear the field and paste the key again.</p>",403);
-  if(!await equal(owner,e.OWNER_KEY))return html("<h1>Authorization denied</h1><p>Diagnostic 0.3.5: owner_key_mismatch</p><p>The submitted key has the correct format but does not match the active Cloudflare runtime OWNER_KEY. The setup page creates new keys on every load. Copy the exact owner key into Cloudflare runtime Secrets, deploy, then start a fresh connection and paste the same key.</p>",403);
+  if(!secretOK(owner))return html("<h1>Authorization denied</h1><p>Diagnostic 0.3.6: owner_key_invalid_format</p><p>The submitted owner key must contain exactly 43 letters, digits, hyphens or underscores. Check for missing characters, labels, quotation marks or internal spaces. Use Back, clear the field and paste the key again.</p>",403);
+  if(!await equal(owner,e.OWNER_KEY))return html("<h1>Authorization denied</h1><p>Diagnostic 0.3.6: owner_key_mismatch</p><p>The submitted key has the correct format but does not match the active Cloudflare runtime OWNER_KEY. The setup page creates new keys on every load. Copy the exact owner key into Cloudflare runtime Secrets, deploy, then start a fresh connection and paste the same key.</p>",403);
   const pending=await openRequest(e,tx);
   if(!pending)return authorizationFailure("authorization_form_invalid_or_old");
   const ep=await epoch(e),t=Date.now();
@@ -128,6 +136,7 @@ async function authorize(request,e,url){
     return authorizationFailure("grant_not_readable",503);
   }
   const callback=new URL(REDIRECT);callback.searchParams.set("code",grant);callback.searchParams.set("state",pending.state);callback.searchParams.set("iss",BASE);
+  if(handoff==="manual")return callbackPage(callback);
   return new Response(null,{status:303,headers:{Location:callback.toString(),"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
 }
 async function token(request,e,revoke=false){
@@ -209,7 +218,7 @@ export async function privateFetch(request,e){
     // The browser's unauthenticated GET is the only diagnostic surface. All
     // protected operations still fail closed with the existing generic error.
     if(path==="/device-mcp"&&request.method==="GET")
-      return json({error:"private_bridge_not_configured",diagnosticVersion:"0.3.5",...config},503);
+      return json({error:"private_bridge_not_configured",diagnosticVersion:"0.3.6",...config},503);
     return fail("private_bridge_not_configured",503);
   }
   try{

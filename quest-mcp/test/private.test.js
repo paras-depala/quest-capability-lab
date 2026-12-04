@@ -41,7 +41,7 @@ test("browser owner consent, PKCE and client secret required; resource-bound gra
   for(const [headers,kind] of [[{Origin:"https://attacker.invalid"},"unexpected"],[{Origin:"null"},"opaque"],[{},"missing"]]){
     const rejected=await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},headers);
     assert.equal(rejected.status,403);
-    assert.deepEqual(await rejected.json(),{error:"invalid_origin",diagnosticVersion:"0.3.5",stage:"oauth_authorize_post",origin:kind});
+    assert.deepEqual(await rejected.json(),{error:"invalid_origin",diagnosticVersion:"0.3.6",stage:"oauth_authorize_post",origin:kind});
   }
   assert.equal((await form("/oauth/authorize",{tx,owner:code()},{Origin:BASE})).status,403);
   const approval=await form("/oauth/authorize",{tx,owner:env.OWNER_KEY},{Origin:BASE});
@@ -82,7 +82,7 @@ test("configuration diagnostic identifies invalid or missing bindings without re
   const response=await call("/device-mcp");
   assert.equal(response.status,503);
   const result=await response.json();
-  assert.equal(result.diagnosticVersion,"0.3.5");
+  assert.equal(result.diagnosticVersion,"0.3.6");
   assert.deepEqual(result.checks,{OWNER_KEY:"invalid_format",DEVICE_KEY:"valid",OAUTH_CLIENT_SECRET:"missing"});
   assert.equal(result.distinct,null);
   assert.equal(result.privateBridgeBinding,"present");
@@ -109,7 +109,7 @@ test("private MCP rejects untrusted or opaque Origin without disclosing the head
   for(const [origin,kind] of [["https://untrusted.invalid","unexpected"],["null","opaque"]]){
     const r=await call("/device-mcp",{headers:{Origin:origin}});
     assert.equal(r.status,403);
-    assert.deepEqual(await r.json(),{error:"invalid_origin",diagnosticVersion:"0.3.5",stage:"mcp_transport",origin:kind});
+    assert.deepEqual(await r.json(),{error:"invalid_origin",diagnosticVersion:"0.3.6",stage:"mcp_transport",origin:kind});
   }
   assert.equal((await call("/device-mcp")).status,401);
 });
@@ -181,7 +181,7 @@ test("owner key errors distinguish format and mismatch without revealing values;
   const page=await call("/oauth/authorize?"+new URLSearchParams(params));
   assert.equal(page.status,200);
   const body=await page.text();
-  assert.match(body,/Authorization protocol 0.3.5/);
+  assert.match(body,/Authorization protocol 0.3.6/);
   assert.doesNotMatch(body,/maxlength=43/);
   const tx=body.match(/name=tx value='(v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+)'/)[1];
   const submit=owner=>form("/oauth/authorize",{tx,owner},{Origin:BASE});
@@ -196,4 +196,43 @@ test("owner key errors distinguish format and mismatch without revealing values;
     assert.equal(html.includes(env.OAUTH_CLIENT_SECRET),false);
   }
   assert.equal((await submit("  "+env.OWNER_KEY+"\n")).status,303);
+});
+
+test("explicit browser continuation preserves the same OAuth callback and security checks",async()=>{
+  const {env,call,form}=fixture(),verifier=code();
+  const state='opaque"&<state>';
+  const params={client_id:"quest-assistant-chatgpt",response_type:"code",redirect_uri:REDIRECT,resource:RESOURCE,scope:"quest.control",code_challenge_method:"S256",code_challenge:await digest(verifier),state};
+  const page=await call("/oauth/authorize?"+new URLSearchParams(params));
+  assert.equal(page.status,200);
+  const body=await page.text();
+  assert.match(body,/name=handoff value=manual>Authorize</);
+  const tx=body.match(/name=tx value='(v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+)'/)[1];
+  const submit=(owner,handoff,headers={Origin:BASE})=>form("/oauth/authorize",{tx,owner,handoff},headers);
+  assert.equal((await submit(code(),"manual")).status,403);
+  assert.equal((await submit(env.OWNER_KEY,"manual",{Origin:"https://untrusted.invalid"})).status,403);
+  assert.equal((await submit(env.OWNER_KEY,"unknown")).status,400);
+  const manual=await submit(env.OWNER_KEY,"manual");
+  assert.equal(manual.status,200);
+  assert.equal(manual.headers.get("Referrer-Policy"),"no-referrer");
+  assert.equal(manual.headers.get("Cache-Control"),"no-store");
+  assert.match(manual.headers.get("Content-Security-Policy"),/default-src 'none'/);
+  const markup=await manual.text();
+  assert.match(markup,/Owner authorization accepted/);
+  assert.match(markup,/ChatGPT is not connected yet/);
+  assert.doesNotMatch(markup,/<script|target=/);
+  for(const key of [env.OWNER_KEY,env.DEVICE_KEY,env.OAUTH_CLIENT_SECRET])assert.equal(markup.includes(key),false);
+  const href=markup.match(/<a href="([^"]+)"/)[1].replaceAll("&amp;","&");
+  const url=new URL(href);
+  assert.equal(url.origin+url.pathname,REDIRECT);
+  assert.equal(url.searchParams.get("state"),state);
+  assert.equal(url.searchParams.get("iss"),BASE);
+  const grant=url.searchParams.get("code");
+  assert.match(grant,/^[A-Za-z0-9_-]{43}$/);
+  const automatic=await submit(env.OWNER_KEY,"redirect");
+  assert.equal(automatic.status,303);
+  assert.equal(automatic.headers.get("Location"),href);
+  const exchange={client_id:"quest-assistant-chatgpt",client_secret:env.OAUTH_CLIENT_SECRET,grant_type:"authorization_code",code:grant,code_verifier:verifier,resource:RESOURCE,redirect_uri:REDIRECT};
+  assert.equal((await form("/oauth/token",{...exchange,code_verifier:code()})).status,400);
+  assert.equal((await form("/oauth/token",exchange)).status,200);
+  assert.equal((await form("/oauth/token",exchange)).status,400);
 });
