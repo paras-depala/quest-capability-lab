@@ -50,7 +50,8 @@ class MediaNavigationService:AccessibilityService(){
         var actions:Int=0,var activeSeen:Boolean=false,var missingSince:Long=0L,
         var openedSearch:Boolean=false,var selected:Boolean=false,var fingerprint:Int=0,
         var waitUntil:Long=0L,var selectedTitle:String="",var launchAccepted:Boolean=false,
-        var promptSeenAt:Long=0L,var promptCloseAt:Long=0L,var promptClosed:Boolean=false
+        var promptSeenAt:Long=0L,var promptCloseAt:Long=0L,var promptClosed:Boolean=false,
+        var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L
     )
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
@@ -330,7 +331,9 @@ class MediaNavigationService:AccessibilityService(){
         if(t.request.app!=MediaApp.YOUTUBE)return false
         val prompt=youtubeUi(nodes).prompt()
         if(prompt==YouTubeUi.Prompt.Absent){
+            if(t.promptSeenAt!=0L&&t.stage==Stage.SEARCH)t.searchWindowAt=now
             t.promptSeenAt=0
+            t.promptNeedsManualClose=false
             if(t.promptCloseAt!=0L&&!t.promptClosed){
                 t.promptClosed=true
                 t.stageAt=now
@@ -363,7 +366,12 @@ class MediaNavigationService:AccessibilityService(){
                 return true
             }
         }
-        if(now-t.promptSeenAt>=3_000L)cancelTask("YouTube showed its optional sign-in invitation without a unique accessible Close control.")
+        if(now-t.promptSeenAt>=20_000L){
+            cancelTask("YouTube did not expose a unique Close action. Close its optional sign-in invitation and rerun Checks.")
+        }else if(!t.promptNeedsManualClose&&now-t.promptSeenAt>=3_000L){
+            t.promptNeedsManualClose=true
+            t.status("YouTube invitation: close it in YouTube to let the check continue. No sign-in is needed.")
+        }
         return true
     }
     private fun matchingResults(nodes:List<Node>,t:Task):List<SearchMatch>{
@@ -397,7 +405,11 @@ class MediaNavigationService:AccessibilityService(){
                     if(nodes.any{it.info.isPassword||it.info.isEditable&&MediaRules.unsafe(it.hint+" "+it.description,it.id)}){
                         cancelTask("Stopped at a protected or account-related form. Complete it yourself if appropriate.");return
                     }
-                    if(nodes.isNotEmpty()&&!handleYouTubePrompt(t,root.windowId,nodes,now))advance(t,nodes,now)
+                    if(t.stage==Stage.SEARCH&&t.searchWindowAt==0L)t.searchWindowAt=now
+                    if(nodes.isEmpty()){
+                        if(t.stage==Stage.SEARCH&&now-t.searchWindowAt>=20_000L)
+                            cancelTask(t.request.app.title+" became active, but Android exposed no readable controls.")
+                    }else if(!handleYouTubePrompt(t,root.windowId,nodes,now))advance(t,nodes,now)
                 }
             }
         }catch(_:Exception){cancelTask("The app interface could not be inspected or controlled. No fallback input was attempted.");return}
@@ -407,9 +419,17 @@ class MediaNavigationService:AccessibilityService(){
         when(t.stage){
             Stage.SEARCH->{
                 if(editor(nodes,t)!=null){move(t,Stage.ENTER,"search field found.",0);return}
-                val button=unique(nodes.filter{it.safe&&it.labels.any(MediaRules::searchButton)},t)
+                val candidates=nodes.filter{node->node.safe&&!node.info.isEditable&&
+                    (node.labels.any(MediaRules::searchButton)||
+                        t.request.app==MediaApp.STREMIO&&node.labels.isEmpty()&&MediaRules.stremioSearchButtonId(node.id))}
+                    .mapNotNull{clickTarget(it,t.target)}.distinct()
+                val button=candidates.singleOrNull()
                 if(button!=null&&act(t,button,AccessibilityNodeInfo.ACTION_CLICK)){
                     t.openedSearch=true;move(t,Stage.ENTER,"search opened.")
+                }else if(button==null&&now-t.searchWindowAt>=20_000L){
+                    val detail=if(candidates.isEmpty())"Android exposed no usable Search field or button."
+                        else "Android exposed more than one Search button."
+                    cancelTask(t.request.app.title+" became active. "+detail)
                 }
             }
             Stage.ENTER->{

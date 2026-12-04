@@ -30,6 +30,21 @@ class YouTubeUiTest {
         assertEquals(Prompt.Close(6), YouTubeUi(namedCloseIcon).prompt())
     }
 
+    @Test fun canCloseAnInvitationWhenTheIconLabelAndClickActionAreOnDifferentNodes() {
+        val wrappedClose = signInPanel.take(6) + listOf(
+            Node(parent = 2, clickable = true),
+            Node(parent = 6, labels = listOf("×"))
+        )
+        assertEquals(Prompt.Close(6), YouTubeUi(wrappedClose).prompt())
+        val actionOutsidePanel = signInPanel.take(6).toMutableList().apply {
+            this[2] = this[2].copy(clickable = true)
+            add(Node(parent = 2, labels = listOf("Close")))
+        }
+        assertEquals(Prompt.Blocked, YouTubeUi(actionOutsidePanel).prompt())
+        val signInButtonWithIcon = signInPanel.take(6) + Node(parent = 5, labels = listOf("Close"))
+        assertEquals(Prompt.Blocked, YouTubeUi(signInButtonWithIcon).prompt())
+    }
+
     @Test fun refusesAmbiguousControlsAndSensitiveOrUnknownPrompts() {
         assertEquals(Prompt.Blocked, YouTubeUi(signInPanel.take(6)).prompt())
         assertEquals(Prompt.Blocked, YouTubeUi(signInPanel + Node(parent = 2, labels = listOf("Dismiss"), clickable = true)).prompt())

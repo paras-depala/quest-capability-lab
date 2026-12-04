@@ -30,7 +30,7 @@ internal class QuestBridge(
 ) {
     companion object {
         private const val BASE = "https://quest-mcp.evilmuffinface.workers.dev"
-        private const val DURATION = 600_000L
+        private const val DURATION = 60 * 60 * 1_000L
         private const val POLL_MS = 5_000L
         private val keyPattern = Regex("^[A-Za-z0-9_-]{43}$")
         private fun randomId():String {
@@ -38,7 +38,9 @@ internal class QuestBridge(
             return Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         }
     }
-    private class Run(val key:String,val id:String,val deadline:Long)
+    private class Run(val key:String,val id:String,val startedAt:Long){
+        var deadline=startedAt+DURATION
+    }
     private val ui=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
     private var active:Run?=null
@@ -51,6 +53,7 @@ internal class QuestBridge(
     private var setup:AlertDialog?=null
     private var latest="Off"
     private val pollTask=Runnable{active?.let{poll(it)}}
+    private val expireTask=Runnable{stop("Off · session expired")}
 
     private fun setStatus(s:String){
         latest=s
@@ -72,9 +75,13 @@ internal class QuestBridge(
 
     fun showSetup(){
         if(!visible||destroyed)return
-        if(active!=null){
+        val current=active
+        if(current!=null){
+            val remainingMs=(current.deadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            val remainingMinutes=(remainingMs+59_999L)/60_000L
             AlertDialog.Builder(activity).setTitle("Quest MCP bridge")
-                .setMessage("Status: "+latest+"\n\nConnection is temporary (up to 10 minutes). Every action requires your approval on this panel. Closing the panel stops the session.")
+                .setMessage("Status: "+latest+"\nRemaining time: up to "+remainingMinutes+
+                    " minutes.\n\nEvery action requires your approval on this panel. Closing the panel stops the session.")
                 .setPositiveButton("Disconnect"){_,_->stop("Off · disconnected")}
                 .setNegativeButton("Close",null).create().also{it.show();ownDialog(it)}
             return
@@ -86,7 +93,7 @@ internal class QuestBridge(
             isSingleLine=true; isSaveEnabled=false
             setPadding(32,20,32,20)
         }
-        val d=AlertDialog.Builder(activity).setTitle("Enable private bridge for 10 minutes?")
+        val d=AlertDialog.Builder(activity).setTitle("Enable private bridge for up to 1 hour?")
             .setMessage("Enter only your Cloudflare DEVICE_KEY, not your ChatGPT password or owner key. It stays in memory for this session. This allows ChatGPT to request test messages, avatar selection and predefined website launches. No screen, microphone, files or camera access. You approve each action separately.")
             .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Connect",null).create()
         setup=d
@@ -103,7 +110,7 @@ internal class QuestBridge(
     }
     private fun start(key:String){
         if(!visible||destroyed||active!=null)return
-        val r=Run(key,randomId(),SystemClock.elapsedRealtime()+DURATION)
+        val r=Run(key,randomId(),SystemClock.elapsedRealtime())
         active=r;ready=false;actionInFlight=false;setStatus("Connecting…")
         worker.execute{
             val result=runCatching{call(r,"start")}
@@ -111,6 +118,13 @@ internal class QuestBridge(
                 if(active!==r)return@post
                 if(!usable(r)){stop("Off · session ended");return@post}
                 if(result.isFailure){stop("Off · "+safeError(result.exceptionOrNull()));return@post}
+                // Older workers advertise a shorter session. Never extend their deadline or the local cap.
+                val serverDuration=result.getOrThrow().optLong("sessionMs")
+                if(serverDuration<=0L){stop("Off · invalid bridge session");return@post}
+                r.deadline=r.startedAt+minOf(DURATION,serverDuration)
+                val remaining=r.deadline-SystemClock.elapsedRealtime()
+                if(remaining<=0L){stop("Off · session expired");return@post}
+                ui.postDelayed(expireTask,remaining)
                 ready=true;setStatus("Connected · approval required");schedule(r,0)
             }
         }
@@ -199,6 +213,7 @@ internal class QuestBridge(
     private fun stop(reason:String){
         val r=active
         active=null;ready=false;actionInFlight=false;ui.removeCallbacks(pollTask)
+        ui.removeCallbacks(expireTask)
         clearApproval()
         if(r!=null&&!worker.isShutdown)worker.execute{runCatching{call(r,"stop")}}
         if(r!=null||latest!=reason)setStatus(reason)

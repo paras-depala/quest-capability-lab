@@ -2,6 +2,14 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.6 acceptance recovery and one-hour bridge candidate
+
+A v0.12.5 Quest 3 / Android 14 report confirms the sweep ran with microphone permission granted and the media accessibility service connected. Background voice was off. YouTube's optional invitation blocked both search and playback because the accessible snapshot did not yield a unique Close action. There was no verified player to use for Pause and Resume. Stremio reached the search stage without finding a usable control. The native Netflix check found no launcher. Netflix's supported Quest Browser route remains a separate requirement. The exported device-event checks record actual events and the media sweep does not exercise microphone activity, spoken approval or Vision.
+
+The candidate recognises a scoped YouTube Close icon whose immediate parent owns the click action. It can wait up to 20 seconds for a user to close the invitation and continue from the same app when it clears. Stremio recognises exact Search resource names on unlabelled controls and reports whether Android exposed no readable controls, no usable Search control or multiple Search controls. Device confirmation is pending for these UI changes. Run one sweep on the new APK and export the result, with separate voice and Vision interactions if those evidence rows are needed.
+
+The candidate caps new private bridge sessions at one hour in the Android app and Worker. The app honours a shorter Worker limit during rollout. The 20-second inactivity lease and per-command local approval are retained. All 18 bridge tests passed locally, including polling beyond ten minutes, the one-hour expiry and the inactivity lease. Both the signed APK and the updated Worker are required to enable the full hour. Production Worker rollout and on-headset bridge expiry verification remain pending.
+
 ## v0.12.5 YouTube prompt recovery and result selection
 
 **Device evidence from v0.12.4.** The unattended sweep launched native YouTube and submitted “solar system.” The user and screenshot confirmed relevant visible results. The app report could not verify matching nodes. The **Do more with YouTube** sign-in invitation covered the results and the user dismissed it. No video selection or playback was observed. The same run listed `com.stremio.twod` and `com.stremio.vrone` as visible Stremio launchers. The allowlist now includes both and prefers the 2D app. [Stremio Quest release](https://blog.stremio.com/stremio-2d-released-to-meta-quest/)

@@ -48,6 +48,12 @@ internal object MediaRules{
     private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payment|billing|credit card|debit card|purchase|buy|rent|subscribe|subscription|upgrade|free trial|confirm purchase|checkout|donate|join membership|sponsored|advertisement|ad choices)\b""")
     fun unsafe(label:String,id:String="")=sensitive.containsMatchIn(normalized(label+" "+id))
     fun searchButton(label:String)=normalized(label) in setOf("search","search videos","search movies","search for videos","search for movies","search titles","search youtube","search stremio","search netflix","open search")
+    fun stremioSearchButtonId(id:String):Boolean{
+        val name=id.substringAfterLast('/')
+        if(name==id)return false
+        return normalized(name.replace(Regex("([a-z])([A-Z])"),"$1 $2")) in
+            setOf("search", "search button", "search icon", "action search", "menu search", "open search")
+    }
     fun searchField(label:String,id:String)=normalized(label).split(' ').contains("search")||
         normalized(id).split(' ').any{it=="search"||it=="searchbox"||it=="searchquery"||it=="searchbar"}
     fun playButton(label:String)=normalized(label) in setOf("play","play movie","play video","watch","watch now","resume playback","resume")

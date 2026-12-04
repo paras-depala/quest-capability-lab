@@ -84,13 +84,14 @@ internal object HeadsetAcceptance {
     }
 
     fun report() = buildString {
-        appendLine("Device setup")
+        appendLine("Device setup at the start of the run")
         appendLine(setup.joinToString("\n").ifEmpty { "Ready to run." })
         appendLine()
         appendLine("Native media checks")
         appendLine(media.summary())
         appendLine()
         appendLine("Device events")
+        appendLine("These reflect actions observed after the run started. The automatic media sweep does not perform spoken approval, background voice or Vision tests.")
         for (check in checks) {
             val seen = check.signals.intersect(observed)
             val status = when (seen.size) {

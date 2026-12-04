@@ -32,7 +32,7 @@ The callback no longer claims that sign-in is complete before token exchange, id
 
 ## v0.3 — private MCP pilot
 
-See ../quest-mcp/README.md for Cloudflare and OAuth setup. The panel has a Quest bridge button. Enter the DEVICE_KEY and explicitly enable a 10-minute visible-panel session. It polls every five seconds with TLS and does not persist the key. Each command needs a separate local approval and one-time server claim. Allowed commands display a message, select the local Chat or Work mode, or start the Android browser intent for one of three fixed sites. No background service, capture, camera, microphone, accessibility, input injection, arbitrary links, shell or purchase operations. Leaving the visible panel or disconnecting stops the local session. Actual device operation and Cloudflare/OAuth interoperability require live testing.
+See ../quest-mcp/README.md for Cloudflare and OAuth setup. The panel has a Quest bridge button. Enter the DEVICE_KEY and explicitly enable a visible-panel session capped at 1 hour when the worker supports it. It polls every five seconds with TLS and does not persist the key. Each command needs a separate local approval and one-time server claim. Allowed commands display a message, select the local Chat or Work mode, or start the Android browser intent for one of three fixed sites. No background service, capture, camera, microphone, accessibility, input injection, arbitrary links, shell or purchase operations. Leaving the visible panel or disconnecting stops the local session. Actual device operation and Cloudflare/OAuth interoperability require live testing.
 
 
 ## v0.4 — native agent pilot

@@ -837,7 +837,7 @@ class PanelActivity : Activity() {
         val dialog=AlertDialog.Builder(this).setTitle(HeadsetAcceptance.TITLE)
             .setView(ScrollView(this).apply{addView(content)})
             .setNegativeButton("Close",null).create()
-        val instructions=label("Run device checks, test a public YouTube video with Pause and Resume, and search once in native Stremio and Netflix where available. During the run, Quest Assistant can close the optional YouTube sign-in invitation. Results stay on this headset.",14f)
+        val instructions=label("Run device checks, test a public YouTube video with Pause and Resume, and search once in native Stremio and Netflix where available. If YouTube shows its optional sign-in invitation and it stays open, close it in YouTube. The check waits briefly for it to clear. For voice and Vision evidence, use those features after starting the run and reopen Checks. Results stay on this headset.",14f)
         val setupDetail=label("",14f,soft)
         val appInfo=action("Quest Assistant app info"){openMediaSystemSettings(MediaAccessibility.SettingsPage.APP_INFO)}
         val accessibility=action("Accessibility settings"){openMediaSystemSettings(MediaAccessibility.SettingsPage.ACCESSIBILITY)}

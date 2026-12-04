@@ -34,6 +34,13 @@ class MediaRulesTest{
         assertFalse(MediaRules.playButton("Play trailer"))
         assertTrue(MediaRules.pauseButton("Pause video"))
     }
+    @Test fun recognizesOnlyExactStremioSearchControlResourceNames(){
+        assertTrue(MediaRules.stremioSearchButtonId("com.stremio.twod:id/searchButton"))
+        assertTrue(MediaRules.stremioSearchButtonId("com.stremio.twod:id/action_search"))
+        assertFalse(MediaRules.stremioSearchButtonId("com.stremio.twod:id/search_suggestion"))
+        assertFalse(MediaRules.stremioSearchButtonId("com.stremio.twod:id/clear_search"))
+        assertFalse(MediaRules.stremioSearchButtonId("search"))
+    }
     @Test fun playbackUsesLiteralCommandsAndDistinctPlayerEvidence(){
         assertEquals(PlaybackControl.PAUSE,MediaRules.playbackCommand("Pause."))
         assertEquals(PlaybackControl.RESUME,MediaRules.playbackCommand("Resume playback."))

@@ -48,13 +48,15 @@ internal class YouTubeUi(private val nodes: List<Node>) {
                 val words = panel.flatMap { nodes[it].labels }.map(::key)
                 if (words.none { it in promptCopy }) continue
                 if (words.any { it !in promptCopy && MediaRules.unsafe(it) }) return Prompt.Blocked
-                val close = panel.filter { index ->
+                val close = panel.mapNotNull { index ->
                     val node = nodes[index]
-                    node.safe && node.clickable && (
-                        node.labels.any { key(it) in closeLabels } ||
-                            (node.labels.all { key(it).isEmpty() } && resource(node.id) in closeIds)
-                        )
-                }
+                    val namedClose = node.labels.any { key(it) in closeLabels || it.trim() == "×" } ||
+                        (node.labels.all { key(it).isEmpty() } && resource(node.id) in closeIds)
+                    // The close icon can carry the label while its immediate parent owns the action.
+                    if (!namedClose || !node.safe || index == owner) return@mapNotNull null
+                    ancestors(index, 2).takeWhile { it != owner && nodes[it].safe }
+                        .firstOrNull { nodes[it].clickable }
+                }.distinct()
                 if (close.size == 1) return Prompt.Close(close.single())
                 if (close.isEmpty() && nodes[owner].safe && nodes[owner].dismissible) return Prompt.Close(owner, dismissAction = true)
                 return Prompt.Blocked
