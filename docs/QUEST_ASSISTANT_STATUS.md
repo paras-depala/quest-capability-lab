@@ -2,6 +2,12 @@
 
 Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.5 YouTube prompt recovery and result selection
+
+**Device evidence from v0.12.4.** The unattended sweep launched native YouTube and submitted “solar system.” The user and screenshot confirmed relevant visible results. The app report could not verify matching nodes. The **Do more with YouTube** sign-in invitation covered the results and the user dismissed it. No video selection or playback was observed. The same run listed `com.stremio.twod` and `com.stremio.vrone` as visible Stremio launchers. The allowlist now includes both and prefers the 2D app. [Stremio Quest release](https://blog.stremio.com/stremio-2d-released-to-meta-quest/)
+
+The native YouTube navigator now recognizes the observed invitation in a bounded accessibility subtree, dispatches one explicit Close or Dismiss action in the active YouTube window, and verifies that the invitation disappears before continuing. The flow uses the supported accessibility action and leaves sign-in and unrelated prompts outside the effect scope. It can verify a visible matching result without a click target, then require a safe control tied to the matching card for playback. Title verification and the exposed player state gate the YouTube playback result. [Android accessibility actions](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction)
+
 ## v0.12.4 native media discovery
 
 The user's v0.12.3 headset report shows **Media accessibility service · Connected**. This verifies the service connection. The unattended run reached native launcher lookup for YouTube, Stremio and Netflix, found no supported launcher, and dispatched no search or playback checks. The microphone grant was present and background voice was off during that run.

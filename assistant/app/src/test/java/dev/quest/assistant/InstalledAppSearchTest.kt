@@ -60,4 +60,9 @@ class InstalledAppSearchTest {
         assertFalse(MediaApp.YOUTUBE.recognizableLabel("YouTube Music"))
         assertTrue(MediaApp.NETFLIX.missingLauncherDetail.contains("Meta Quest Browser"))
     }
+    @Test fun stremioQuestStoreVariantsAreScopedToTheirExactPackages(){
+        assertEquals("com.stremio.twod",MediaApp.STREMIO.packages.first())
+        assertTrue("com.stremio.vrone" in MediaApp.STREMIO.packages)
+        assertFalse("com.stremio.unrelated" in MediaApp.STREMIO.packages)
+    }
 }

@@ -49,18 +49,21 @@ class MediaNavigationService:AccessibilityService(){
         var stage:Stage=Stage.SEARCH,var stageAt:Long=SystemClock.elapsedRealtime(),
         var actions:Int=0,var activeSeen:Boolean=false,var missingSince:Long=0L,
         var openedSearch:Boolean=false,var selected:Boolean=false,var fingerprint:Int=0,
-        var waitUntil:Long=0L,var selectedTitle:String="",var launchAccepted:Boolean=false
+        var waitUntil:Long=0L,var selectedTitle:String="",var launchAccepted:Boolean=false,
+        var promptSeenAt:Long=0L,var promptCloseAt:Long=0L,var promptClosed:Boolean=false
     )
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
         val permitted:()->Boolean,val complete:(MediaOutcome)->Unit,val deadline:Long,
         var dispatched:Boolean=false
     )
-    private data class Node(val info:AccessibilityNodeInfo,val text:String,val description:String,val hint:String,val id:String){
+    private data class Node(val info:AccessibilityNodeInfo,val text:String,val description:String,val hint:String,val id:String,val parent:Int?){
         val label get()=text.ifBlank{description}.ifBlank{hint}
         val labels get()=listOf(text,description,hint).filter{it.isNotBlank()}
         val safe get()=!info.isPassword&&!MediaRules.unsafe(labels.joinToString(" "),id)
     }
+    private data class PendingNode(val info:AccessibilityNodeInfo,val depth:Int,val parent:Int?)
+    private data class SearchMatch(val title:String,val control:AccessibilityNodeInfo?)
     private val ui=Handler(Looper.getMainLooper())
     private var task:Task?=null
     private var playback:PlaybackTask?=null
@@ -252,22 +255,23 @@ class MediaNavigationService:AccessibilityService(){
     }
     private fun collect(root:AccessibilityNodeInfo,target:String):List<Node>{
         val result=mutableListOf<Node>()
-        val queue=java.util.ArrayDeque<Pair<AccessibilityNodeInfo,Int>>()
-        queue.add(root to 0)
+        val queue=java.util.ArrayDeque<PendingNode>()
+        queue.add(PendingNode(root,0,null))
         var inspected=0
         while(queue.isNotEmpty()&&inspected<320){
-            val (node,depth)=queue.removeFirst();inspected++
+            val (node,depth,parent)=queue.removeFirst();inspected++
             if(node.packageName?.toString()!=target||!node.isVisibleToUser)continue
             // Password fields are detected but their text is never read.
             val password=node.isPassword
             val text=if(password||node.isEditable&&!node.isFocused)"" else node.text?.toString().orEmpty().take(240)
             val description=if(password)"" else node.contentDescription?.toString().orEmpty().take(240)
             val hint=if(password)"" else node.hintText?.toString().orEmpty().take(160)
-            result.add(Node(node,text,description,hint,node.viewIdResourceName.orEmpty().take(160)))
+            val index=result.size
+            result.add(Node(node,text,description,hint,node.viewIdResourceName.orEmpty().take(160),parent))
             if(depth<14){
                 for(j in 0 until minOf(node.childCount,60)){
                     if(queue.size+inspected>=320)break
-                    node.getChild(j,0)?.let{queue.add(it to depth+1)}
+                    node.getChild(j,0)?.let{queue.add(PendingNode(it,depth+1,index))}
                 }
             }
         }
@@ -314,12 +318,62 @@ class MediaNavigationService:AccessibilityService(){
             else->null
         }
     }
-    private fun matchingResults(nodes:List<Node>,t:Task):List<Pair<Node,AccessibilityNodeInfo>>{
+    private fun youtubeUi(nodes:List<Node>):YouTubeUi=YouTubeUi(nodes.map{n->
+        val info=n.info
+        val pane=if(info.isPassword)"" else info.paneTitle?.toString().orEmpty().take(160)
+        YouTubeUi.Node(n.parent,n.labels+listOf(pane).filter{it.isNotBlank()},n.id,
+            info.isClickable&&supports(info,AccessibilityNodeInfo.ACTION_CLICK),
+            supports(info,AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS.id),
+            info.isEnabled,info.isEditable,info.isPassword,info.isScrollable||info.collectionInfo!=null)
+    })
+    private fun handleYouTubePrompt(t:Task,window:Int,nodes:List<Node>,now:Long):Boolean{
+        if(t.request.app!=MediaApp.YOUTUBE)return false
+        val prompt=youtubeUi(nodes).prompt()
+        if(prompt==YouTubeUi.Prompt.Absent){
+            t.promptSeenAt=0
+            if(t.promptCloseAt!=0L&&!t.promptClosed){
+                t.promptClosed=true
+                t.stageAt=now
+                HeadsetAcceptance.note(HeadsetAcceptance.Signal.YOUTUBE_PROMPT_CLOSED)
+                t.status("Media navigation: YouTube invitation closed. Continuing.")
+            }
+            return false
+        }
+        if(t.promptClosed){
+            cancelTask("The YouTube invitation returned after it was dismissed.")
+            return true
+        }
+        if(t.promptCloseAt!=0L){
+            if(now-t.promptCloseAt>=3_000L)cancelTask("YouTube continued showing the invitation after Android accepted Close.")
+            return true
+        }
+        if(t.promptSeenAt==0L){
+            t.promptSeenAt=now
+            t.status("Media navigation: checking YouTube's optional sign-in invitation.")
+        }
+        if(prompt is YouTubeUi.Prompt.Close){
+            val root=getRootInActiveWindow(0)
+            if(root==null||root.packageName?.toString()!=t.target||root.windowId!=window)return true
+            val fresh=collect(root,t.target)
+            val current=youtubeUi(fresh).prompt()
+            if(current is YouTubeUi.Prompt.Close){
+                val action=if(current.dismissAction)AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS.id
+                    else AccessibilityNodeInfo.ACTION_CLICK
+                if(act(t,fresh[current.index].info,action))t.promptCloseAt=now
+                return true
+            }
+        }
+        if(now-t.promptSeenAt>=3_000L)cancelTask("YouTube showed its optional sign-in invitation without a unique accessible Close control.")
+        return true
+    }
+    private fun matchingResults(nodes:List<Node>,t:Task):List<SearchMatch>{
+        if(t.request.app==MediaApp.YOUTUBE)return youtubeUi(nodes).videos(t.request)
+            .map{match->SearchMatch(match.title,match.click?.let{nodes[it].info})}
         val candidates=nodes.filter{n->n.safe&&!n.info.isEditable&&!MediaRules.suggestion(n.id)&&
             n.labels.any{MediaRules.matches(t.request,it)}&&
             (!t.request.topic||MediaRules.videoEvidence(n.labels.joinToString(" "),n.id))}
-        return candidates.mapNotNull{n->clickTarget(n,t.target)?.let{n to it}}
-            .distinctBy{it.second}
+        return candidates.mapNotNull{n->clickTarget(n,t.target)?.let{SearchMatch(n.label,it)}}
+            .distinctBy{it.control}
     }
     private fun fingerprint(nodes:List<Node>):Int=nodes.fold(1){hash,n->31*hash+(n.id+"|"+n.label).hashCode()}
     private fun step(){
@@ -343,7 +397,7 @@ class MediaNavigationService:AccessibilityService(){
                     if(nodes.any{it.info.isPassword||it.info.isEditable&&MediaRules.unsafe(it.hint+" "+it.description,it.id)}){
                         cancelTask("Stopped at a protected or account-related form. Complete it yourself if appropriate.");return
                     }
-                    if(nodes.isNotEmpty())advance(t,nodes,now)
+                    if(nodes.isNotEmpty()&&!handleYouTubePrompt(t,root.windowId,nodes,now))advance(t,nodes,now)
                 }
             }
         }catch(_:Exception){cancelTask("The app interface could not be inspected or controlled. No fallback input was attempted.");return}
@@ -368,19 +422,21 @@ class MediaNavigationService:AccessibilityService(){
             Stage.SUBMIT->{
                 val field=editor(nodes,t)
                 if(field!=null&&field.info.text?.toString()!=t.request.query)return
+                if(now-t.stageAt>=1400L&&matchingResults(nodes,t).isNotEmpty()){
+                    move(t,Stage.RESULT,"matching search results visible.",0);return
+                }
                 val enter=AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
                 if(field!=null&&supports(field.info,enter)){
                     if(act(t,field.info,enter))move(t,Stage.RESULT,"search submitted.",1200)
                     return
                 }
+                if(t.request.app==MediaApp.YOUTUBE&&now-t.stageAt<1400L)return
                 val button=unique(nodes.filter{it.safe&&!it.info.isEditable&&it.labels.any(MediaRules::searchButton)},t)
                 if(field!=null&&button!=null){
                     if(act(t,button,AccessibilityNodeInfo.ACTION_CLICK))move(t,Stage.RESULT,"search submitted.",1200)
                     return
                 }
-                // Some apps update results as the query is entered.
-                if(now-t.stageAt>=1400L&&matchingResults(nodes,t).isNotEmpty())move(t,Stage.RESULT,"matching search results visible.",0)
-                else if(now-t.stageAt>8_000L)cancelTask("Search text entered, but no safe submit control or matching result was exposed. Use the app's search button manually.")
+                if(now-t.stageAt>8_000L)cancelTask("Search text entered. Android exposed no safe submit control or matching result.")
             }
             Stage.RESULT->{
                 val matches=matchingResults(nodes,t)
@@ -389,27 +445,34 @@ class MediaNavigationService:AccessibilityService(){
                     else if(now-t.stageAt>15_000L)cancelTask("Search was submitted; matching results could not be independently verified.")
                     return
                 }
-                val selected=if(t.request.topic)matches.firstOrNull() else matches.singleOrNull()
-                if(selected==null){
-                    if(now-t.stageAt>15_000L)cancelTask(if(matches.size>1)"More than one matching result. Choose a specific title in the app." else "No safe matching result was exposed. No result was selected.")
+                val selected=if(t.request.topic)matches.firstOrNull{it.control!=null} else matches.singleOrNull()
+                val control=selected?.control
+                if(selected==null||control==null){
+                    if(now-t.stageAt>15_000L)cancelTask(when{
+                        !t.request.topic&&matches.size>1 -> "More than one matching result. Choose a specific title in the app."
+                        matches.isNotEmpty() -> "Matching videos are visible. Android exposed no safe control for opening one."
+                        else -> "No safe matching result was exposed."
+                    })
                     return
                 }
                 t.fingerprint=fingerprint(nodes)
-                if(act(t,selected.second,AccessibilityNodeInfo.ACTION_CLICK)){
+                if(act(t,control,AccessibilityNodeInfo.ACTION_CLICK)){
                     t.selected=true
-                    t.selectedTitle=selected.first.label
+                    t.selectedTitle=selected.title
                     move(t,Stage.PLAYER,"matching result selected.",1700)
                 }
             }
             Stage.PLAYER,Stage.VERIFY->{
                 val changed=fingerprint(nodes)!=t.fingerprint
                 val pausedControl=nodes.any{it.safe&&it.info.isEnabled&&it.labels.any(MediaRules::pauseButton)&&clickTarget(it,t.target)!=null}
-                if(changed&&pausedControl){
+                val isYouTube=t.request.app==MediaApp.YOUTUBE
+                val titlePresent=if(isYouTube)youtubeUi(nodes).hasSelectedTitle(t.selectedTitle)
+                    else nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
+                if(changed&&pausedControl&&(!isYouTube||titlePresent)){
                     cancelTask("The requested result was selected and the player now exposes a Pause control. Playback appears to have started.",
                         MediaEvidence.PLAYER_CONTROL,PlaybackTarget(t.request.app,t.target,nodes.first().info.windowId));return
                 }
                 if(t.stage==Stage.PLAYER&&changed){
-                    val titlePresent=nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
                     val play=if(titlePresent)unique(nodes.filter{it.safe&&it.labels.any(MediaRules::playButton)},t) else null
                     if(play!=null&&act(t,play,AccessibilityNodeInfo.ACTION_CLICK)){
                         move(t,Stage.VERIFY,"Play requested; checking player state.",1600);return

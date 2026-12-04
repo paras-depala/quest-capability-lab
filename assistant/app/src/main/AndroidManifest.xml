@@ -30,6 +30,8 @@
         <package android:name="com.google.android.youtube.tv"/>
         <package android:name="com.stremio.one"/>
         <package android:name="com.stremio.one.tv"/>
+        <package android:name="com.stremio.twod"/>
+        <package android:name="com.stremio.vrone"/>
         <package android:name="com.netflix.mediaclient"/>
         <package android:name="com.netflix.ninja"/>
         <intent><action android:name="android.settings.ACCESSIBILITY_SETTINGS"/></intent>

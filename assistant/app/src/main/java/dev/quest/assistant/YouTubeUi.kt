@@ -1,0 +1,140 @@
+package dev.quest.assistant
+
+/** A single Android accessibility snapshot of the approved YouTube window. */
+internal class YouTubeUi(private val nodes: List<Node>) {
+    data class Node(
+        val parent: Int? = null,
+        val labels: List<String> = emptyList(),
+        val id: String = "",
+        val clickable: Boolean = false,
+        val dismissible: Boolean = false,
+        val enabled: Boolean = true,
+        val editable: Boolean = false,
+        val password: Boolean = false,
+        val collection: Boolean = false
+    ) {
+        val safe get() = enabled && !editable && !password && !MediaRules.unsafe(labels.joinToString(" "), id)
+    }
+
+    sealed interface Prompt {
+        data object Absent : Prompt
+        data object Blocked : Prompt
+        data class Close(val index: Int, val dismissAction: Boolean = false) : Prompt
+    }
+
+    data class Video(val title: String, val card: Int, val click: Int?)
+
+    private val children = nodes.indices.groupBy { nodes[it].parent }
+    private val promptTitle = "do more with youtube"
+    private val promptCopy = setOf("sign in now to watch your movies and shows", "sign in", "sign in button")
+    private val closeLabels = setOf("close", "close dialog", "close pop up", "dismiss", "dismiss dialog", "not now", "no thanks")
+    private val closeIds = setOf("close", "close_button", "dismiss", "dismiss_button", "dialog_close", "modal_close")
+    private val duration = Regex(
+        """(?:duration[ :]+)?(?:(?:\d{1,2}:)?\d{1,2}:\d{2}|\d+\s+(?:hours?|minutes?|seconds?)(?:[, ]+\d+\s+(?:minutes?|seconds?))*)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val videoIds = setOf("video", "video_card", "video_tile", "video_title", "video_thumbnail", "video_result")
+    private val thumbnailIds = setOf("thumbnail", "video_thumbnail", "thumbnail_button")
+    private val adMarker = Regex("""\b(?:ads?|sponsored|advertisement|promoted|rent|purchase)\b""")
+    private val playerAd = Regex("""^ad \d+ of \d+(?: .*)?$""")
+
+    fun prompt(): Prompt {
+        val headings = nodes.indices.filter { index -> nodes[index].labels.any { key(it) == promptTitle } }
+        if (headings.isEmpty() || nodes.none { node -> node.labels.any { key(it) in promptCopy } }) return Prompt.Absent
+        for (heading in headings) {
+            for (owner in ancestors(heading, 5)) {
+                val panel = branch(owner, 28) ?: continue
+                if (panel.any { nodes[it].collection || nodes[it].editable || nodes[it].password }) continue
+                val words = panel.flatMap { nodes[it].labels }.map(::key)
+                if (words.none { it in promptCopy }) continue
+                if (words.any { it !in promptCopy && MediaRules.unsafe(it) }) return Prompt.Blocked
+                val close = panel.filter { index ->
+                    val node = nodes[index]
+                    node.safe && node.clickable && (
+                        node.labels.any { key(it) in closeLabels } ||
+                            (node.labels.all { key(it).isEmpty() } && resource(node.id) in closeIds)
+                        )
+                }
+                if (close.size == 1) return Prompt.Close(close.single())
+                if (close.isEmpty() && nodes[owner].safe && nodes[owner].dismissible) return Prompt.Close(owner, dismissAction = true)
+                return Prompt.Blocked
+            }
+        }
+        return Prompt.Blocked
+    }
+
+    fun videos(request: MediaRequest): List<Video> {
+        val matchRequest = if (request.play) request else request.copy(topic = true)
+        val titles = nodes.indices.mapNotNull { index ->
+            val node = nodes[index]
+            if (!node.safe || node.collection || MediaRules.suggestion(node.id)) return@mapNotNull null
+            val title = matchingTitle(matchRequest, node) ?: return@mapNotNull null
+            videoAt(index, title, matchRequest)
+        }
+        return titles.distinctBy { it.click ?: it.card }
+    }
+
+    private fun videoAt(index: Int, title: String, request: MediaRequest): Video? {
+        val path = ancestors(index, 4)
+        var observed: Video? = null
+        for (owner in path) {
+            if (nodes[owner].collection) break
+            val card = branch(owner, 18) ?: break
+            if (card.any { nodes[it].collection || nodes[it].editable || nodes[it].password }) break
+            val cardTitles = card.mapNotNull { matchingTitle(request, nodes[it]) }.map(::key).distinct()
+            if (cardTitles.size != 1) break
+            val durations = card.asSequence().flatMap { nodes[it].labels.asSequence() }.flatMap { it.lineSequence() }
+                .map(String::trim).filter(duration::matches).map(::key).distinct().count()
+            val namedVideoTiles = card.count { resource(nodes[it].id) == "video_title" }
+            if (durations > 1 || namedVideoTiles > 1) break
+            if (card.any { isSensitiveResult(nodes[it]) }) return null
+            if (durations == 0 && card.none { resource(nodes[it].id) in videoIds }) continue
+            val action = path.takeWhile { it in card }.firstOrNull { nodes[it].safe && nodes[it].clickable }
+                ?: card.filter { thumbnail(nodes[it]) }.singleOrNull()
+            if (observed == null || observed.click == null && action != null) observed = Video(title, owner, action)
+        }
+        return observed
+    }
+
+    fun hasSelectedTitle(title: String): Boolean {
+        val expected = key(title)
+        if (expected.isEmpty() || nodes.any { node -> node.labels.any { playerAdLabel(it) } }) return false
+        return nodes.any { node -> node.safe && !MediaRules.suggestion(node.id) &&
+            node.labels.any { it.lineSequence().any { label -> key(label) == expected } } }
+    }
+
+    private fun matchingTitle(request: MediaRequest, node: Node): String? =
+        node.labels.asSequence().flatMap { it.lineSequence() }.map(String::trim).firstOrNull { label ->
+            MediaRules.matches(request, label) && !key(label).startsWith("search ")
+        }
+
+    private fun thumbnail(node: Node) = node.safe && node.clickable &&
+        (resource(node.id) in thumbnailIds || node.labels.any { key(it) in setOf("thumbnail", "video thumbnail") })
+
+    private fun isSensitiveResult(node: Node): Boolean {
+        val names = node.labels.joinToString(" ")
+        return MediaRules.unsafe(names, node.id) || adMarker.containsMatchIn(key(names + " " + resource(node.id)))
+    }
+
+    private fun playerAdLabel(label: String): Boolean {
+        val words = key(label)
+        return words in setOf("ad", "advertisement", "skip ad", "skip ads", "about this ad") ||
+            playerAd.matches(words)
+    }
+
+    private fun ancestors(index: Int, limit: Int): List<Int> =
+        generateSequence(index) { nodes[it].parent }.take(limit).toList()
+
+    private fun branch(index: Int, limit: Int): List<Int>? {
+        val subtree = mutableListOf(index)
+        var position = 0
+        while (position < subtree.size) {
+            subtree.addAll(children[subtree[position++]].orEmpty())
+            if (subtree.size > limit) return null
+        }
+        return subtree
+    }
+
+    private fun key(value: String) = MediaRules.normalized(value)
+    private fun resource(id: String) = id.substringAfterLast('/').replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase(java.util.Locale.ROOT)
+}

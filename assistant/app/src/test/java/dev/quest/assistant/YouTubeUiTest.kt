@@ -1,0 +1,76 @@
+package dev.quest.assistant
+
+import dev.quest.assistant.YouTubeUi.Node
+import dev.quest.assistant.YouTubeUi.Prompt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class YouTubeUiTest {
+    private val search = MediaRequest(MediaApp.YOUTUBE, "solar system", play = false, topic = false)
+    private val topic = search.copy(play = true, topic = true)
+    private val title = "Every Planet From Our Solar System Explained in 20 Minutes"
+    private val signInPanel = listOf(
+        Node(),
+        Node(parent = 0, labels = listOf("Close"), clickable = true),
+        Node(parent = 0),
+        Node(parent = 2, labels = listOf("Do more with YouTube")),
+        Node(parent = 2, labels = listOf("Sign in now to watch your movies and shows")),
+        Node(parent = 2, labels = listOf("Sign in"), clickable = true),
+        Node(parent = 2, labels = listOf("Close"), clickable = true)
+    )
+
+    @Test fun onlyClosesTheRecognizedYouTubeInvitation() {
+        assertEquals(Prompt.Close(6), YouTubeUi(signInPanel).prompt())
+        val platformDismiss = signInPanel.take(6).toMutableList().apply { this[2] = this[2].copy(dismissible = true) }
+        assertEquals(Prompt.Close(2, dismissAction = true), YouTubeUi(platformDismiss).prompt())
+        val namedCloseIcon = signInPanel.take(6) + Node(parent = 2, id = "com.youtube:id/closeButton", clickable = true)
+        assertEquals(Prompt.Close(6), YouTubeUi(namedCloseIcon).prompt())
+    }
+
+    @Test fun refusesAmbiguousControlsAndSensitiveOrUnknownPrompts() {
+        assertEquals(Prompt.Blocked, YouTubeUi(signInPanel.take(6)).prompt())
+        assertEquals(Prompt.Blocked, YouTubeUi(signInPanel + Node(parent = 2, labels = listOf("Dismiss"), clickable = true)).prompt())
+        assertEquals(Prompt.Blocked, YouTubeUi(signInPanel + Node(parent = 2, password = true)).prompt())
+        assertEquals(Prompt.Blocked, YouTubeUi(signInPanel + Node(parent = 2, labels = listOf("Subscribe now"))).prompt())
+        val unknown = listOf(Node(), Node(parent = 0, labels = listOf("Verify your age")), Node(parent = 0, labels = listOf("Close"), clickable = true))
+        assertEquals(Prompt.Absent, YouTubeUi(unknown).prompt())
+    }
+
+    @Test fun searchUsesDisplayedTitlesAndSiblingDurationWithoutASelectionAction() {
+        val grid = listOf(
+            Node(collection = true), Node(parent = 0), Node(parent = 1, labels = listOf(title)),
+            Node(parent = 1, labels = listOf("20:29"))
+        )
+        assertEquals(listOf(title), YouTubeUi(grid).videos(search).map { it.title })
+        assertNull(YouTubeUi(grid).videos(search).single().click)
+        val clickableCard = grid.toMutableList().apply { this[1] = this[1].copy(clickable = true) }
+        assertEquals(1, YouTubeUi(clickableCard).videos(topic).single().click)
+        val thumbnail = grid + Node(parent = 1, id = "com.youtube:id/video_thumbnail", clickable = true)
+        assertEquals(4, YouTubeUi(thumbnail).videos(topic).single().click)
+    }
+
+    @Test fun resultMatchingIsScopedToTheCardAndExactTitleWhenRequested() {
+        val grid = listOf(
+            Node(collection = true), Node(parent = 0),
+            Node(parent = 1, labels = listOf(title), id = "com.youtube:id/video_title", clickable = true),
+            Node(parent = 1, labels = listOf("Sponsored")),
+            Node(parent = 0), Node(parent = 4, labels = listOf("A Solar System Tour")),
+            Node(parent = 4, labels = listOf("12:10")), Node(parent = 4, labels = listOf("More actions"), clickable = true)
+        )
+        assertEquals(listOf("A Solar System Tour"), YouTubeUi(grid).videos(topic).map { it.title })
+        assertNull(YouTubeUi(grid).videos(topic).single().click)
+        assertTrue(YouTubeUi(grid).videos(topic.copy(topic = false)).isEmpty())
+        val loose = listOf(Node(collection = true), Node(parent = 0, labels = listOf(title)), Node(parent = 0, labels = listOf("20:29")))
+        assertTrue(YouTubeUi(loose).videos(topic).isEmpty())
+    }
+
+    @Test fun playerTitleMustMatchAndAdvertisementControlsInvalidateIt() {
+        val player = listOf(Node(labels = listOf(title)), Node(labels = listOf("Pause"), clickable = true))
+        assertTrue(YouTubeUi(player).hasSelectedTitle(title))
+        assertFalse(YouTubeUi(player).hasSelectedTitle("Another title"))
+        assertFalse(YouTubeUi(player + Node(labels = listOf("Ad 1 of 2"))).hasSelectedTitle(title))
+    }
+}

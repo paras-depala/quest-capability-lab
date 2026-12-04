@@ -5,7 +5,8 @@ import java.util.Locale
 internal enum class MediaApp(val title:String,val packages:List<String>,private val launcherLabels:Set<String>){
     YOUTUBE("YouTube",listOf("com.google.android.apps.youtube.vr.oculus","com.google.android.youtube.vr",
         "com.google.android.youtube","com.google.android.youtube.tv"),setOf("youtube","youtubevr")),
-    STREMIO("Stremio",listOf("com.stremio.one","com.stremio.one.tv"),setOf("stremio","stremio2d","stremiovr")),
+    STREMIO("Stremio",listOf("com.stremio.twod","com.stremio.one","com.stremio.one.tv","com.stremio.vrone"),
+        setOf("stremio","stremio2d","stremiovr")),
     NETFLIX("Netflix",listOf("com.netflix.mediaclient","com.netflix.ninja"),setOf("netflix"));
 
     fun recognizableLabel(label:String)=InstalledAppSearch.normalized(label) in launcherLabels

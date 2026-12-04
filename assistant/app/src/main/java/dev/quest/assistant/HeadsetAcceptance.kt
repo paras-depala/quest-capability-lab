@@ -18,6 +18,7 @@ internal object HeadsetAcceptance {
         MIC_OFF("Background recorder stopped on spoken request"),
         STOP("Stop command recognized in background"),
         MEDIA_STOPPED("Active media operation stopped"),
+        YOUTUBE_PROMPT_CLOSED("YouTube sign-in invitation disappeared after its Close action"),
         PLAYBACK_PLAYER("Matching result selected and the player exposed Pause"),
         PAUSED("Same player window exposed Play or Resume after Pause"),
         RESUMED("Same player window exposed Pause after Resume"),
@@ -35,6 +36,7 @@ internal object HeadsetAcceptance {
         Check("Background microphone stop", setOf(Signal.MIC_OFF)),
         Check("Background Stop command", setOf(Signal.STOP)),
         Check("Media operation cancellation", setOf(Signal.MEDIA_STOPPED)),
+        Check("YouTube optional prompt dismissal", setOf(Signal.YOUTUBE_PROMPT_CLOSED)),
         Check("Playback started according to player controls", setOf(Signal.PLAYBACK_PLAYER)),
         Check("Pause and Resume according to player controls", setOf(Signal.PAUSED, Signal.RESUMED)),
         Check("Vision capture and cancellation", setOf(Signal.VISION_FRAME, Signal.VISION_PREVIEW, Signal.VISION_DISCARDED, Signal.VISION_DENIED))
