@@ -8,9 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import java.util.Locale
 
 /**
  * One explicit pending decision, foreground only. Separate from prompt dictation.
@@ -26,8 +23,7 @@ internal class VoiceApprovals(private val activity:Activity,
     private val ui=Handler(Looper.getMainLooper())
     private var current:Pending?=null
     private var recognizer:QuietSpeechCapture?=null
-    private var engine:TextToSpeech?=null
-    private var ttsReady=false
+    private val speech = OfflineSpeech(activity)
     private var destroyed=false
     private var serial=0L
     private data class Pending(val dialog:AlertDialog,val prompt:String,val valid:()->Boolean,
@@ -63,12 +59,12 @@ internal class VoiceApprovals(private val activity:Activity,
     }
     private fun end(p:Pending){
         if(current!==p)return
-        p.armed.set(false);current=null;serial++;stopRecognizer();runCatching{engine?.stop()}
+        p.armed.set(false);current=null;serial++;stopRecognizer();speech.stop()
     }
     fun stopFor(dialog:AlertDialog?){val p=current;if(p!=null&&p.dialog===dialog)end(p)}
-    fun stopAll(){current?.let{end(it)};stopRecognizer();runCatching{engine?.stop()}}
+    fun stopAll(){current?.let{end(it)};stopRecognizer();speech.stop()}
     fun useManual(){current?.let{p->reveal(p);end(p)};state("Voice approval off")}
-    fun destroy(){stopAll();destroyed=true;ui.removeCallbacksAndMessages(null);engine?.shutdown();engine=null;ttsReady=false}
+    fun destroy(){stopAll();destroyed=true;ui.removeCallbacksAndMessages(null);speech.shutdown()}
     private fun stopRecognizer(){
         current?.armed?.set(false)
         val old=recognizer;recognizer=null;old?.stop()
@@ -76,7 +72,7 @@ internal class VoiceApprovals(private val activity:Activity,
     private fun fail(p:Pending,message:String){if(current===p){reveal(p);end(p);state("Manual approval required");report(message+" Use the visible buttons.")}}
     private fun prompt(p:Pending){
         if(!active(p)){end(p);return}
-        stopRecognizer();stopOtherAudio();runCatching{engine?.stop()}
+        stopRecognizer();stopOtherAudio();speech.stop()
         val ticket=++serial
         var playbackEnded=false
         fun beginListening(){
@@ -100,36 +96,13 @@ internal class VoiceApprovals(private val activity:Activity,
                 },
                 failure={},interruptOnly=true,playback=true).also{it.start()}
         }
-        fun speak(){
-            if(!active(p)||ticket!=serial)return
-            val t=engine ?: run{beginListening();return}
-            val local=runCatching{t.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language==Locale.getDefault().language}
-                ?:t.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language=="en"}}.getOrNull()
-            if(local==null){
-                fail(p,"No offline speech voice.");return
+        state("Speaking the request — say Stop everything to cancel")
+        speech.say(p.prompt+" Say Approve or Deny after this message."){spoken->
+            if(active(p)&&ticket==serial){
+                if(spoken)beginListening() else fail(p,"Spoken approval prompt failed.")
             }
-            t.setVoice(local)
-            val id="approval-"+ticket
-            t.setOnUtteranceProgressListener(object:UtteranceProgressListener(){
-                override fun onStart(utteranceId:String?){}
-                override fun onDone(utteranceId:String?){if(utteranceId==id)ui.post{beginListening()}}
-                @Deprecated("Legacy callback")
-                override fun onError(utteranceId:String?){if(utteranceId==id)ui.post{if(current===p&&ticket==serial)fail(p,"Spoken approval prompt failed.")}}
-            })
-            state("Speaking the request — say Stop everything to cancel")
-            if(t.speak("Action requested. "+p.prompt+" Say Approve or Deny when I'm done.",TextToSpeech.QUEUE_FLUSH,null,id)!=TextToSpeech.SUCCESS){
-                fail(p,"Spoken approval prompt failed.")
-            }else listenForStop()
         }
-        if(ttsReady){speak();return}
-        engine?.shutdown()
-        engine=TextToSpeech(activity){code->ui.post{
-            if(destroyed||ticket!=serial||current!==p)return@post
-            ttsReady=code==TextToSpeech.SUCCESS
-            if(ttsReady)speak() else fail(p,"Spoken approval prompt failed.")
-        }}
-        // If initialization or utterance completion hangs, the total timeout stops
-        // the attempt; never start listening while playback might still be active.
+        listenForStop()
     }
     private fun listen(p:Pending){
         if(!active(p)){end(p);return}

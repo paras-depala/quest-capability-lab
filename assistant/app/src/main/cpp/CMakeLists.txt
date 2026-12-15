@@ -20,6 +20,10 @@ add_library(questquiet SHARED quiet_jni.cpp)
 target_compile_options(questquiet PRIVATE -O2 -fvisibility=hidden)
 target_link_libraries(questquiet PRIVATE whisper log android)
 
+include(flite.cmake)
+add_library(questvoice SHARED voice_jni.c)
+target_link_libraries(questvoice PRIVATE localvoice)
+
 # Native SPAKE2 is required for Android pairing interoperability. Sources are
 # pinned, prepared and security-patched before Gradle configuration.
 set(SPAKE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../build/wireless-adb/native")

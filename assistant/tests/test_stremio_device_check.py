@@ -99,6 +99,36 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertFalse(check.stremio_session_playing(session.replace("active=true", "active=false")))
         self.assertFalse(check.stremio_session_playing(session + "\n" + session))
 
+    def test_quest_named_states_with_adjacent_package_blocks(self):
+        session = ("  package=com.stremio.twod\n  active=true\n"
+                   "  state=PlaybackState {state=PLAYING(3), position=610, buffered position=981, speed=1.0, updated=1932}\n")
+        other = session.replace("com.stremio.twod", "another.player")
+        self.assertTrue(check.stremio_session_playing(other + session + other))
+        for invalid in ("PAUSED(2)", "PAUSED(3)", "PLAYING(2)", "BUFFERING(6)", "ERROR(7)"):
+            self.assertFalse(check.stremio_session_playing(session.replace("PLAYING(3)", invalid) + other))
+        for invalid in (session.replace("position=610", "position=0"), session.replace("speed=1", "speed=0"),
+                        session.split("state=")[0], session + session.split("state=", 1)[0],
+                        session + "  state=unknown\n"):
+            self.assertFalse(check.stremio_session_playing(invalid + other))
+
+    @mock.patch.object(check.time, "sleep")
+    def test_transient_hierarchy_retries_only_with_same_panel(self, _sleep):
+        quest = check.Quest("adb", "quest")
+        valid = '<hierarchy><node package="dev.quest.assistant"/></hierarchy>'
+        with mock.patch.object(quest, "require_panel_focus", return_value="a"), \
+                mock.patch.object(quest, "call", side_effect=["", valid]) as read:
+            self.assertEqual(1, len(quest.panel_nodes()))
+            self.assertEqual([c.args[:3] for c in read.call_args_list], [("exec-out", "uiautomator", "dump")] * 2)
+        for frames, focus in (([""], ["a", "b"]), (["", valid], ["a", "a", "b"])):
+            with mock.patch.object(quest, "require_panel_focus", side_effect=focus), \
+                    mock.patch.object(quest, "call", side_effect=frames):
+                with self.assertRaisesRegex(check.Blocked, "assistant-focus"):
+                    quest.panel_nodes()
+        with mock.patch.object(quest, "require_panel_focus", return_value="a"), \
+                mock.patch.object(quest, "call", side_effect=["", ""]):
+            with self.assertRaisesRegex(check.Blocked, "assistant-hierarchy"):
+                quest.panel_nodes()
+
     def test_named_approval_rejects_another_episode_in_the_same_dialog(self):
         quest = check.Quest("adb", "quest")
         expected = "Play Example season 1 episode 1 in Stremio?"

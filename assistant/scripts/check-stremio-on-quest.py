@@ -173,7 +173,24 @@ class Quest:
             raise Blocked("assistant-panel-not-touchable")
 
     def panel_nodes(self):
-        self.require_panel_focus()
+        window = self.require_panel_focus()
+        for attempt in range(2):
+            try:
+                nodes = self._read_panel_nodes()
+            except Blocked as error:
+                if attempt or str(error) != "assistant-hierarchy":
+                    raise
+                # The Quest may briefly omit the hierarchy when leaving the
+                # player. Retry only this read, never an input or approval.
+                time.sleep(0.5)
+                if self.require_panel_focus() != window:
+                    raise Blocked("assistant-focus")
+                continue
+            if self.require_panel_focus() != window:
+                raise Blocked("assistant-focus")
+            return nodes
+
+    def _read_panel_nodes(self):
         raw = self.call("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty",
                         stage="assistant-hierarchy")
         match = re.search(r"<hierarchy\b[\s\S]+?</hierarchy>", raw)
@@ -351,18 +368,22 @@ def stremio_audio(dump, uid):
 
 
 def stremio_session_playing(dump):
-    # AOSP prints one block per session. Do not use another app's active session.
-    states = []
-    for block in re.split(r"\n[ \t]*\n", dump):
-        if re.findall(r"^[ \t]*package=(\S+)[ \t]*$", block, re.M) != [STREMIO]:
+    # Quest prints adjacent sessions without empty lines. Bound every state
+    # to its own package, including sessions whose state is missing or invalid.
+    sessions = []
+    for block in re.split(r"(?m)^[ \t]*package=", dump)[1:]:
+        if block.splitlines()[:1] != [STREMIO]:
             continue
-        if not re.search(r"^[ \t]*active=true[ \t]*$", block, re.M):
-            continue
-        state = re.search(r"^[ \t]*state=PlaybackState \{state=(\d+), position=(-?\d+),"
-                          r" buffered position=-?\d+, speed=(-?\d+(?:\.\d+)?),", block, re.M)
-        if state:
-            states.append(state.groups())
-    return len(states) == 1 and states[0][0] == "3" and int(states[0][1]) > 0 and float(states[0][2]) > 0
+        if re.findall(r"^[ \t]*active=(\S+)[ \t]*$", block, re.M) == ["true"]:
+            sessions.append(block)
+    if len(sessions) != 1:
+        return False
+    states = re.findall(r"^[ \t]*state=(.*)$", sessions[0], re.M)
+    if len(states) != 1:
+        return False
+    state = re.match(r"PlaybackState \{state=(?:3|PLAYING\(3\)), position=(\d+),"
+                     r" buffered position=-?\d+, speed=(\d+(?:\.\d+)?),", states[0])
+    return bool(state and int(state[1]) > 0 and float(state[2]) > 0)
 
 
 def check_result(report, job, version, episode, rank):
@@ -497,11 +518,13 @@ def main():
                             try:
                                 quest.verify_playback()
                                 evidence["android_playing_session_verified"] = True
-                            except Blocked as error:
+                            except Blocked:
                                 evidence["android_playing_session_verified"] = False
-                                evidence["independent_audio_video"] = quest.independent_player(evidence)
-                                if not evidence["independent_audio_video"]:
-                                    failed = failed or str(error)
+                            # A PLAYING session can be stale during buffering. Always
+                            # corroborate it with concurrent audio and moving frames.
+                            evidence["independent_audio_video"] = quest.independent_player(evidence)
+                            if not evidence["independent_audio_video"]:
+                                failed = failed or "device-playback-unverified"
                         if failed:
                             raise Blocked(failed)
                         break

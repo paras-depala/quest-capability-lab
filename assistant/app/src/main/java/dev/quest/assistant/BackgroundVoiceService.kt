@@ -19,9 +19,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import java.util.Locale
 
 /** Session-only, local voice while the panel gives up its focused microphone slot. */
 class BackgroundVoiceService : Service() {
@@ -72,8 +69,7 @@ class BackgroundVoiceService : Service() {
     private var pendingApproval: PlaybackApproval? = null
     private var nextCapture = 0L
     private var observedReply = 0L
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private val speech by lazy { OfflineSpeech(this) }
     private var speechTicket = 0L
     private var speaking = false
     private var notificationState = ""
@@ -326,7 +322,7 @@ class BackgroundVoiceService : Service() {
     private fun stopSpeech() {
         speechTicket++
         speaking = false
-        tts?.stop()
+        speech.stop()
     }
 
     private fun speak(text: String, onComplete: (Boolean) -> Unit = {}) {
@@ -341,39 +337,10 @@ class BackgroundVoiceService : Service() {
             stopSpeech()
             onComplete(spoken)
         }
-        fun play() {
-            if (ticket != speechTicket || !canListen()) { done(false); return }
-            val engine = tts ?: run { done(false); return }
-            val available = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired }
-            val voice = available.firstOrNull { it.locale.language == Locale.getDefault().language }
-                ?: available.firstOrNull { it.locale.language == "en" }
-            if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS) {
-                done(false)
-                show("Offline speech playback unavailable · open the panel for results")
-                return
-            }
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
-                override fun onDone(utteranceId: String?) { if (utteranceId == id) ui.post { done(true) } }
-                @Deprecated("Required by Android") override fun onError(utteranceId: String?) {
-                    if (utteranceId == id) ui.post { done(false) }
-                }
-            })
-            if (engine.speak(text.take(3800), TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) done(false)
-        }
-        if (ttsReady) play()
-        else {
-            tts?.shutdown()
-            tts = TextToSpeech(applicationContext) { code ->
-                ui.post {
-                    if (ticket == speechTicket && speaking) {
-                        ttsReady = code == TextToSpeech.SUCCESS
-                        if (ttsReady) play() else {
-                            done(false)
-                            show("Offline speech playback unavailable · open the panel for results")
-                        }
-                    }
-                }
+        speech.say(text.take(3800)) { ok ->
+            if (ticket == speechTicket) {
+                done(ok && canListen())
+                if (!ok) show("Offline speech playback unavailable · open the panel for results")
             }
         }
         ui.postDelayed({ done(false) }, 45_000)
@@ -433,7 +400,7 @@ class BackgroundVoiceService : Service() {
         releaseAudio()
         ui.removeCallbacksAndMessages(null)
         if (receiverRegistered) unregisterReceiver(screen)
-        tts?.shutdown()
+        speech.shutdown()
         super.onDestroy()
     }
 }

@@ -36,4 +36,14 @@ Model SHA256: c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b
 The MIT license text in WHISPER-CPP-LICENSE.txt also describes the model's
 license terms, with the OpenAI copyright attribution above.
 NOTICE
-echo "Pinned offline speech sources and English model verified."
+# CMU Flite v2.2, including its English SLT voice. Build only from this revision.
+flite="$dir/flite"
+flite_revision=e9e2e37c329dbe98bfeb27a1828ef9a71fa84f88
+mkdir -p "$flite"
+if [ ! -d "$flite/.git" ]; then git -C "$flite" init -q; fi
+git -C "$flite" -c protocol.file.allow=never fetch --no-tags --depth=1 https://github.com/festvox/flite.git "$flite_revision"
+git -C "$flite" checkout --detach "$flite_revision"
+test "$(git -C "$flite" rev-parse HEAD)" = "$flite_revision"
+test -z "$(git -C "$flite" status --porcelain --untracked-files=all)"
+cp "$flite/COPYING" "$assets/FLITE-LICENSE.txt"
+echo "Pinned offline recognition and synthesis sources and English models verified."

@@ -10,12 +10,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
-import java.util.Locale
 
 /** Windowed assistant: works independently of the immersive activity. */
 class PanelActivity : Activity() {
@@ -74,8 +72,7 @@ class PanelActivity : Activity() {
     private lateinit var chatButton:Button
     private lateinit var workButton:Button
     private lateinit var force:CheckBox
-    private var tts:TextToSpeech?=null
-    private var ttsReady=false
+    private val speech by lazy { OfflineSpeech(this) }
     private var foreground=false
     private var observedReply=0L
     private var exportText:String?=null
@@ -254,7 +251,7 @@ class PanelActivity : Activity() {
             busy={session.busy},contextKey={voiceContextKey()},
             state={message->voiceState=message;voiceMeter="";updateVoiceLine()},
             audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()},
-            interruptOnly={interrupting()},playback={replySpeaking||tts?.isSpeaking==true})
+            interruptOnly={interrupting()},playback={replySpeaking})
         voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceModeActive&&session.voiceApprovalAllowed&&session.microphoneAllowed},{false},
             {voiceNav.suspendAudio();stopReplySpeech()},{message->voiceDetail=message;updateVoiceLine()},
             {message->voiceState=message;voiceMeter="";updateVoiceLine()},
@@ -404,7 +401,7 @@ class PanelActivity : Activity() {
     }
     override fun onDestroy(){
         clearVision()
-        if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);tts?.shutdown();tts=null
+        if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);speech.shutdown()
         if(isFinishing&&!enteringRoom)session.endOperationalSession()
         super.onDestroy()
     }
@@ -467,7 +464,7 @@ class PanelActivity : Activity() {
         talkButton.isEnabled=true
         refreshListeningButton()
         stopButton.isEnabled=session.busy||session.waitingForAcceptanceMedia||session.voiceModeActive||
-            replySpeaking||tts?.isSpeaking==true||voiceApprovals.isActive()
+            replySpeaking||voiceApprovals.isActive()
         updateVoiceLine()
         refreshAcceptanceDialog?.invoke()
         if(session.waitingForAcceptanceMedia&&MediaNavigation.available())window.decorView.post{onMediaSetupFocusReturned()}
@@ -834,7 +831,7 @@ class PanelActivity : Activity() {
         sessionDialog=d;owned(d)
     }
 
-    private fun interrupting()=session.busy||replySpeaking||tts?.isSpeaking==true||submitDialog!=null||
+    private fun interrupting()=session.busy||replySpeaking||submitDialog!=null||
         (::localActions.isInitialized&&localActions.hasPendingAction())||
         (::bridge.isInitialized&&bridge.hasPendingApproval())
     private fun voiceContextKey():String {
@@ -1017,7 +1014,7 @@ class PanelActivity : Activity() {
     private fun stopReplySpeech(handoff:Boolean=false){
         if(handoff&&replyInPlayback!=0L)session.yieldSpokenReply(replyInPlayback)
         replyInPlayback=0L
-        replyTicket++;replySpeaking=false;tts?.stop()
+        replyTicket++;replySpeaking=false;speech.stop()
     }
     private fun stopEverything(){
         stremioSetup.stop()
@@ -1071,30 +1068,12 @@ class PanelActivity : Activity() {
         stopReplySpeech();replyInPlayback=serial;replySpeaking=true;voiceState=if(session.voiceModeActive)"Speaking — say Stop or Abort" else "Speaking";updateVoiceLine()
         val ticket=++replyTicket
         fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replyInPlayback=0L;replySpeaking=false;render()}}
-        fun play(){
-            if(ticket!=replyTicket||!foreground||voiceApprovals.isActive()){done();return}
-            val engine=tts?:run{done();return}
-            val local=engine.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language==Locale.getDefault().language}
-                ?:engine.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language=="en"}
-            if(local==null){done();session.report("No installed offline voice.");return}
-            engine.setVoice(local)
-            val chunks=text.chunked(minOf(TextToSpeech.getMaxSpeechInputLength()-1,3800)).take(30)
-            if(chunks.isEmpty()){done();return}
-            val last="reply-"+ticket+"-"+chunks.lastIndex
-            engine.setOnUtteranceProgressListener(object:android.speech.tts.UtteranceProgressListener(){
-                override fun onStart(utteranceId:String?){}
-                override fun onDone(utteranceId:String?){if(utteranceId==last)runOnUiThread{done()}}
-                @Deprecated("Legacy callback")
-                override fun onError(utteranceId:String?){runOnUiThread{done()}}
-            })
-            chunks.forEachIndexed{i,chunk->if(engine.speak(chunk,if(i==0)TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,null,"reply-"+ticket+"-"+i)!=TextToSpeech.SUCCESS)done()}
+        speech.say(text){ok->
+            if(ticket==replyTicket){
+                done()
+                if(!ok&&foreground)session.report("Offline reply playback failed.")
+            }
         }
-        if(ttsReady){play();return}
-        tts?.shutdown();tts=TextToSpeech(this){code->runOnUiThread{
-            if(isDestroyed||ticket!=replyTicket)return@runOnUiThread
-            ttsReady=code==TextToSpeech.SUCCESS
-            if(ttsReady&&foreground&&(explicit||session.speakReplies||session.voiceModeActive))play()else{done();if(!ttsReady)session.report("Speech playback unavailable.")}
-        }}
     }
     private fun saveToDownloads(){
         val answer=session.lastReply
