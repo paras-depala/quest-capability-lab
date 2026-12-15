@@ -25,7 +25,7 @@ internal data class QuietTranscript(val text:String,val confidence:Float,val noS
 internal object QuietNative {
     init{System.loadLibrary("questquiet")}
     external fun prepare(path:String):Boolean
-    external fun decode(pcm:ShortArray,metrics:FloatArray,shortCommand:Boolean):String?
+    external fun decode(pcm:ShortArray,metrics:FloatArray,shortCommand:Boolean,decision:Boolean):String?
 }
 
 /**
@@ -213,7 +213,7 @@ internal class QuietSpeechCapture(private val context:Context,
             phase="decoding speech"
             postStage(if(interruptOnly)"Checking for Stop or Abort…" else "Transcribing locally…")
             val metrics=FloatArray(2)
-            val text=QuietNative.decode(clip,metrics,approval||interruptOnly||backgroundCommands)?.trim().orEmpty()
+            val text=QuietNative.decode(clip,metrics,approval||interruptOnly||backgroundCommands,approval&&!interruptOnly)?.trim().orEmpty()
             if(cancelled.get())return
             val confidence=metrics[0];val noSpeech=metrics[1]
             postResult(if(text.isNotBlank()&&text.length<=4000&&confidence.isFinite()&&noSpeech.isFinite())

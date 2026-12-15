@@ -7,12 +7,20 @@ internal enum class VoiceDecision { APPROVE, DENY, CANCEL, STOP, REPEAT }
 
 internal object ApprovalWords {
     private fun word(text:String):VoiceDecision?=when(text.trim().lowercase(Locale.ROOT).trimEnd('.','!','?').trim()){
-        "approve","i approve","approve it","approve this","approve this action","yes approve","yes, approve"->VoiceDecision.APPROVE
+        "approve","i approve","i approve this action","approve it","approve this","approve this action","yes approve","yes, approve"->VoiceDecision.APPROVE
         "deny","i deny","deny it","no deny","no, deny"->VoiceDecision.DENY
         "cancel"->VoiceDecision.CANCEL
         "stop","abort"->VoiceDecision.STOP
         "repeat"->VoiceDecision.REPEAT
         else->null
+    }
+    fun decisionPhrase(text:String)=word(text) in setOf(VoiceDecision.APPROVE,VoiceDecision.DENY)
+
+    fun rejection(value:QuietTranscript?):String = when {
+        value==null -> "No words detected."
+        value.noSpeech>.55f -> "Too little speech detected."
+        word(value.text)==null -> "Decision words did not match."
+        else -> "Recognition uncertain."
     }
     fun local(value:QuietTranscript?):VoiceDecision?{
         if(value==null)return null

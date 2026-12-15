@@ -300,7 +300,7 @@ class BackgroundVoiceService : Service() {
         approval.waitForPrompt()
         val action = approval.control?.let { it.title + " playback in " + approval.target.app.title }
             ?: "Play the next episode in Stremio"
-        val prompt = action + "? Say Approve or Deny."
+        val prompt = action + "? Say I approve this action, or say Deny."
         speak(prompt) { spoken ->
             if (pendingApproval === approval) {
                 if (spoken) approval.promptSpoken(SystemClock.elapsedRealtime())

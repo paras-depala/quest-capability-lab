@@ -19,7 +19,7 @@ internal object VoiceTurnRouter {
             else "I couldn't make out the words. Please try again.")
         val key=VoiceUiWords.key(text)
         // Approval words outside a pending approval do not become prompts.
-        if(key in setOf("approve","deny","approved","denied"))return VoiceTurn.Ignored("No approval is pending.")
+        if(ApprovalWords.decisionPhrase(text)||key in setOf("approve","deny","approved","denied"))return VoiceTurn.Ignored("No approval is pending.")
         val control=VoiceUiWords.natural(text,modal)
         if(control!=null){
             if(!value.usableForControl())return VoiceTurn.Ignored("Control recognition uncertain; please repeat.")

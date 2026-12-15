@@ -113,7 +113,7 @@ internal class VoiceApprovals(private val activity:Activity,
                 failure={},interruptOnly=true,playback=true).also{it.start()}
         }
         indicate(p,"Wait for the tone. Say Stop everything to cancel.")
-        speech.say(p.prompt+" After the tone, say Approve or Deny."){spoken->
+        speech.say(p.prompt+" After the tone, say I approve this action, or say Deny."){spoken->
             if(active(p)&&ticket==serial){
                 if(spoken)beginListening() else fail(p,"Spoken approval prompt failed.")
             }
@@ -170,15 +170,12 @@ internal class VoiceApprovals(private val activity:Activity,
                     else{
                         val decision=ApprovalWords.local(value)
                         if(decision==null){
-                            p.lastProblem=when{
-                                value==null -> "No words detected. "
-                                value.noSpeech>.55f -> "Too little speech detected. "
-                                value.confidence<.65f -> "Recognition uncertain. "
-                                else -> "Decision words did not match. "
-                            }
-                            val diagnostic=value?.let{"Heard: "+it.text.take(80)+" (recognition "+(it.confidence*100).toInt()+"%, no-speech "+(it.noSpeech*100).toInt()+"%). Say Approve or Deny."}
-                                ?:"No clear decision recognized. Say Approve or Deny."
-                            report(diagnostic);retry()
+                            val scores=value?.let{
+                                " ("+(it.confidence*100).toInt()+"% recognition, "+(it.noSpeech*100).toInt()+"% silence)"
+                            }.orEmpty()
+                            p.lastProblem=ApprovalWords.rejection(value)+scores+" "
+                            report(p.lastProblem+"Say I approve this action or Deny.")
+                            retry()
                         }
                         else{
                             stopRecognizer()

@@ -46,7 +46,7 @@ Java_dev_quest_assistant_QuietNative_prepare(JNIEnv *env,jobject,jstring path) {
     return model?JNI_TRUE:JNI_FALSE;
 }
 extern "C" JNIEXPORT jstring JNICALL
-Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jboolean short_command) {
+Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jboolean short_command,jboolean decision) {
     if (!pcm||!metrics||env->GetArrayLength(metrics)<2) return nullptr;
     const jsize n=env->GetArrayLength(pcm);
     if(n<32000||n>480000) return nullptr;
@@ -59,7 +59,10 @@ Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,
         std::vector<float> audio(n);
         for(jsize i=0;i<n;i++)audio[i]=shorts[i]/32768.0f;
         std::fill(shorts.begin(),shorts.end(),0);
-        auto p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        // Search several unprompted transcripts for a decision. Never provide
+        // approval words, restrict the vocabulary or force a command to fit.
+        auto p=whisper_full_default_params(decision ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+        if(decision)p.beam_search.beam_size=3;
         p.n_threads=4;
         p.language="en";
         p.translate=false;
