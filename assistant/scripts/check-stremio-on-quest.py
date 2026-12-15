@@ -1,4 +1,4 @@
-"""Run one named Stremio acceptance job through the Quest Assistant composer."""
+"""Run a named Stremio acceptance check or observe its Android playback state."""
 
 import argparse
 import json
@@ -13,8 +13,8 @@ ASSISTANT = "dev.quest.assistant"
 STREMIO = "com.stremio.twod"
 PANEL = ASSISTANT + "/.PanelActivity"
 REPORT = "files/stremio-playback-check.json"
-JOBS = ("preflight", "panel-readiness", "session-media-setup", "exact",
-        "earliest-unwatched", "next", "next-season")
+PLAYBACK_JOBS = ("exact", "earliest-unwatched", "next", "next-season")
+JOBS = ("preflight", "panel-readiness", "session-media-setup", "playback-state", *PLAYBACK_JOBS)
 COMPOSER = {"class": "android.widget.EditText", "content-desc": "Message"}
 NUMBER_FIELDS = (
     "episode_season", "episode_number", "maximum_rankable_streams_seen",
@@ -45,6 +45,12 @@ SCAN_ISSUES = {
     "resolution-unavailable", "seed-counts-unavailable", "seed-count-tie", "new-contender",
     "scan-time-budget", "scroll-count-budget", "viewport-did-not-change",
 }
+# android.media.session.PlaybackState state codes.
+PLAYBACK_STATES = {
+    0: "idle", 1: "stopped", 2: "paused", 3: "playing", 4: "fast-forwarding",
+    5: "rewinding", 6: "buffering", 7: "error", 8: "connecting",
+    9: "skipping", 10: "skipping", 11: "skipping",
+}
 
 
 class Blocked(Exception):
@@ -69,7 +75,7 @@ class Quest:
             raise Blocked(stage)
         return result.stdout + result.stderr if allow_failure else result.stdout
 
-    def verify_candidate(self, version, digest):
+    def verify_device(self):
         devices = self.call("devices", "-l", stage="adb-devices", use_serial=False)
         entry = next((line.split() for line in devices.splitlines()
                       if line.split()[:1] == [self.serial]), [])
@@ -77,6 +83,8 @@ class Quest:
             raise Blocked("adb-unauthorized" if "unauthorized" in entry else "adb-device-unavailable")
         if "model:Quest_3" not in entry:
             raise Blocked("adb-not-quest-3")
+
+    def verify_candidate(self, version, digest):
         state = self.call("shell", "dumpsys", "package", ASSISTANT, stage="installed-version")
         if re.search(r"^\s+versionName=" + re.escape(version) + r"\s*$", state, re.M) is None:
             raise Blocked("installed-version-mismatch")
@@ -102,13 +110,22 @@ class Quest:
             raise Blocked("report-attempt")
         return result
 
-    def verify_playback(self):
-        for _ in range(4):
-            state = self.call("shell", "dumpsys", "media_session", stage="android-media-session")
-            if stremio_session_playing(state):
-                return
-            time.sleep(1.0)
-        raise Blocked("device-playback-unverified")
+    def observe_playback(self):
+        states = []
+        confirmed = False
+        for sample in range(4):
+            dump = self.call("shell", "dumpsys", "media_session", stage="android-media-session")
+            state, confirmed = stremio_session_state(dump)
+            if not states or states[-1] != state:
+                states.append(state)
+            if confirmed:
+                break
+            if sample < 3:
+                time.sleep(1.0)
+        return {
+            "android_stremio_session_states": states,
+            "android_playing_session_verified": confirmed,
+        }
 
     def require_panel_focus(self):
         state = self.call("shell", "dumpsys", "window", "displays", stage="assistant-focus")
@@ -266,19 +283,24 @@ def redacted(report):
     return safe
 
 
-def stremio_session_playing(dump):
-    # AOSP prints one block per session. Do not use another app's active session.
-    states = []
-    for block in re.split(r"\n[ \t]*\n", dump):
-        if re.findall(r"^[ \t]*package=(\S+)[ \t]*$", block, re.M) != [STREMIO]:
-            continue
-        if not re.search(r"^[ \t]*active=true[ \t]*$", block, re.M):
-            continue
-        state = re.search(r"^[ \t]*state=PlaybackState \{state=(\d+), position=(-?\d+),"
-                          r" buffered position=-?\d+, speed=(-?\d+(?:\.\d+)?),", block, re.M)
-        if state:
-            states.append(state.groups())
-    return len(states) == 1 and states[0][0] == "3" and int(states[0][1]) > 0 and float(states[0][2]) > 0
+def stremio_session_state(dump):
+    # AOSP separates session records with blank lines. Report only fixed labels.
+    sessions = [block for block in re.split(r"\n[ \t]*\n", dump)
+                if re.findall(r"^[ \t]*package=(\S+)[ \t]*$", block, re.M) == [STREMIO]]
+    if not sessions:
+        recognized = re.search(r"(?im)^[ \t]*(?:MEDIA SESSION SERVICE\b|Sessions Stack\b|package=\S+)", dump)
+        return ("no-session" if recognized else "unavailable"), False
+    active = [block for block in sessions if re.search(r"^[ \t]*active=true[ \t]*$", block, re.M)]
+    if len(active) != 1:
+        return ("ambiguous" if active else "inactive"), False
+    state = re.search(r"^[ \t]*state=PlaybackState \{state=(\d+), position=(-?\d+),"
+                      r" buffered position=-?\d+, speed=(-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?),",
+                      active[0], re.M)
+    if state is None:
+        return "state-unreported", False
+    code, position, speed = state.groups()
+    label = PLAYBACK_STATES.get(int(code), "state-unreported")
+    return label, label == "playing" and int(position) > 0 and float(speed) > 0
 
 
 def check_result(report, job, version, episode, rank):
@@ -312,8 +334,8 @@ def main():
     parser.add_argument("job", choices=JOBS)
     parser.add_argument("--adb", required=True)
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--apk-sha256", required=True)
+    parser.add_argument("--version")
+    parser.add_argument("--apk-sha256")
     parser.add_argument("--permitted-fixture", action="store_true")
     parser.add_argument("--approve-app-session-media", action="store_true",
                         help="Apply the user's fresh consent for Quest Assistant's two local media capabilities.")
@@ -327,11 +349,13 @@ def main():
     parser.add_argument("--previous-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
     parser.add_argument("--expect-rank", nargs=2, type=int, metavar=("RESOLUTION", "SEEDS"))
     args = parser.parse_args()
-    playback_job = args.job not in ("preflight", "panel-readiness", "session-media-setup")
-    if not (re.fullmatch(r"[A-Za-z0-9._-]+", args.serial)
-            and re.fullmatch(r"\d+\.\d+\.\d+", args.version)
-            and re.fullmatch(r"[0-9a-fA-F]{64}", args.apk_sha256)):
-        parser.error("Use an exact USB serial, app version and CI APK SHA-256.")
+    playback_job = args.job in PLAYBACK_JOBS
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.serial):
+        parser.error("Use an exact USB serial.")
+    check_candidate = args.job != "playback-state" or args.version is not None or args.apk_sha256 is not None
+    if check_candidate and not (re.fullmatch(r"\d+\.\d+\.\d+", args.version or "")
+                                and re.fullmatch(r"[0-9a-fA-F]{64}", args.apk_sha256 or "")):
+        parser.error("Supply the app version and CI APK SHA-256 when checking a candidate.")
     valid_rank = args.expect_rank and args.expect_rank[0] > 0 and args.expect_rank[1] >= 0
     if playback_job and not (args.permitted_fixture and args.expect_episode and min(args.expect_episode) > 0
                              and (valid_rank or args.diagnose and args.expect_rank is None)):
@@ -352,10 +376,17 @@ def main():
         parser.error("Supply the previously verified episode and the expected episode in the requested season.")
 
     quest = Quest(args.adb, args.serial)
-    evidence = {"job": args.job, "candidate_version": args.version}
+    evidence = {"job": args.job}
+    if check_candidate:
+        evidence["candidate_version"] = args.version
     try:
-        quest.verify_candidate(args.version, args.apk_sha256)
-        evidence["installed_candidate_verified"] = True
+        quest.verify_device()
+        if check_candidate:
+            quest.verify_candidate(args.version, args.apk_sha256)
+            evidence["installed_candidate_verified"] = True
+        if args.job == "playback-state":
+            print(json.dumps({**evidence, **quest.observe_playback(), "result": "OBSERVED"}))
+            return 0
         if args.job == "panel-readiness":
             quest.open_panel()
         if args.job == "session-media-setup":
@@ -404,11 +435,12 @@ def main():
                         if report.get("stream_click_accepted") is True and (
                                 report.get("episode_season"), report.get("episode_number")) == episode:
                             try:
-                                quest.verify_playback()
-                                evidence["android_playing_session_verified"] = True
+                                evidence.update(quest.observe_playback())
                             except Blocked as error:
                                 evidence["android_playing_session_verified"] = False
                                 failed = failed or str(error)
+                            if not evidence["android_playing_session_verified"]:
+                                failed = failed or "device-playback-unverified"
                         if failed:
                             raise Blocked(failed)
                         break

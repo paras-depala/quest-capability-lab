@@ -4,6 +4,8 @@ Updated 2026-12-04. Last application release: v0.11.0, code commit `6491515a77b7
 
 ## v0.12.17 YouTube Quest result descriptions
 
+The PC runner can now observe the Android media session during a permitted stream started directly in Stremio 2D. It also saves fixed playback state names after the assistant's stream click. Use the read-only probe to establish whether a working stream publishes the Android playback signal before changing the app's verification logic. This requires a Quest visible as an authorised USB device. Instructions are in [Local Quest Stremio acceptance](QUEST_STREMIO_LOCAL_TEST.md).
+
 The v0.12.16 native sweep submitted the YouTube query and failed at matching a result. A separate approved composer request left its YouTube 2D results in focus. Android exposed five topic-result cards as clickable children of the `results_recycler_view` grid and exposed the query field separately. Card descriptions combine title, spoken duration, channel metadata, views, age and the final Play video action using spaced hyphens. They have no individual video resource ID and lack the bullet-separated duration format handled previously. Only masked description patterns and structural evidence were retained.
 
 The new matcher recognizes the observed format inside that YouTube results grid. It verifies the result title and video metadata in the same card, rejects promotion and account-related actions, and leaves an unrelated result grid outside the special case. Result cards still in the search grid cannot independently establish the selected player's title. Next, verify the normal native YouTube search, selection and playback separately on the signed candidate.

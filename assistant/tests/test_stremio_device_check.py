@@ -1,6 +1,10 @@
+from contextlib import redirect_stdout
 import importlib.util
+import io
+import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 
@@ -54,10 +58,41 @@ class StremioDeviceReportTest(unittest.TestCase):
                    "    state=PlaybackState {state=3, position=610, buffered position=981, speed=1.0, updated=1932}\n")
         wrong_app = session.replace("com.stremio.twod", "dev.quest.assistant")
         buffering = session.replace("state=3", "state=6")
-        self.assertTrue(check.stremio_session_playing(wrong_app + "\n" + session))
-        self.assertFalse(check.stremio_session_playing(wrong_app + "\n" + buffering))
-        self.assertFalse(check.stremio_session_playing(session.replace("active=true", "active=false")))
-        self.assertFalse(check.stremio_session_playing(session + "\n" + session))
+        self.assertEqual(("playing", True), check.stremio_session_state(wrong_app + "\n" + session))
+        self.assertEqual(("buffering", False), check.stremio_session_state(wrong_app + "\n" + buffering))
+        self.assertEqual(("inactive", False), check.stremio_session_state(session.replace("active=true", "active=false")))
+        self.assertEqual(("ambiguous", False), check.stremio_session_state(session + "\n" + session))
+        self.assertEqual(("playing", False), check.stremio_session_state(session.replace("position=610", "position=0")))
+        self.assertEqual(("no-session", False), check.stremio_session_state(wrong_app))
+        self.assertEqual(("unavailable", False), check.stremio_session_state("Permission Denial"))
+
+    def test_probe_reports_state_changes_without_raw_session_information(self):
+        quest = check.Quest("adb", "quest")
+        session = ("  Test player\n    package=com.stremio.twod\n    active=true\n"
+                   "    state=PlaybackState {state=%d, position=0, buffered position=0, speed=0.0, "
+                   "error=private provider error}\n")
+        with patch.object(quest, "call", side_effect=[session % code for code in (8, 6, 6, 7)]), \
+                patch.object(check.time, "sleep"):
+            self.assertEqual({
+                "android_stremio_session_states": ["connecting", "buffering", "error"],
+                "android_playing_session_verified": False,
+            }, quest.observe_playback())
+
+    def test_playback_state_command_only_reads_the_quest_and_session(self):
+        output = io.StringIO()
+        args = ["runner", "playback-state", "--adb", "adb", "--serial", "quest"]
+        with patch.object(check.sys, "argv", args), patch.object(check.time, "sleep"), \
+                patch.object(check.Quest, "call", side_effect=[
+                    "List of devices attached\nquest device usb:1 model:Quest_3\n",
+                    *(["MEDIA SESSION SERVICE\n"] * 4),
+                ]) as calls, redirect_stdout(output):
+            self.assertEqual(0, check.main())
+        self.assertEqual([("devices", "-l")] + [("shell", "dumpsys", "media_session")] * 4,
+                         [call.args for call in calls.call_args_list])
+        self.assertEqual({
+            "job": "playback-state", "android_stremio_session_states": ["no-session"],
+            "android_playing_session_verified": False, "result": "OBSERVED",
+        }, json.loads(output.getvalue()))
 
     def test_named_approval_rejects_another_episode_in_the_same_dialog(self):
         import unittest.mock
