@@ -71,7 +71,7 @@ internal object StremioImport {
             c.connectTimeout = 4500
             c.readTimeout = 6500
             c.setRequestProperty("Accept", "application/json")
-            c.setRequestProperty("User-Agent", "QuestAssistant/0.12.23")
+            c.setRequestProperty("User-Agent", "QuestAssistant/0.12.24")
             c.setRequestProperty("Cache-Control", "no-store")
             if (body != null) {
                 require(url == COLLECTION)

@@ -11,11 +11,11 @@ internal class StremioPlayer {
         private set
 
     fun mayReveal(now: Long, stageAt: Long, hidden: Boolean): Boolean =
-        hidden && reveals < 2 && now - stageAt in 4500L..18000L && now >= nextReveal
+        hidden && reveals < 4 && now - stageAt in 4500L..42000L && now >= nextReveal
 
     fun revealed(now: Long) {
         reveals++
-        nextReveal = now + 6000L
+        nextReveal = now + 9000L
     }
 
     fun advancing(id: Int, clock: Clock, now: Long): Boolean {

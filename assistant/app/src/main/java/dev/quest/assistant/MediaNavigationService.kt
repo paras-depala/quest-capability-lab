@@ -496,6 +496,8 @@ class MediaNavigationService:AccessibilityService(){
         if(!t.permitted()){cancelTask("Media navigation ended: session permission changed.",MediaEvidence.INTERRUPTED);return}
         if(now>=t.deadline){cancelTask("Media navigation timed out at "+t.stage.name.lowercase()+". No further actions were taken.");return}
         try{
+            // The Compose player can replace an entire subtree without a useful content event.
+            if(t.stage==Stage.STREMIO_PLAYER)clearCache()
             val root=getRootInActiveWindow(0)
             if(root==null||root.packageName?.toString()!=t.target){
                 if(t.activeSeen){
@@ -519,7 +521,7 @@ class MediaNavigationService:AccessibilityService(){
                 }
             }
         }catch(_:Exception){cancelTask("The app interface could not be inspected or controlled. No fallback input was attempted.");return}
-        if(task===t)ui.postDelayed(tick,650L)
+        if(task===t)ui.postDelayed(tick,if(t.stage==Stage.STREMIO_PLAYER)300L else 650L)
     }
     private fun advanceStremio(t:Task,nodes:List<Node>,now:Long){
         val run=t.stremio?:return
@@ -533,6 +535,8 @@ class MediaNavigationService:AccessibilityService(){
             val playerEvidence=hasPlayerEvidence(nodes)
             check.playerControls=check.playerControls||pause!=null||playerEvidence
             val root=nodes.first().info
+            check.playerSamples++
+            check.playerMaxNodes=maxOf(check.playerMaxNodes,nodes.size)
             val labels=nodes.filter{it.safe&&!it.info.isEditable}.flatMap{it.labels}
             val clock=StremioPlayer.clock(labels)
             val advancing=clock!=null&&run.player.advancing(root.windowId,clock,now)
@@ -543,8 +547,9 @@ class MediaNavigationService:AccessibilityService(){
             // Only reveal the blank, noninteractive player after our own approved selection.
             // Re-read the active window before the single Up key. Never send a centre/seek key.
             fun hidden(tree:List<Node>)=tree.size in 1..8&&tree.all{
-                it.safe&&it.labels.isEmpty()&&!it.info.isClickable&&!it.info.isEditable&&!it.info.isFocusable
+                it.safe&&it.labels.isEmpty()&&!it.info.isClickable&&!it.info.isEditable&&!it.info.isScrollable
             }
+            if(hidden(nodes))check.playerHiddenSamples++
             if(t.target=="com.stremio.twod"&&run.chosenStream!=null&&
                 (check.directDispatched||check.streamClickAccepted)&&run.player.mayReveal(now,t.stageAt,hidden(nodes))){
                 val active=getRootInActiveWindow(0)
@@ -573,7 +578,7 @@ class MediaNavigationService:AccessibilityService(){
                     " using the highest-ranked "+comparison+" stream with the reported metadata ("+specs+")."+disclosure,
                     MediaEvidence.PLAYER_CONTROL,
                     PlaybackTarget(MediaApp.STREMIO,t.target,root.windowId))
-            }else if(now-t.stageAt>20_000L)cancelTask(if(check.clockAdvanced)
+            }else if(now-t.stageAt>45_000L)cancelTask(if(check.clockAdvanced)
                 "Stremio's playback timer advanced, but I couldn't verify the episode."
                 else if(check.directDispatched)
                 "I sent the selected stream directly to Stremio. I could not verify playback of the episode."

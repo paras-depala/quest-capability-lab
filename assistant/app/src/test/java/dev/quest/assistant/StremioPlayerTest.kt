@@ -35,6 +35,7 @@ class StremioPlayerTest {
         fun matched(vararg labels: String) = StremioPlayer.matches(labels.toList(),series,episode)
         assertTrue(matched("Test Show","S01E01 – Pilot"))
         assertTrue(matched("Test Show 1x01 Pilot"))
+        assertTrue(matched("Test Show - S01E01 - Pilot"))
         assertFalse(matched("Another Test Show","S1E1"))
         assertFalse(matched("Test Show","S01E02"))
         assertFalse(matched("Test Show","S1E1 S1E2"))
@@ -48,9 +49,12 @@ class StremioPlayerTest {
         assertTrue(player.mayReveal(4500,0,true))
         player.revealed(4500)
         assertFalse(player.mayReveal(5000,0,true))
-        assertTrue(player.mayReveal(11000,0,true))
-        player.revealed(11000)
-        assertFalse(player.mayReveal(17500,0,true))
-        assertFalse(StremioPlayer().mayReveal(19500,0,true))
+        assertFalse(player.mayReveal(11000,0,true))
+        for (now in listOf(13500L,22500L,31500L)) {
+            assertTrue(player.mayReveal(now,0,true))
+            player.revealed(now)
+        }
+        assertFalse(player.mayReveal(41000,0,true))
+        assertFalse(StremioPlayer().mayReveal(42500,0,true))
     }
 }

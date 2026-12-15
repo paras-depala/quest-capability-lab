@@ -24,7 +24,7 @@ NUMBER_FIELDS = (
     "selected_resolution", "selected_seed_count",
     "highest_reported_resolution", "candidates_at_highest_resolution",
     "missing_seed_counts_at_highest_resolution", "highest_reported_seed_count",
-    "ties_at_highest_reported_seed_count", "player_reveals",
+    "ties_at_highest_reported_seed_count", "player_reveals", "player_samples", "player_hidden_samples", "player_max_nodes",
 )
 FLAG_FIELDS = (
     "active_window_seen", "episode_confirmed", "stream_container_seen",
