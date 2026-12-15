@@ -53,6 +53,16 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertEqual("launch-player", self.result(**{**direct, "direct_dispatched": False}))
         self.assertNotIn("background_lookup", check.redacted({"background_lookup": "private"}))
 
+    def test_independent_evidence_excludes_wrong_package_and_invalid_frames(self):
+        layer = "SurfaceView[com.stremio.twod/.Player]#123"
+        self.assertEqual([layer], check.player_layers("\n".join([
+            layer, layer.replace("twod", "twod.other"), layer.replace("com.", "other.com."),
+            layer + "'; command", "SurfaceView[unrelated/.Player]#9"])))
+        self.assertEqual(100, check.latest_frame("16000\n1 100 2\n0 9223372036854775807 0\n0 0 0"))
+        self.assertTrue(check.stremio_audio("u/pid:123/456 state:started", "123"))
+        self.assertFalse(check.stremio_audio("u/pid:1234/456 state:started", "123"))
+        self.assertFalse(check.stremio_audio("uid:123 state:paused", "123"))
+
     def test_output_allowlist_omits_unrecognized_fields_and_values(self):
         info = check.redacted({**self.report, "attempt": "internal ID", "title": "private title",
                                "last_stage": "raw UI label", "stream_scan": "raw UI label"})

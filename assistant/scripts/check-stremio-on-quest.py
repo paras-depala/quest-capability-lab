@@ -110,6 +110,30 @@ class Quest:
             time.sleep(1.0)
         raise Blocked("device-playback-unverified")
 
+    def independent_player(self):
+        """Observe only package-bound audio and frame timing. Never read pixels or media titles."""
+        packages = self.call("shell", "cmd", "package", "list", "packages", "-U", STREMIO,
+                             stage="stremio-uid")
+        uid = re.search(r"^package:com\.stremio\.twod uid:(\d+)\s*$", packages, re.M)
+        if not uid:
+            return False
+        last = {}
+        for _ in range(4):
+            audio = self.call("shell", "dumpsys", "audio", stage="stremio-audio")
+            layers = self.call("shell", "dumpsys", "SurfaceFlinger", "--list", stage="stremio-layers")
+            current = {}
+            for layer in player_layers(layers):
+                latency = self.call("shell", "dumpsys", "SurfaceFlinger", "--latency", "'" + layer + "'",
+                                    stage="stremio-frame-timing")
+                stamp = latest_frame(latency)
+                if stamp and stremio_audio(audio, uid.group(1)):
+                    if layer in last and stamp - last[layer] >= 250_000_000:
+                        return True
+                    current[layer] = stamp
+            last = current
+            time.sleep(1.2)
+        return False
+
     def panel_focus(self):
         state = self.call("shell", "dumpsys", "window", "displays", stage="assistant-focus")
         displays = re.split(r"^\s*Display: mDisplayId=", state, flags=re.M)
@@ -296,6 +320,23 @@ def redacted(report):
     return safe
 
 
+def player_layers(dump):
+    return [s for s in dump.splitlines() if "SurfaceView" in s
+            and re.search(r"(?<![\w.])com\.stremio\.twod/", s)
+            and re.fullmatch(r"[\w #\[\]()/.:_$+-]{1,256}", s)][:4]
+
+
+def latest_frame(dump):
+    stamps = [int(fields[1]) for line in dump.splitlines() if len(fields := line.split()) == 3
+              and re.fullmatch(r"\d{1,19}", fields[1]) and 0 < int(fields[1]) < 2**63 - 1]
+    return max(stamps, default=0)
+
+
+def stremio_audio(dump, uid):
+    return any(re.search(r"\b(?:u/pid:" + re.escape(uid) + r"/|uid:\s*" + re.escape(uid) + r"\b)", line)
+               and "state:started" in line for line in dump.splitlines())
+
+
 def stremio_session_playing(dump):
     # AOSP prints one block per session. Do not use another app's active session.
     states = []
@@ -445,7 +486,9 @@ def main():
                                 evidence["android_playing_session_verified"] = True
                             except Blocked as error:
                                 evidence["android_playing_session_verified"] = False
-                                failed = failed or str(error)
+                                evidence["independent_audio_video"] = quest.independent_player()
+                                if not evidence["independent_audio_video"]:
+                                    failed = failed or str(error)
                         if failed:
                             raise Blocked(failed)
                         break
