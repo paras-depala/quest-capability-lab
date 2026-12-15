@@ -10,12 +10,16 @@ internal class StremioPlayer {
     var reveals = 0
         private set
 
+    // A repeated Up can leave the focus at the same edge of Stremio's overlay.
+    // Alternate vertical focus only. Never seek, toggle playback or activate a button.
+    val revealDown get() = reveals % 2 == 0
+
     fun mayReveal(now: Long, stageAt: Long, hidden: Boolean): Boolean =
-        hidden && reveals < 4 && now - stageAt in 4500L..42000L && now >= nextReveal
+        hidden && reveals < 5 && now - stageAt in 4500L..56000L && now >= nextReveal
 
     fun revealed(now: Long) {
         reveals++
-        nextReveal = now + 9000L
+        nextReveal = now + 11000L
     }
 
     fun advancing(id: Int, clock: Clock, now: Long): Boolean {

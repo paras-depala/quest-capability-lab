@@ -47,14 +47,16 @@ class StremioPlayerTest {
         assertFalse(player.mayReveal(4500,0,false))
         assertFalse(player.mayReveal(1000,0,true))
         assertTrue(player.mayReveal(4500,0,true))
+        assertTrue(player.revealDown)
         player.revealed(4500)
+        assertFalse(player.revealDown)
         assertFalse(player.mayReveal(5000,0,true))
         assertFalse(player.mayReveal(11000,0,true))
-        for (now in listOf(13500L,22500L,31500L)) {
+        for (now in listOf(15500L,26500L,37500L,48500L)) {
             assertTrue(player.mayReveal(now,0,true))
             player.revealed(now)
         }
-        assertFalse(player.mayReveal(41000,0,true))
-        assertFalse(StremioPlayer().mayReveal(42500,0,true))
+        assertFalse(player.mayReveal(55000,0,true))
+        assertFalse(StremioPlayer().mayReveal(57000,0,true))
     }
 }

@@ -545,7 +545,7 @@ class MediaNavigationService:AccessibilityService(){
             val identified=episode!=null&&StremioPlayer.matches(labels,run.series,episode)
             if(check.directDispatched&&identified)check.episodeConfirmed=true
             // Only reveal the blank, noninteractive player after our own approved selection.
-            // Re-read the active window before the single Up key. Never send a centre/seek key.
+            // Re-read the active window before each vertical focus action.
             fun hidden(tree:List<Node>)=tree.size in 1..8&&tree.all{
                 it.safe&&it.labels.isEmpty()&&!it.info.isClickable&&!it.info.isEditable&&!it.info.isScrollable
             }
@@ -555,10 +555,11 @@ class MediaNavigationService:AccessibilityService(){
                 val active=getRootInActiveWindow(0)
                 if(active!=null&&active.packageName?.toString()==t.target&&active.windowId==root.windowId&&
                     hidden(collect(active,t.target))&&guard(t,active)){
+                    val direction=if(run.player.revealDown)GLOBAL_ACTION_DPAD_DOWN else GLOBAL_ACTION_DPAD_UP
                     run.player.revealed(now)
                     check.revealAttempts=run.player.reveals
                     t.actions++
-                    val accepted=performGlobalAction(GLOBAL_ACTION_DPAD_UP)
+                    val accepted=performGlobalAction(direction)
                     check.revealAccepted=check.revealAccepted||accepted
                     if(accepted)t.waitUntil=now+300
                     return
@@ -578,7 +579,7 @@ class MediaNavigationService:AccessibilityService(){
                     " using the highest-ranked "+comparison+" stream with the reported metadata ("+specs+")."+disclosure,
                     MediaEvidence.PLAYER_CONTROL,
                     PlaybackTarget(MediaApp.STREMIO,t.target,root.windowId))
-            }else if(now-t.stageAt>45_000L)cancelTask(if(check.clockAdvanced)
+            }else if(now-t.stageAt>60_000L)cancelTask(if(check.clockAdvanced)
                 "Stremio's playback timer advanced, but I couldn't verify the episode."
                 else if(check.directDispatched)
                 "I sent the selected stream directly to Stremio. I could not verify playback of the episode."
