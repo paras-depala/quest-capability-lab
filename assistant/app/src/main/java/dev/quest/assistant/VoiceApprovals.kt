@@ -3,6 +3,8 @@ package dev.quest.assistant
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -24,22 +26,23 @@ internal class VoiceApprovals(private val activity:Activity,
     private var current:Pending?=null
     private var recognizer:QuietSpeechCapture?=null
     private val speech = OfflineSpeech(activity)
+    private var cue:ToneGenerator?=null
     private var destroyed=false
     private var serial=0L
     private data class Pending(val dialog:AlertDialog,val prompt:String,val valid:()->Boolean,
-        val stop:()->Unit,val deadline:Long,val markSpoken:()->Unit,var attempts:Int=0,var listenGeneration:Long=0,var shown:Boolean=false,var ready:Boolean=false,var armed:AtomicBoolean=AtomicBoolean(false))
+        val stop:()->Unit,val timing:DecisionTiming,val markSpoken:()->Unit,val display:(String)->Unit,var lastProblem:String="",var attempts:Int=0,var listenGeneration:Long=0,var shown:Boolean=false,var ready:Boolean=false,var armed:AtomicBoolean=AtomicBoolean(false))
     fun isActive()=current!=null
     private fun active(p:Pending)=!destroyed&&current===p&&(!p.shown||p.dialog.isShowing)&&foreground()&&
-        permitted()&&p.valid()&&SystemClock.elapsedRealtime()<p.deadline
+        permitted()&&p.valid()&&!p.timing.expired(SystemClock.elapsedRealtime())
     // Recognition is armed first. The actual onReadyForSpeech callback reveals
     // the approval. If the provider cannot start, show manual controls instead.
-    fun show(dialog:AlertDialog,description:String,valid:()->Boolean={true},onStop:()->Unit={},speakFirst:Boolean=false,markSpoken:()->Unit={}){
+    fun show(dialog:AlertDialog,description:String,valid:()->Boolean={true},onStop:()->Unit={},speakFirst:Boolean=false,markSpoken:()->Unit={},display:(String)->Unit={}){
         if(!permitted()||!foreground()||destroyed||activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             dialog.show();ownDialog(dialog);return
         }
         if(current!=null){dialog.show();ownDialog(dialog);report("Another voice decision is pending; use the buttons.");return}
         stopOtherAudio()
-        val p=Pending(dialog,description.take(600),valid,onStop,SystemClock.elapsedRealtime()+45_000L,markSpoken)
+        val p=Pending(dialog,description.take(600),valid,onStop,DecisionTiming(SystemClock.elapsedRealtime()),markSpoken,display)
         current=p
         if(speakFirst){
             reveal(p)
@@ -49,7 +52,12 @@ internal class VoiceApprovals(private val activity:Activity,
             listen(p)
         }
         ui.postDelayed({if(current===p&&!p.shown){if(active(p))fail(p,"Local microphone startup timed out.")else end(p)}},8000L)
-        ui.postDelayed({if(current===p){if(active(p))fail(p,"Voice approval timed out.")else end(p)}},45_000L)
+        fun expire(){
+            if(current!==p)return
+            val left=p.timing.remaining(SystemClock.elapsedRealtime())
+            if(left>0)ui.postDelayed({expire()},left) else fail(p,"Voice approval timed out.")
+        }
+        expire()
     }
     private fun reveal(p:Pending){
         if(!p.shown&&active(p)){
@@ -59,7 +67,7 @@ internal class VoiceApprovals(private val activity:Activity,
     }
     private fun end(p:Pending){
         if(current!==p)return
-        p.armed.set(false);current=null;serial++;stopRecognizer();speech.stop()
+        p.armed.set(false);current=null;serial++;stopRecognizer();speech.stop();cue?.release();cue=null
     }
     fun stopFor(dialog:AlertDialog?){val p=current;if(p!=null&&p.dialog===dialog)end(p)}
     fun stopAll(){current?.let{end(it)};stopRecognizer();speech.stop()}
@@ -69,7 +77,15 @@ internal class VoiceApprovals(private val activity:Activity,
         current?.armed?.set(false)
         val old=recognizer;recognizer=null;old?.stop()
     }
-    private fun fail(p:Pending,message:String){if(current===p){reveal(p);end(p);state("Manual approval required");report(message+" Use the visible buttons.")}}
+    private fun indicate(p:Pending,message:String){
+        if(current===p){p.display(message);state(message)}
+    }
+    private fun fail(p:Pending,message:String){
+        if(current!==p)return
+        reveal(p)
+        p.display(message+" Use the buttons or ask again.")
+        end(p);state("Manual approval required");report(message+" Use the visible buttons.")
+    }
     private fun prompt(p:Pending){
         if(!active(p)){end(p);return}
         stopRecognizer();stopOtherAudio();speech.stop()
@@ -96,8 +112,8 @@ internal class VoiceApprovals(private val activity:Activity,
                 },
                 failure={},interruptOnly=true,playback=true).also{it.start()}
         }
-        state("Speaking the request — say Stop everything to cancel")
-        speech.say(p.prompt+" Say Approve or Deny after this message."){spoken->
+        indicate(p,"Wait for the tone. Say Stop everything to cancel.")
+        speech.say(p.prompt+" After the tone, say Approve or Deny."){spoken->
             if(active(p)&&ticket==serial){
                 if(spoken)beginListening() else fail(p,"Spoken approval prompt failed.")
             }
@@ -115,9 +131,9 @@ internal class VoiceApprovals(private val activity:Activity,
         fun retry(){
             stopRecognizer()
             if(active(p)&&p.attempts<3){
-                state("Decision unclear — please repeat")
+                indicate(p,"Decision unclear. Please repeat after the tone.")
                 ui.postDelayed({if(active(p)&&recognizer==null)listen(p)},250)
-            }else fail(p,"No unambiguous voice decision was received.")
+            }else fail(p,p.lastProblem+"No unambiguous voice decision was received.")
         }
         val capture=QuietSpeechCapture(activity.applicationContext,
             ready={
@@ -128,9 +144,19 @@ internal class VoiceApprovals(private val activity:Activity,
                         fun armWhenFocused(){
                             if(!valid())return
                             if(focused()){
-                                arm.set(true)
-                                HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_ARMED)
-                                state("Listening for Approve or Deny")
+                                // Discard samples until the cue ends. Never carry
+                                // speech from the prompt or a previous decision across.
+                                cue?.release()
+                                cue=runCatching{ToneGenerator(AudioManager.STREAM_MUSIC,50)}.getOrNull()
+                                val sounded=runCatching{cue?.startTone(ToneGenerator.TONE_PROP_BEEP,120)==true}.getOrDefault(false)
+                                ui.postDelayed({
+                                    if(valid()&&focused()){
+                                        p.timing.firstReady(SystemClock.elapsedRealtime())
+                                        arm.set(true)
+                                        HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_ARMED)
+                                        indicate(p,p.lastProblem+"Listening for Approve or Deny · attempt "+p.attempts+" of 3")
+                                    }else if(valid())fail(p,"Approval lost window focus.")
+                                },if(sounded)150L else 0L)
                             }
                             else ui.postDelayed({armWhenFocused()},50L)
                         }
@@ -144,6 +170,12 @@ internal class VoiceApprovals(private val activity:Activity,
                     else{
                         val decision=ApprovalWords.local(value)
                         if(decision==null){
+                            p.lastProblem=when{
+                                value==null -> "No words detected. "
+                                value.noSpeech>.55f -> "Too little speech detected. "
+                                value.confidence<.65f -> "Recognition uncertain. "
+                                else -> "Decision words did not match. "
+                            }
                             val diagnostic=value?.let{"Heard: "+it.text.take(80)+" (recognition "+(it.confidence*100).toInt()+"%, no-speech "+(it.noSpeech*100).toInt()+"%). Say Approve or Deny."}
                                 ?:"No clear decision recognized. Say Approve or Deny."
                             report(diagnostic);retry()
@@ -170,12 +202,18 @@ internal class VoiceApprovals(private val activity:Activity,
             },
             failure={message->if(valid())fail(p,message)},
             approval=true,armed=arm,
-            stage={message->if(valid())state(message)})
+            stage={message->if(valid())indicate(p,message)})
         recognizer=capture
         capture.start()
         // Focus/permission changes disarm the approval microphone and stop it.
         fun watch(){
-            if(!valid()){if(current===p&&p.listenGeneration==ticket)end(p);return}
+            if(!valid()){
+                if(current===p&&p.listenGeneration==ticket){
+                    if(p.timing.expired(SystemClock.elapsedRealtime()))fail(p,"Voice approval timed out.")
+                    else {p.display("Voice approval ended. Check permissions and ask again.");end(p)}
+                }
+                return
+            }
             if(arm.get()&&!focused()){fail(p,"Approval lost window focus.");return}
             ui.postDelayed({watch()},100L)
         }

@@ -387,11 +387,16 @@ def stremio_session_playing(dump):
     return bool(state and int(state[1]) > 0 and float(state[2]) > 0)
 
 
-def check_result(report, job, version, episode, rank):
+def check_result(report, job, version, episode, rank, require_spoken=False):
     kind = "next" if job == "next-season" else job
     if (report.get("request_kind"), report.get("assistant_version"), report.get("stremio_package")) != (
             kind, version, STREMIO):
         return "report-context-mismatch"
+    if require_spoken:
+        if report.get("spoken_request") is not True:
+            return "spoken-request-unverified"
+        if report.get("spoken_approval") is not True:
+            return "spoken-approval-unverified"
     if report.get("episode_confirmed") is not True:
         return report.get("last_stage") if report.get("last_stage") in STAGES else "confirm-episode"
     if (report.get("episode_season"), report.get("episode_number")) != episode:
@@ -432,6 +437,8 @@ def main():
     parser.add_argument("--approve-named-playback", action="store_true",
                         help="Apply the user's explicit approval to this one matching app-owned playback prompt.")
     parser.add_argument("--observe", action="store_true", help="Wait for the operator's normal voice request.")
+    parser.add_argument("--require-spoken", action="store_true",
+                        help="Require a voice request and a spoken decision on this observed playback attempt.")
     parser.add_argument("--diagnose", action="store_true",
                         help="Run without an independent expected rank and preserve the failure stage.")
     parser.add_argument("--series")
@@ -450,6 +457,8 @@ def main():
         parser.error("Playback jobs require an operator-approved fixture and expected episode and rank.")
     if args.job == "session-media-setup" and not args.approve_app_session_media:
         parser.error("Session setup requires the user's explicit consent for native tools and installed-app access.")
+    if args.require_spoken and not (playback_job and args.observe):
+        parser.error("Spoken decision checks require --observe and a playback job.")
     if args.approve_named_playback and (not playback_job or args.observe):
         parser.error("Named playback approval applies only to a composer playback job.")
     if args.job in ("exact", "earliest-unwatched") and not re.fullmatch(
@@ -513,7 +522,7 @@ def main():
                     if report.get("finished") is True:
                         episode = tuple(args.expect_episode)
                         rank = tuple(args.expect_rank) if args.expect_rank else None
-                        failed = check_result(report, args.job, args.version, episode, rank)
+                        failed = check_result(report, args.job, args.version, episode, rank, args.require_spoken)
                         if (report.get("stream_click_accepted") is True or report.get("direct_dispatched") is True) and (
                                 report.get("episode_season"), report.get("episode_number")) == episode:
                             try:

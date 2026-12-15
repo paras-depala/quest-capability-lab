@@ -646,12 +646,16 @@ class PanelActivity : Activity() {
         if(session.allActionsPreauthorized&&!force.isChecked&&!reviewFirst)submit()
         else{
             val title=if(reviewFirst)"Confirm the recognised media request" else "Approve media navigation?"
-            val d=AlertDialog.Builder(this).setTitle(title)
+            val decisionStatus=label("Use the buttons to decide.",16f).apply{
+                setPadding(dp(22),dp(8),dp(22),dp(8))
+            }
+            val d=AlertDialog.Builder(this).setTitle(title).setView(decisionStatus)
                 .setMessage(summary+" The action is limited to the selected app and its supported media controls.")
                 .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
             submitDialog=d
             d.setOnDismissListener{voiceApprovals.stopFor(d);if(submitDialog===d)submitDialog=null}
-            voiceApprovals.show(d,summary,allowed,{d.dismiss()},speakFirst=true,markSpoken={spokenDecision=true})
+            voiceApprovals.show(d,summary,allowed,{d.dismiss()},speakFirst=true,
+                markSpoken={spokenDecision=true},display={decisionStatus.text=it})
         }
     }
     private fun requestSend(){

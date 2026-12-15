@@ -80,6 +80,18 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertTrue(observe(lambda i: i >= 6))
         self.assertFalse(observe(lambda i: i % 2 == 0))
 
+    def test_voice_job_requires_both_voice_events_on_the_same_successful_attempt(self):
+        def observed(**fields):
+            return check.check_result({**self.report, **fields}, "next-season", "0.12.13",
+                                      (2, 1), (2160, 48), require_spoken=True)
+        self.assertEqual("spoken-request-unverified", observed())
+        self.assertEqual("spoken-request-unverified", observed(spoken_approval=True))
+        self.assertEqual("spoken-approval-unverified", observed(spoken_request=True, spoken_approval=False))
+        self.assertEqual("spoken-approval-unverified", observed(spoken_request=True, spoken_approval=1))
+        self.assertEqual("verify-playback", observed(spoken_request=True, spoken_approval=True,
+                                                     playback_observed=False))
+        self.assertIsNone(observed(spoken_request=True, spoken_approval=True))
+
     def test_spoken_request_and_spoken_decision_are_separate(self):
         self.assertEqual({"spoken_request": True, "spoken_approval": False},
                          check.redacted({"spoken_request": True, "spoken_approval": False, "transcript": "private"}))
