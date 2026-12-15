@@ -123,4 +123,18 @@ class YouTubeUiTest {
         assertFalse(YouTubeUi(player).hasSelectedTitle("Another title"))
         assertFalse(YouTubeUi(player + Node(labels = listOf("Ad 1 of 2"))).hasSelectedTitle(title))
     }
+
+    @Test fun questCanRevealOnlyTheUnobstructedHiddenPlayer() {
+        val root = Node()
+        val wrapper = Node(parent = 0)
+        val player = Node(parent = 1, id = "com.google.android.apps.youtube.vr.oculus:id/player_ui_container",
+            labels = listOf("Video player"), clickable = true)
+        val hidden = listOf(root, wrapper, player)
+        assertEquals(2, YouTubeUi(hidden).hiddenPlayerReveal())
+        assertNull(YouTubeUi(hidden + Node(parent = 2, labels = listOf("Pause video"), clickable = true)).hiddenPlayerReveal())
+        assertNull(YouTubeUi(listOf(root, wrapper.copy(labels = listOf("Ad 1 of 2")), player)).hiddenPlayerReveal())
+        assertNull(YouTubeUi(listOf(root, wrapper, player.copy(parent = 0))).hiddenPlayerReveal())
+        assertNull(YouTubeUi(listOf(root, wrapper, player.copy(labels = listOf("Sign in")))).hiddenPlayerReveal())
+        assertNull(YouTubeUi(listOf(root, wrapper, player.copy(clickable = false))).hiddenPlayerReveal())
+    }
 }

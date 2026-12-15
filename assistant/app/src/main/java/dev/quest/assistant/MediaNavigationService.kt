@@ -61,7 +61,7 @@ class MediaNavigationService:AccessibilityService(){
         var waitUntil:Long=0L,var selectedTitle:String="",var launchAccepted:Boolean=false,
         var promptSeenAt:Long=0L,var promptCloseAt:Long=0L,var promptClosed:Boolean=false,
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
-        var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,
+        var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,var playerRevealRequested:Boolean=false,
         var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false,
         var stremio:StremioAttempt?=null
     )
@@ -947,11 +947,28 @@ class MediaNavigationService:AccessibilityService(){
                 val changed=fingerprint(nodes)!=t.fingerprint
                 val pausedControl=nodes.any{it.safe&&it.info.isEnabled&&it.labels.any(MediaRules::pauseButton)&&clickTarget(it,t.target)!=null}
                 val isYouTube=t.request.app==MediaApp.YOUTUBE
-                val titlePresent=if(isYouTube)youtubeUi(nodes).hasSelectedTitle(t.selectedTitle)
+                val youtube=if(isYouTube)youtubeUi(nodes) else null
+                val titlePresent=if(youtube!=null)youtube.hasSelectedTitle(t.selectedTitle)
                     else nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
                 if(changed&&pausedControl&&(!isYouTube||titlePresent)){
                     cancelTask("The requested result was selected and the player now exposes a Pause control. Playback appears to have started.",
                         MediaEvidence.PLAYER_CONTROL,PlaybackTarget(t.request.app,t.target,nodes.first().info.windowId));return
+                }
+                if(changed&&t.selected&&t.target=="com.google.android.apps.youtube.vr.oculus"&&
+                    !t.playerRevealRequested&&youtube?.hiddenPlayerReveal()!=null){
+                    val root=getRootInActiveWindow(0)
+                    if(root!=null&&root.packageName?.toString()==t.target&&root.windowId==nodes.first().info.windowId){
+                        val fresh=collect(root,t.target)
+                        val reveal=youtubeUi(fresh).hiddenPlayerReveal()
+                        if(reveal!=null){
+                            t.playerRevealRequested=true
+                            if(act(t,fresh[reveal].info,AccessibilityNodeInfo.ACTION_CLICK)){
+                                t.waitUntil=now+350
+                                t.status("Media navigation: checking the revealed player controls.")
+                            }
+                            return
+                        }
+                    }
                 }
                 if(t.stage==Stage.PLAYER&&changed){
                     val play=if(titlePresent)unique(nodes.filter{it.safe&&it.labels.any(MediaRules::playButton)},t) else null

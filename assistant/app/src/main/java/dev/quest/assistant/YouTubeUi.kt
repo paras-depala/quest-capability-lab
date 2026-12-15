@@ -141,6 +141,25 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         }
     }
 
+    // On Quest the hidden player is a single labelled action inside two empty wrappers.
+    fun hiddenPlayerReveal(): Int? {
+        if (nodes.size != 3) return null
+        val player = nodes.indices.singleOrNull { index ->
+            val node = nodes[index]
+            node.safe && node.clickable && !node.collection &&
+                resource(node.id) == "player_ui_container" &&
+                node.labels.map(::key).filter { it.isNotEmpty() }.toSet() == setOf("video player")
+        } ?: return null
+        val path = ancestors(player, nodes.size).toList()
+        return player.takeIf {
+            path.distinct().size == nodes.size && path.drop(1).all { index ->
+                val wrapper = nodes[index]
+                wrapper.safe && !wrapper.clickable && !wrapper.collection &&
+                    wrapper.labels.all { key(it).isEmpty() }
+            }
+        }
+    }
+
     private fun matchingTitle(request: MediaRequest, node: Node): String? =
         node.labels.asSequence().flatMap(::titleLines).firstOrNull { label ->
             MediaRules.matches(request, label) && !key(label).startsWith("search ")
