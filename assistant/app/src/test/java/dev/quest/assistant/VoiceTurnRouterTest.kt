@@ -47,6 +47,17 @@ class VoiceTurnRouterTest {
         assertTrue(VoiceTurnRouter.route(heard(phrase),false,true,false) is VoiceTurn.Ignored)
     }
 
+    @Test fun transcribedStremioNameKeepsTheEpisodeOnTheLocalRouteWithChatEnabled(){
+        val phrase = "Play example season 1 episode 6 in Stromio 2D."
+        val request = MediaRequest(MediaApp.STREMIO, "example", true, false,
+            EpisodeSelection.Exact(EpisodeNumber(1, 6)), stremio2DOnly = true)
+        assertEquals(VoiceTurn.Media(phrase, request),
+            VoiceTurnRouter.route(heard(phrase), false, false, true))
+        assertEquals(VoiceTurn.Media(phrase, request, reviewFirst = true),
+            VoiceTurnRouter.route(heard(phrase, .67f), false, false, true))
+        assertTrue(VoiceTurnRouter.route(heard(phrase), true, false, true) is VoiceTurn.Ignored)
+    }
+
     @Test fun blockedContextsDoNotSubmit(){
         assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),true,false,true) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),false,true,true) is VoiceTurn.Ignored)

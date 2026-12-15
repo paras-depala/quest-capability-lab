@@ -27,8 +27,12 @@ internal enum class PlaybackControl(val title:String,val visibleTitle:String) {
     fun opposite()=if(this==PAUSE)RESUME else PAUSE
 }
 internal object MediaRules{
-    private val commands=Regex("""^(?:please\s+)?(play|find|search\s+for)\s+(.+?)\s+(?:on|in)\s+(youtube|stremio(?:\s+2d)?|netflix)[.!]?$""",RegexOption.IGNORE_CASE)
-    private val search=Regex("""^(?:please\s+)?search\s+(youtube|stremio(?:\s+2d)?|netflix)\s+for\s+(.+?)[.!]?$""",RegexOption.IGNORE_CASE)
+    // Recognize speech variants only in the app slot. Titles and installed package labels stay literal.
+    private const val STREMIO_NAME = """(?:stremio|stromio|streamio)(?:\s+(?:2|two)\s*d)?"""
+    private const val APP_NAME = """(?:youtube|$STREMIO_NAME|netflix)"""
+    private val stremioName=Regex(STREMIO_NAME,RegexOption.IGNORE_CASE)
+    private val commands=Regex("""^(?:please\s+)?(play|find|search\s+for)\s+(.+?)\s+(?:on|in)\s+($APP_NAME)[.!?]?$""",RegexOption.IGNORE_CASE)
+    private val search=Regex("""^(?:please\s+)?search\s+($APP_NAME)\s+for\s+(.+?)[.!?]?$""",RegexOption.IGNORE_CASE)
     private val assistantPrefix=Regex("""^(?:hey\s+)?(?:quest\s+)?assistant[, :]?\s+""",RegexOption.IGNORE_CASE)
     private val topic=Regex("""^(?:a\s+)?(?:video|film|movie)\s+about\s+(?:the\s+)?(.+)$""",RegexOption.IGNORE_CASE)
     fun normalized(s:String)=s.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+""")," ").trim()
@@ -41,8 +45,9 @@ internal object MediaRules{
         if(first==null&&second==null)return null
         val verb=first?.groupValues?.get(1)?.lowercase(Locale.ROOT)?:"search"
         val appName=first?.groupValues?.get(3)?:second!!.groupValues[1]
-        val stremio2D=normalized(appName)=="stremio 2d"
-        val app=if(stremio2D)MediaApp.STREMIO else MediaApp.entries.firstOrNull{it.title.equals(appName,true)}?:return null
+        val app=if(stremioName.matches(appName))MediaApp.STREMIO
+            else MediaApp.entries.firstOrNull{it.title.equals(appName,true)}?:return null
+        val stremio2D=app==MediaApp.STREMIO&&appName.endsWith("d",ignoreCase=true)
         val raw=(first?.groupValues?.get(2)?:second!!.groupValues[2]).trim()
         val about=if(app==MediaApp.YOUTUBE)topic.matchEntire(raw) else null
         val query=(about?.groupValues?.get(1)?:raw).trim().trim('"').trim()
@@ -50,6 +55,8 @@ internal object MediaRules{
         // Do not interpret compound tasks or account/payment commands as media titles.
         if(Regex("""\b(?:then|and then|after that)\b""",RegexOption.IGNORE_CASE).containsMatchIn(query))return null
         if(app==MediaApp.STREMIO&&verb=="play"){
+            if(normalized(query) in setOf("next episode","the next episode"))
+                return MediaRequest(app,"",true,false,EpisodeSelection.Next,stremio2D)
             val (title,episode)=StremioEpisodeRules.parseTitle(query)
             return MediaRequest(app,title,play=true,topic=false,episode=episode,stremio2DOnly=stremio2D)
         }

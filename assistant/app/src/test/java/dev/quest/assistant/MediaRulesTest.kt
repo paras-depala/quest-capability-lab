@@ -9,6 +9,20 @@ class MediaRulesTest{
         assertEquals(MediaRequest(MediaApp.STREMIO,"Breaking Bad",true,false,EpisodeSelection.EarliestUnwatched),MediaRules.parse("Play Breaking Bad on Stremio"))
         assertEquals(MediaRequest(MediaApp.YOUTUBE,"solar system",false,false),MediaRules.parse("Search YouTube for solar system"))
     }
+    @Test fun spokenStremioAliasesAreScopedToTheAppName(){
+        val episode = MediaRules.parse("Play Example season 1 episode 6 in Stremio 2D")!!
+        for (name in listOf("Stromio 2D", "Streamio two D", "Stremio 2 D")) {
+            assertEquals(episode, MediaRules.parse("Play Example season one episode six in $name."))
+            val search = MediaRules.parse("Search $name for Stromio Stories")!!
+            assertEquals(MediaRequest(MediaApp.STREMIO, "Stromio Stories", false, false, stremio2DOnly = true), search)
+            assertEquals(EpisodeSelection.Next, MediaRules.parse("Play the next episode on $name")?.episode)
+        }
+        assertEquals(MediaRules.parse("Play Example on Stremio"), MediaRules.parse("Play Example on Stromio"))
+        assertEquals("Stromio", MediaRules.parse("Play Stromio on YouTube")?.query)
+        assertNull(MediaRules.parse("Do not play Example on Stromio 2D"))
+        assertNull(MediaRules.parse("Play Example then launch another app in Stromio 2D"))
+        assertNull(MediaRules.parse("Play Example on Stromio Player"))
+    }
     @Test fun rejectsUnsupportedAndCompoundRequests(){
         assertNull(MediaRules.parse("Play a game in Settings"))
         assertNull(MediaRules.parse("Play foo then buy something on YouTube"))

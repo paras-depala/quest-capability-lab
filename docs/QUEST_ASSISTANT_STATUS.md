@@ -2,6 +2,10 @@
 
 Updated 2026-12-15. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.19 Recognize Stremio speech variants
+
+**MEDIA-02 and VOICE-01 IMPLEMENTED.** On v0.12.18, a transcribed app name fell through to general chat and the generic installed-app launcher. It opened Stremio without attempting the episode. The shared composer and foreground voice parser now recognizes Stromio and Streamio in the app position, including spoken variants of 2D. It preserves the title, season, episode and 2D restriction. Uncertain voice input still requires review. Regression coverage includes chat-enabled routing, negation, unsupported apps, compound commands, search and Next. The next check is the signed candidate's normal episode approval dialog using the original wording, without retaining private chat content.
+
 ## v0.12.18 Reveal YouTube player controls for verification
 
 **MEDIA-01 partial device evidence on v0.12.17.** After USB recovered, the ordinary approved composer request opened the matching YouTube result. The assistant explicitly reported that it opened the result and could not verify the player. Android reported an active YouTube audio player but did not expose a media-session position advancing. The hidden player's accessibility tree consisted of two empty wrappers and one clickable `player_ui_container` labelled **Video player**. Focusing this control with Tab did not reveal controls. Activating the verified focused node once revealed the matching title, Pause and seek controls, with no visible ad marker. This was a separate PC diagnostic, not an assistant playback verification.
