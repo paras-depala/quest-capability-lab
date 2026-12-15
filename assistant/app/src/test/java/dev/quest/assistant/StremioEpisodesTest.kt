@@ -32,6 +32,18 @@ class StremioEpisodesTest {
         assertNull(MediaRules.parse("Don't play Breaking Bad season 1 episode 1 in Stremio 2D"))
     }
 
+    @Test fun liveCatalogueRedirectMustKeepTheSameSeriesOnTheExactHttpsHost() {
+        val path = "/meta/series/tt1234567.json"
+        val live = "https://cinemeta-live.strem.io"
+        assertTrue(StremioCatalog.liveMetadataRedirect(path, live + path))
+        assertFalse(StremioCatalog.liveMetadataRedirect(path, null))
+        assertFalse(StremioCatalog.liveMetadataRedirect(path, live + "/meta/series/tt7654321.json"))
+        assertFalse(StremioCatalog.liveMetadataRedirect(path, "$live.example.com$path"))
+        assertFalse(StremioCatalog.liveMetadataRedirect(path, "http://cinemeta-live.strem.io$path"))
+        assertFalse(StremioCatalog.liveMetadataRedirect(path, "$live$path?extra=1"))
+        assertFalse(StremioCatalog.liveMetadataRedirect("/catalog/search", "$live/catalog/search"))
+    }
+
     @Test fun sameNameSeriesNeedUniqueReleasedEpisodeEvidence() {
         val ids = listOf("tt1111111", "tt2222222", "tt3333333")
         val number = EpisodeNumber(3, 2)

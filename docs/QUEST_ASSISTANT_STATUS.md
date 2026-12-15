@@ -2,9 +2,15 @@
 
 Updated 2026-12-15. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.21 Stremio live metadata
+
+The same-title lookup on v0.12.20 encountered a catalogue transport limitation. Five of the six public metadata records returned HTTP 307 with the same series path on cinemeta-live.strem.io. The PC followed those redirects while Android disabled all redirects. This candidate supports one 307 response to the exact HTTPS live metadata URL for the requested series ID. Other hosts, paths, queries and further redirects remain rejected.
+
 ## v0.12.20 Joined 2D names and duplicate series
 
-**MEDIA-02 and VOICE-01 IMPLEMENTED.** On v0.12.19 a joined, phonetically transcribed app name still fell through to general chat. The latest execution record showed only app discovery and launch. The last episode report predated the request. The new parser accepts joined 2D suffixes and requires explicit review for close phonetic variants with an exact episode. A public catalogue check also found six same-title series entries. Two returned series records, only one listed the requested episode, and four returned HTTP 200 with empty JSON objects. For an exact episode, the resolver checks up to eight same-title entries, stops on cancellation, and rejects conflicting or malformed results. The next check is the signed build and a normal composer test on the Quest.
+**MEDIA-02 and VOICE-01 IMPLEMENTED.** On v0.12.19 a joined, phonetically transcribed app name still fell through to general chat. The latest execution record showed only app discovery and launch. The last episode report predated the request. The new parser accepts joined 2D suffixes and requires explicit review for close phonetic variants with an exact episode. A public catalogue check also found six same-title series entries. Two returned series records, only one listed the requested episode, and four returned HTTP 200 with empty JSON objects after redirects. For an exact episode, the resolver checks up to eight same-title entries, stops on cancellation, and rejects conflicting or malformed results.
+
+**CI_PASS and install-over verified.** Commit `0a9da77d97bf910939ba5ba733d6fde85fc6a14c` passed 118 Android tests, lint, native preflight, packaging and signing. All six host checks passed. ADB verified the v0.12.19 installation before updating and matched v0.12.20 SHA-256 `4f7ce54b659966aad09f698832b848289f978055d49b541e3ead4017dbe48512` afterwards. The original wording produced the expected local review on the Quest. Approval generated a fresh exact episode report which stopped at `catalogue-unavailable` before opening Stremio. [Build 49537045737](https://github.com/paras-depala/quest-capability-lab/actions/runs/49537045737) · [APK 16879010557](https://github.com/paras-depala/quest-capability-lab/actions/runs/49537045737/artifacts/16879010557)
 
 ## v0.12.19 Recognize Stremio speech variants
 

@@ -78,14 +78,25 @@ internal object StremioCatalog {
         return StremioSeries(seriesId, title, episodes)
     }
 
-    private fun fetch(path: String): JSONObject {
-        val connection = URL("https://v3-cinemeta.strem.io"+path).openConnection() as HttpsURLConnection
+    private const val CATALOGUE = "https://v3-cinemeta.strem.io"
+    private const val LIVE = "https://cinemeta-live.strem.io"
+
+    internal fun liveMetadataRedirect(path: String, location: String?): Boolean =
+        path.matches(Regex("""/meta/series/tt[0-9]{6,12}\.json""")) && location == LIVE + path
+
+    private fun fetch(path: String, origin: String = CATALOGUE): JSONObject {
+        val connection = URL(origin + path).openConnection() as HttpsURLConnection
         return try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 5_000
             connection.readTimeout = 6_000
             connection.setRequestProperty("Accept", "application/json")
-            check(connection.responseCode == 200)
+            val status = connection.responseCode
+            if (status == 307 && origin == CATALOGUE &&
+                liveMetadataRedirect(path, connection.getHeaderField("Location"))) {
+                return fetch(path, LIVE)
+            }
+            check(status == 200)
             val content = connection.inputStream.use { input ->
                 input.readNBytes(1_500_001).also { check(it.size <= 1_500_000) }
             }
