@@ -110,13 +110,30 @@ class Quest:
             time.sleep(1.0)
         raise Blocked("device-playback-unverified")
 
-    def require_panel_focus(self):
+    def panel_focus(self):
         state = self.call("shell", "dumpsys", "window", "displays", stage="assistant-focus")
-        main_display = re.split(r"^\s*Display: mDisplayId=", state, flags=re.M)
-        if not any(block.startswith("0\n") and re.search(
-                r"^\s*mCurrentFocus=Window\{[^\n]+\bdev\.quest\.assistant/\S*PanelActivity\b", block, re.M)
-                   for block in main_display):
+        displays = re.split(r"^\s*Display: mDisplayId=", state, flags=re.M)
+        main_display = next((block for block in displays if block.startswith("0\n")), "")
+        focus = re.search(r"^\s*mCurrentFocus=Window\{([0-9a-f]+) [^\n]+"
+                          r"\bdev\.quest\.assistant/\S*PanelActivity\b", main_display, re.M)
+        return focus.group(1) if focus is not None else None
+
+    def require_panel_focus(self):
+        window = self.panel_focus()
+        if window is None:
             raise Blocked("assistant-focus")
+        return window
+
+    def require_panel_touch(self):
+        window = self.require_panel_focus()
+        state = self.call("shell", "dumpsys", "input", stage="assistant-input-window")
+        config = re.search(r"^\s*\d+: name='" + re.escape(window) +
+                           r" dev\.quest\.assistant/[^']*PanelActivity', [^\n]*?"
+                           r"\bdisplayId=0, inputConfig=([^,\n]+)", state, re.M)
+        if config is None:
+            raise Blocked("assistant-input-window-unavailable")
+        if re.search(r"\b(?:NOT_VISIBLE|NOT_TOUCHABLE|PAUSE_DISPATCHING)\b", config.group(1)):
+            raise Blocked("assistant-panel-not-touchable")
 
     def panel_nodes(self):
         self.require_panel_focus()
@@ -146,15 +163,23 @@ class Quest:
         left, top, right, bottom = map(int, match.groups())
         if right <= left or bottom <= top:
             raise Blocked("assistant-control-bounds")
-        self.require_panel_focus()
+        self.require_panel_touch()
         self.call("shell", "input", "-d", "0", "tap", str((left + right)//2),
                   str((top + bottom)//2), stage="assistant-input")
 
     def launch_panel(self):
-        launch = self.call("shell", "am", "start", "-W", "--activity-single-top", "-n", PANEL,
-                           stage="assistant-launch")
+        if self.panel_focus() is not None:
+            return
+        launch = self.call("shell", "am", "start", "-a", "android.intent.action.MAIN",
+                           "-c", "android.intent.category.LAUNCHER", "--activity-single-top",
+                           "-n", PANEL, stage="assistant-launch")
         if "Error:" in launch:
             raise Blocked("assistant-launch")
+        for _ in range(8):
+            if self.panel_focus() is not None:
+                return
+            time.sleep(0.5)
+        raise Blocked("assistant-launch-not-foreground")
 
     @staticmethod
     def permissions_visible(nodes):
@@ -358,6 +383,7 @@ def main():
         evidence["installed_candidate_verified"] = True
         if args.job == "panel-readiness":
             quest.open_panel()
+            quest.require_panel_touch()
         if args.job == "session-media-setup":
             quest.configure_media_session()
             evidence["native_tools_selected"] = True

@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 
@@ -60,8 +61,6 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertFalse(check.stremio_session_playing(session + "\n" + session))
 
     def test_named_approval_rejects_another_episode_in_the_same_dialog(self):
-        import unittest.mock
-
         quest = check.Quest("adb", "quest")
         expected = "Play Example season 1 episode 1 in Stremio?"
         suffix = " The action is limited to the selected app and its supported media controls."
@@ -70,12 +69,33 @@ class StremioDeviceReportTest(unittest.TestCase):
                                       "text": expected.replace("episode 1", "episode 2") + suffix})
         button = ET.Element("node", {"resource-id": "android:id/button1", "enabled": "true",
                                      "clickable": "true", "text": "APPROVE"})
-        with unittest.mock.patch.object(quest, "read_report", return_value={}), \
-                unittest.mock.patch.object(quest, "panel_nodes", return_value=[title, message, button]), \
-                unittest.mock.patch.object(quest, "tap_control") as tap:
+        with mock.patch.object(quest, "read_report", return_value={}), \
+                mock.patch.object(quest, "panel_nodes", return_value=[title, message, button]), \
+                mock.patch.object(quest, "tap_control") as tap:
             with self.assertRaisesRegex(check.Blocked, "unexpected-media-approval"):
                 quest.approve_named_playback(expected, None)
             tap.assert_not_called()
             message.set("text", expected + suffix)
             self.assertTrue(quest.approve_named_playback(expected, None))
             tap.assert_called_once_with(button)
+
+    def test_tap_checks_the_input_config_of_the_focused_window(self):
+        quest = check.Quest("adb", "quest")
+        button = ET.Element("node", {"bounds": "[4,6][16,20]"})
+        component = "dev.quest.assistant/dev.quest.assistant.PanelActivity"
+        displays = f"Display: mDisplayId=0\n  mCurrentFocus=Window{{a123 u0 {component}}}\n"
+        hidden_background = f"  1: name='b456 {component}', id=3, displayId=0, inputConfig=NOT_VISIBLE, alpha=0\n"
+        foreground = f"  0: name='a123 {component}', id=2, displayId=0, inputConfig=0, alpha=1\n"
+
+        for failure, input_state in [
+            ("assistant-panel-not-touchable", foreground.replace("inputConfig=0", "inputConfig=NOT_VISIBLE")),
+            ("assistant-input-window-unavailable", hidden_background),
+        ]:
+            with self.subTest(failure=failure), mock.patch.object(quest, "call", side_effect=[displays, input_state]) as call:
+                with self.assertRaisesRegex(check.Blocked, failure):
+                    quest.tap_control(button)
+                self.assertEqual(2, call.call_count)
+
+        with mock.patch.object(quest, "call", side_effect=[displays, hidden_background + foreground, ""]) as call:
+            quest.tap_control(button)
+        self.assertEqual(("shell", "input", "-d", "0", "tap", "10", "13"), call.call_args.args)
