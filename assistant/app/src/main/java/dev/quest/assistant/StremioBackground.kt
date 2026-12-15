@@ -61,7 +61,7 @@ internal object StremioBackground {
     class Choice(val uri: String, val rank: StremioEpisodeRules.StreamRank,
                  val comparison: StremioEpisodeRules.StreamComparison, val count: Int)
     class Result(val status: String, val choice: Choice? = null)
-    private class Candidate(val payload: JSONObject?, val rank: StremioEpisodeRules.StreamRank)
+    private class Candidate(val payload: JSONObject?, val rank: StremioEpisodeRules.StreamRank, val host: String = "")
 
     fun resolve(links: List<String>, series: String, episode: EpisodeNumber,
                 cancelled: () -> Boolean, fetch: (String) -> JSONObject): Result {
@@ -104,7 +104,7 @@ internal object StremioBackground {
                     val prior = candidates[id]
                     if (prior != null && prior.rank.resolution != rank.resolution) return Result("inconsistent")
                     if (prior == null || (rank.seeds ?: -1) > (prior.rank.seeds ?: -1))
-                        candidates[id] = Candidate(payload, rank)
+                        candidates[id] = Candidate(payload, rank, URI(link).host)
                 }
             }
             if (cancelled()) return Result("cancelled")
@@ -112,13 +112,14 @@ internal object StremioBackground {
             val comparison = StremioEpisodeRules.compareStreams(all.map { it.rank })
             val winner = comparison.winner ?: return Result(if (all.isEmpty()) "empty" else "ambiguous")
             val best = all[winner]
-            return Result("ranked", Choice(player(best.payload ?: return Result("unsupported")), best.rank, comparison, all.size))
+            return Result("ranked", Choice(player(best.payload ?: return Result("unsupported"), best.host, series, video), best.rank, comparison, all.size))
         } catch (_: Exception) {
             return Result(if (cancelled()) "cancelled" else "unavailable")
         }
     }
 
-    private fun player(stream: JSONObject): String {
+    private fun player(stream: JSONObject, host: String, series: String, video: String): String {
+        require(host in hosts)
         val bytes = ByteArrayOutputStream()
         val deflater = Deflater(Deflater.NO_COMPRESSION)
         try {
@@ -126,6 +127,9 @@ internal object StremioBackground {
         } finally {
             deflater.end()
         }
-        return "stremio:///player/" + URLEncoder.encode(Base64.getEncoder().encodeToString(bytes.toByteArray()), "UTF-8")
+        // Stremio's contextual route fetches episode metadata. Keep configured paths off the intent.
+        val parts = listOf(Base64.getEncoder().encodeToString(bytes.toByteArray()), "https://$host/manifest.json",
+            "https://v3-cinemeta.strem.io/manifest.json", "series", series, video)
+        return "stremio:///player/" + parts.joinToString("/") { URLEncoder.encode(it, "UTF-8") }
     }
 }

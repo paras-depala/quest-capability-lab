@@ -46,6 +46,10 @@ internal class StremioPlaybackCheck(
     var streamClickAttempted = false
     var streamClickAccepted = false
     var selectedRank: StremioEpisodeRules.StreamRank? = null
+    var revealAttempts = 0
+    var revealAccepted = false
+    var playerClock = false
+    var clockAdvanced = false
     var playerControls = false
     var playbackObserved = false
 
@@ -103,6 +107,10 @@ internal class StremioPlaybackCheck(
         .put("stream_click_accepted", streamClickAccepted)
         .put("selected_resolution", selectedRank?.resolution)
         .put("selected_seed_count", selectedRank?.seeds)
+        .put("player_reveals", revealAttempts)
+        .put("player_reveal_accepted", revealAccepted)
+        .put("player_clock_seen", playerClock)
+        .put("player_clock_advanced", clockAdvanced)
         .put("player_controls_seen", playerControls)
         .put("playback_observed", playbackObserved)
 }

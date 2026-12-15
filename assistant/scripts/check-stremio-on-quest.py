@@ -24,13 +24,13 @@ NUMBER_FIELDS = (
     "selected_resolution", "selected_seed_count",
     "highest_reported_resolution", "candidates_at_highest_resolution",
     "missing_seed_counts_at_highest_resolution", "highest_reported_seed_count",
-    "ties_at_highest_reported_seed_count",
+    "ties_at_highest_reported_seed_count", "player_reveals",
 )
 FLAG_FIELDS = (
     "active_window_seen", "episode_confirmed", "stream_container_seen",
     "quality_seen", "seed_counts_seen", "unique_ranked_stream_seen",
     "stream_click_attempted", "stream_click_accepted", "player_controls_seen",
-    "playback_observed", "direct_dispatched",
+    "playback_observed", "direct_dispatched", "player_clock_seen", "player_clock_advanced", "player_reveal_accepted",
 )
 STAGES = {
     "catalogue", "catalogue-ambiguous", "catalogue-missing", "catalogue-unavailable",

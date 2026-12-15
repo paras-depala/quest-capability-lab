@@ -56,7 +56,9 @@ class StremioBackgroundTest {
         assertEquals(3, choice.count)
         assertEquals(StremioEpisodeRules.StreamRank(12,2160), choice.rank)
         assertTrue(choice.uri.startsWith("stremio:///player/"))
-        val encoded = URLDecoder.decode(choice.uri.removePrefix("stremio:///player/"), "UTF-8")
+        val parts = choice.uri.removePrefix("stremio:///player/").split("/").map { URLDecoder.decode(it,"UTF-8") }
+        assertEquals(listOf(second,"https://v3-cinemeta.strem.io/manifest.json","series","tt1234567","tt1234567:2:1"),parts.drop(1))
+        val encoded = parts.first()
         val payload = JSONObject(InflaterInputStream(ByteArrayInputStream(Base64.getDecoder().decode(encoded)))
             .bufferedReader().use { it.readText() })
         assertEquals(2, payload.length())

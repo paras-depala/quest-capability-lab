@@ -70,6 +70,7 @@ class MediaNavigationService:AccessibilityService(){
         var season:Int=episode?.number?.season ?: series.episodes.first().number.season,
         val watched:MutableMap<EpisodeNumber,StremioEpisodeRules.WatchStatus> = mutableMapOf(),
         var clickedEpisode:Boolean=false,var observed:StremioEpisodeCursor?=null,
+        val player:StremioPlayer=StremioPlayer(),
         var chosenStream:StremioEpisodeRules.StreamRank?=null,
         var streamScan:StremioStreamScan?=null,var scrollContainer:AccessibilityNodeInfo?=null,
         var episodeWindow:Int?=null,var streamScanStarted:Long=0L,var streamScrollPendingAt:Long=0L,
@@ -531,15 +532,35 @@ class MediaNavigationService:AccessibilityService(){
                 .mapNotNull{clickTarget(it,t.target)}.distinct().singleOrNull()
             val playerEvidence=hasPlayerEvidence(nodes)
             check.playerControls=check.playerControls||pause!=null||playerEvidence
-            if(check.directDispatched&&episode!=null){
-                val labels=nodes.filter{it.safe}.flatMap{it.labels}
-                val numbers=labels.mapNotNull(StremioEpisodeRules::episodeNumber).toSet()
-                check.episodeConfirmed=numbers==setOf(episode.number)&&labels.any{
-                    MediaRules.normalized(it).contains(MediaRules.normalized(run.series.title))
+            val root=nodes.first().info
+            val labels=nodes.filter{it.safe&&!it.info.isEditable}.flatMap{it.labels}
+            val clock=StremioPlayer.clock(labels)
+            val advancing=clock!=null&&run.player.advancing(root.windowId,clock,now)
+            check.playerClock=check.playerClock||clock!=null
+            check.clockAdvanced=check.clockAdvanced||advancing
+            val identified=episode!=null&&StremioPlayer.matches(labels,run.series,episode)
+            if(check.directDispatched&&identified)check.episodeConfirmed=true
+            // Only reveal the blank, noninteractive player after our own approved selection.
+            // Re-read the active window before the single Up key. Never send a centre/seek key.
+            fun hidden(tree:List<Node>)=tree.size in 1..8&&tree.all{
+                it.safe&&it.labels.isEmpty()&&!it.info.isClickable&&!it.info.isEditable&&!it.info.isFocusable
+            }
+            if(t.target=="com.stremio.twod"&&run.chosenStream!=null&&
+                (check.directDispatched||check.streamClickAccepted)&&run.player.mayReveal(now,t.stageAt,hidden(nodes))){
+                val active=getRootInActiveWindow(0)
+                if(active!=null&&active.packageName?.toString()==t.target&&active.windowId==root.windowId&&
+                    hidden(collect(active,t.target))&&guard(t,active)){
+                    run.player.revealed(now)
+                    check.revealAttempts=run.player.reveals
+                    t.actions++
+                    val accepted=performGlobalAction(GLOBAL_ACTION_DPAD_UP)
+                    check.revealAccepted=check.revealAccepted||accepted
+                    if(accepted)t.waitUntil=now+300
+                    return
                 }
             }
-            if(pause!=null&&playerEvidence&&fingerprint(nodes)!=t.fingerprint&&
-                (!check.directDispatched||check.episodeConfirmed)){
+            val pauseObserved=pause!=null&&playerEvidence&&fingerprint(nodes)!=t.fingerprint
+            if((advancing||pauseObserved)&&(!check.directDispatched||identified)){
                 run.observed=StremioEpisodeCursor(run.series.id,run.series.title,requireNotNull(episode).number)
                 check.playbackObserved=true
                 check.stopAt="playback-observed"
@@ -551,8 +572,10 @@ class MediaNavigationService:AccessibilityService(){
                 cancelTask("Stremio is playing "+run.series.title+" "+requireNotNull(episode).number.label+
                     " using the highest-ranked "+comparison+" stream with the reported metadata ("+specs+")."+disclosure,
                     MediaEvidence.PLAYER_CONTROL,
-                    PlaybackTarget(MediaApp.STREMIO,t.target,pause.windowId))
-            }else if(now-t.stageAt>20_000L)cancelTask(if(check.directDispatched)
+                    PlaybackTarget(MediaApp.STREMIO,t.target,root.windowId))
+            }else if(now-t.stageAt>20_000L)cancelTask(if(check.clockAdvanced)
+                "Stremio's playback timer advanced, but I couldn't verify the episode."
+                else if(check.directDispatched)
                 "I sent the selected stream directly to Stremio. I could not verify playback of the episode."
                 else "Stremio accepted the stream selection. Playback remains unverified.")
             return
