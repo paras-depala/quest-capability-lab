@@ -635,7 +635,7 @@ class PanelActivity : Activity() {
             }
             null -> "Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"?"
         }
-        approveMedia(summary,reviewFirst,submit)
+        approveMedia(summary,reviewFirst||request.confirmAppName,submit)
     }
     private fun approveMedia(summary:String,reviewFirst:Boolean=false,action:()->Unit){
         val epoch=session.nativePermissionEpoch

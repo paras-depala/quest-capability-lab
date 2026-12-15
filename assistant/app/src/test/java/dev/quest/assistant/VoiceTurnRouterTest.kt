@@ -58,6 +58,22 @@ class VoiceTurnRouterTest {
         assertTrue(VoiceTurnRouter.route(heard(phrase), true, false, true) is VoiceTurn.Ignored)
     }
 
+    @Test fun compressedPhoneticAppNameStillRoutesToAnEpisodeForReview(){
+        val words = "Play Example Season 3 Episode 2 in StramuO2D."
+        val request = MediaRequest(MediaApp.STREMIO, "Example", true, false,
+            EpisodeSelection.Exact(EpisodeNumber(3, 2)), stremio2DOnly = true, confirmAppName = true)
+        assertEquals(VoiceTurn.Media(words, request), VoiceTurnRouter.route(heard(words), false, false, true))
+        assertEquals(VoiceTurn.Media(words, request, reviewFirst = true),
+            VoiceTurnRouter.route(heard(words, .67f), false, false, true))
+        assertEquals(request.copy(confirmAppName = false), MediaRules.parse(words.replace("StramuO2D", "Stremio2D")))
+        assertNull(MediaRules.parse("Play Example in StramuO2D"))
+        assertNull(MediaRules.parse("Play Example S03E02 in StramuO"))
+        assertNull(MediaRules.parse("Play Example S03E02 in Other2D"))
+        assertNull(MediaRules.parse("Play the next episode in StramuO2D"))
+        assertNull(MediaRules.parse("Don't play Example S03E02 in StramuO2D"))
+        assertNull(MediaRules.parse("Play buy subscription S03E02 in StramuO2D"))
+    }
+
     @Test fun blockedContextsDoNotSubmit(){
         assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),true,false,true) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(heard("Tell me a story"),false,true,true) is VoiceTurn.Ignored)

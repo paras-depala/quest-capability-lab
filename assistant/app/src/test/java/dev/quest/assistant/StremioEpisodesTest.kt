@@ -32,6 +32,35 @@ class StremioEpisodesTest {
         assertNull(MediaRules.parse("Don't play Breaking Bad season 1 episode 1 in Stremio 2D"))
     }
 
+    @Test fun sameNameSeriesNeedUniqueReleasedEpisodeEvidence() {
+        val ids = listOf("tt1111111", "tt2222222", "tt3333333")
+        val number = EpisodeNumber(3, 2)
+        fun record(id: String, season: Int) = JSONObject().put("meta", JSONObject()
+            .put("id", id).put("name", "Example").put("type", "series")
+            .put("videos", org.json.JSONArray().put(JSONObject().put("id", "$id:$season:2")
+                .put("season", season).put("episode", 2))))
+        val found = StremioCatalog.resolve("Example", ids, number, { false }) { id ->
+            when (id) {
+                ids[0] -> record(id, 1)
+                ids[1] -> JSONObject()
+                else -> record(id, 3)
+            }
+        }
+        assertEquals(ids.last(), (found as StremioCatalog.Match.Found).series.id)
+        assertEquals(StremioCatalog.Match.Ambiguous,
+            StremioCatalog.resolve("Example", ids, number, { false }) { record(it, 3) })
+        assertEquals(StremioCatalog.Match.Ambiguous,
+            StremioCatalog.resolve("Example", ids, null, { false }) { error("No episode specified") })
+        assertEquals(StremioCatalog.Match.Unavailable,
+            StremioCatalog.resolve("Example", ids, number, { false }) {
+                if (it == ids.first()) record(it, 3) else JSONObject().put("error", true)
+            })
+        var reads = 0
+        assertEquals(StremioCatalog.Match.Unavailable,
+            StremioCatalog.resolve("Example", ids, number, { reads > 0 }) { reads++; record(it, 3) })
+        assertEquals(1, reads)
+    }
+
     @Test fun playbackCheckKeepsDispatchAndObservedPlaybackSeparate() {
         val check=StremioPlaybackCheck("com.stremio.twod","2.1.5")
         check.link="dispatched"

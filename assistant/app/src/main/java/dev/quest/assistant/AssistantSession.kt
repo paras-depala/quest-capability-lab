@@ -689,7 +689,7 @@ internal object AssistantSession {
             val match=if(selection==EpisodeSelection.Next){
                 StremioCatalog.get(requireNotNull(cursor).seriesId)?.let{StremioCatalog.Match.Found(it)}
                     ?:StremioCatalog.Match.Unavailable
-            }else StremioCatalog.find(request.query)
+            }else StremioCatalog.find(request.query,(selection as? EpisodeSelection.Exact)?.number,lookup::get)
             ui.post{
                 if(lookup.get()||episodeLookup!==lookup||operation!=token)return@post
                 episodeLookup=null

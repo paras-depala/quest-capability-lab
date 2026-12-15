@@ -16,7 +16,7 @@ internal object StremioCatalog {
         data object Unavailable : Match
     }
 
-    fun find(title: String): Match {
+    fun find(title: String, episode: EpisodeNumber?, cancelled: () -> Boolean): Match {
         if (title.length !in 2..160 || title.any(Char::isISOControl)) return Match.Missing
         val query = URLEncoder.encode(title, StandardCharsets.UTF_8).replace("+", "%20")
         return try {
@@ -26,14 +26,31 @@ internal object StremioCatalog {
                 row.optString("id").takeIf { StremioEpisodeRules.validId(it) && row.optString("type") == "series" &&
                     MediaRules.normalized(row.optString("name")) == MediaRules.normalized(title) }
             }.distinct()
-            when (ids.size) {
-                0 -> Match.Missing
-                1 -> get(ids.single())?.let { Match.Found(it) } ?: Match.Unavailable
-                else -> Match.Ambiguous
-            }
+            resolve(title, ids, episode, cancelled) { id -> fetch("/meta/series/$id.json") }
         } catch (_: Exception) {
             Match.Unavailable
         }
+    }
+
+    internal fun resolve(title: String, ids: List<String>, episode: EpisodeNumber?,
+                         cancelled: () -> Boolean, metadata: (String) -> JSONObject): Match {
+        if (ids.isEmpty()) return Match.Missing
+        if (ids.size > 8 || (ids.size > 1 && episode == null)) return Match.Ambiguous
+        val now = Instant.now()
+        var match: StremioSeries? = null
+        for (id in ids) {
+            if (cancelled()) return Match.Unavailable
+            val response = metadata(id)
+            // Cinemeta returns HTTP 200 with {} for search entries without a series record.
+            if (response.length() == 0) continue
+            val meta = response.optJSONObject("meta") ?: return Match.Unavailable
+            val series = parse(id, meta, now) ?: return Match.Unavailable
+            if (MediaRules.normalized(series.title) != MediaRules.normalized(title)) return Match.Unavailable
+            if (ids.size > 1 && series.episodes.none { it.number == episode }) continue
+            if (match != null) return Match.Ambiguous
+            match = series
+        }
+        return match?.let { Match.Found(it) } ?: if (ids.size > 1) Match.Ambiguous else Match.Unavailable
     }
 
     fun get(id: String): StremioSeries? {
