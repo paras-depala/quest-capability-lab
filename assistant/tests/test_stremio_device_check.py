@@ -63,6 +63,23 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertFalse(check.stremio_audio("u/pid:1234/456 state:started", "123"))
         self.assertFalse(check.stremio_audio("uid:123 state:paused", "123"))
 
+    @mock.patch.object(check.time, "sleep")
+    def test_independent_player_handles_delayed_start_without_mixing_audio_samples(self, _sleep):
+        quest = check.Quest("adb", "quest")
+        layer = "SurfaceView[com.stremio.twod/.Player]#123"
+        def observe(enabled):
+            calls = ["package:com.stremio.twod uid:123"]
+            for i in range(12):
+                calls.extend(["u/pid:123/456 state:started" if enabled(i) else "",
+                              layer, f"0 {(i+1)*500000000} 0"])
+            evidence = {}
+            with mock.patch.object(quest, "call", side_effect=calls):
+                ok = quest.independent_player(evidence)
+            self.assertEqual({"audio_started": True, "video_timing_seen": True, "video_advanced": True}, evidence)
+            return ok
+        self.assertTrue(observe(lambda i: i >= 6))
+        self.assertFalse(observe(lambda i: i % 2 == 0))
+
     def test_output_allowlist_omits_unrecognized_fields_and_values(self):
         info = check.redacted({**self.report, "attempt": "internal ID", "title": "private title",
                                "last_stage": "raw UI label", "stream_scan": "raw UI label"})

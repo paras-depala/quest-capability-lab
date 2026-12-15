@@ -110,7 +110,7 @@ class Quest:
             time.sleep(1.0)
         raise Blocked("device-playback-unverified")
 
-    def independent_player(self):
+    def independent_player(self, evidence=None):
         """Observe only package-bound audio and frame timing. Never read pixels or media titles."""
         packages = self.call("shell", "cmd", "package", "list", "packages", "-U", STREMIO,
                              stage="stremio-uid")
@@ -118,18 +118,31 @@ class Quest:
         if not uid:
             return False
         last = {}
-        for _ in range(4):
+        audio_seen = frame_seen = video_advanced = False
+        # Give buffering streams a bounded opportunity to resume. Require two
+        # consecutive samples with audio and advancing frames on the same surface.
+        for _ in range(12):
             audio = self.call("shell", "dumpsys", "audio", stage="stremio-audio")
+            started = stremio_audio(audio, uid.group(1))
+            audio_seen |= started
             layers = self.call("shell", "dumpsys", "SurfaceFlinger", "--list", stage="stremio-layers")
             current = {}
             for layer in player_layers(layers):
                 latency = self.call("shell", "dumpsys", "SurfaceFlinger", "--latency", "'" + layer + "'",
                                     stage="stremio-frame-timing")
                 stamp = latest_frame(latency)
-                if stamp and stremio_audio(audio, uid.group(1)):
-                    if layer in last and stamp - last[layer] >= 250_000_000:
-                        return True
-                    current[layer] = stamp
+                if stamp:
+                    frame_seen = True
+                    before = last.get(layer)
+                    if before and stamp - before[0] >= 250_000_000:
+                        video_advanced = True
+                        if started and before[1]:
+                            if evidence is not None:
+                                evidence.update(audio_started=True, video_timing_seen=True, video_advanced=True)
+                            return True
+                    current[layer] = (stamp, started)
+            if evidence is not None:
+                evidence.update(audio_started=audio_seen, video_timing_seen=frame_seen, video_advanced=video_advanced)
             last = current
             time.sleep(1.2)
         return False
@@ -486,7 +499,7 @@ def main():
                                 evidence["android_playing_session_verified"] = True
                             except Blocked as error:
                                 evidence["android_playing_session_verified"] = False
-                                evidence["independent_audio_video"] = quest.independent_player()
+                                evidence["independent_audio_video"] = quest.independent_player(evidence)
                                 if not evidence["independent_audio_video"]:
                                     failed = failed or str(error)
                         if failed:
