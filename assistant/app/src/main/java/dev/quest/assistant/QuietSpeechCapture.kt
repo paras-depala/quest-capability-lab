@@ -40,8 +40,15 @@ internal class QuietSpeechCapture(private val context:Context,
     private val approval:Boolean=false,private val armed:AtomicBoolean=AtomicBoolean(true),
     private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
-    private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false){
+    private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
+    private val practiceInput:Boolean?=null){
     companion object {
+        fun useAlternate(context:Context)=context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE)
+            .getBoolean("alternate_input",false)
+        fun saveAlternate(context:Context,enabled:Boolean){
+            context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE).edit()
+                .putBoolean("alternate_input",enabled).apply()
+        }
         private const val MODEL_SHA256="4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
         private const val MODEL_SIZE=59721011L
         private val worker=Executors.newSingleThreadExecutor{r->Thread(r,"quest-quiet-speech")}
@@ -125,9 +132,12 @@ internal class QuietSpeechCapture(private val context:Context,
                 if(candidate.state==AudioRecord.STATE_INITIALIZED)return candidate
                 candidate.release();return null
             }
+            val alternate=!interruptOnly&&(practiceInput?:useAlternate(app))
+            val preferred=if(alternate)MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
+            val other=if(alternate)MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.MIC
             val r=(if(playback)open(MediaRecorder.AudioSource.VOICE_COMMUNICATION)else null)
-                ?:open(MediaRecorder.AudioSource.VOICE_RECOGNITION)?:open(MediaRecorder.AudioSource.MIC)
-                ?:error("Microphone input unavailable")
+                ?:open(preferred)?:if(practiceInput==null)open(other)?:error("Microphone input unavailable")
+                    else error("Practice input unavailable")
             var echo:AcousticEchoCanceler?=null
             try{
                 if((interruptOnly||backgroundCommands)&&AcousticEchoCanceler.isAvailable()){
@@ -159,7 +169,7 @@ internal class QuietSpeechCapture(private val context:Context,
                     var squares=0.0
                     for(v in frame){val x=v.toDouble();squares+=x*x}
                     val rms=sqrt(squares/frame.size)
-                    val threshold=maxOf(50.0,noise*2.7).coerceAtMost(1800.0)
+                    val threshold=(if(alternate)maxOf(35.0,noise*2.3) else maxOf(50.0,noise*2.7)).coerceAtMost(1800.0)
                     val voiced=rms>=threshold
                     if(++ticks%50==0){
                         checkSilenced()

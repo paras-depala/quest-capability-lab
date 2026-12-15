@@ -72,6 +72,7 @@ class PanelActivity : Activity() {
     private lateinit var chatButton:Button
     private lateinit var workButton:Button
     private lateinit var force:CheckBox
+    private var voicePractice:VoicePractice?=null
     private val speech by lazy { OfflineSpeech(this) }
     private var foreground=false
     private var observedReply=0L
@@ -244,7 +245,7 @@ class PanelActivity : Activity() {
         accountRow.addView(connectionButton)
         root.addView(accountRow)
         voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},
-            {::voiceApprovals.isInitialized&&voiceApprovals.isActive()},
+            {voicePractice!=null||(::voiceApprovals.isInitialized&&voiceApprovals.isActive())},
             {message->voiceDetail=message;updateVoiceLine()},::handleVoiceCommand,
             conversation=::submitVoicePrompt,canConverse={session.policy!=null&&session.canChat()},
             media={text,request,review->requestMedia(text,request,review,spoken=true)},
@@ -294,7 +295,7 @@ class PanelActivity : Activity() {
         talkButton=action("Start listening"){toggleVoiceMode()}.apply{contentDescription="Start listening"}
         sendButton=action("Send"){requestSend()}.apply{backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setTextColor(Color.BLACK)}
         stopButton=action("Stop"){stopEverything()}
-        row(box,talkButton,stopButton,sendButton)
+        row(box,talkButton,action("Voice setup"){calibrateVoice()},stopButton,sendButton)
         root.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
         row(root,action("Save reply"){saveAnswer()},action("Save reply to Downloads"){saveToDownloads()},action("+ New chat"){session.newConversation()})
         setContentView(shell)
@@ -399,6 +400,7 @@ class PanelActivity : Activity() {
         onMediaSetupFocusReturned()
     }
     override fun onPause(){
+        voicePractice?.close()
         visionDialog?.dismiss()
         foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech(handoff=BackgroundVoiceService.enabled());super.onPause()
     }
@@ -477,7 +479,7 @@ class PanelActivity : Activity() {
             lastSubmittedPrompt=""
             spokenDraft=null
             if(foreground&&(!BackgroundVoiceService.enabled()||VoiceNavigation.reservesMicrophone())&&
-                !voiceApprovals.isActive()&&(session.speakReplies||session.voiceModeActive)&&session.claimSpokenReply(observedReply))
+                voicePractice==null&&!voiceApprovals.isActive()&&(session.speakReplies||session.voiceModeActive)&&session.claimSpokenReply(observedReply))
                 speak(session.lastReply,serial=observedReply)
         }
     }
@@ -956,7 +958,25 @@ class PanelActivity : Activity() {
         talkButton.text=title;talkButton.contentDescription=title
         talkButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(active)orange else blue)
     }
+    private fun calibrateVoice(){
+        if(voicePractice!=null||!foreground||!hasWindowFocus()||interrupting()||voiceApprovals.isActive())return
+        fun permitted()=foreground&&session.voiceModeActive&&session.microphoneAllowed&&
+            !interrupting()&&!voiceApprovals.isActive()&&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED
+        if(!permitted()){
+            session.report("Start listening before voice setup.")
+            return
+        }
+        voiceNav.suspendAudio()
+        BackgroundVoiceService.yieldAudio()
+        val practice=VoicePractice(this,::permitted,{voiceNav.register(it)},
+            {mute->if(mute)stopListening() else stopEverything()},
+            {detail->voicePractice=null;voiceDetail=detail;updateVoiceLine();voiceNav.suspendAudio()})
+        voicePractice=practice
+        practice.show()
+    }
     private fun stopListening(){
+        voicePractice?.close()
         pendingBackgroundVoice=false
         voiceApprovals.useManual()
         session.setVoiceMode(false)
@@ -1025,6 +1045,7 @@ class PanelActivity : Activity() {
         replyTicket++;replySpeaking=false;speech.stop()
     }
     private fun stopEverything(){
+        voicePractice?.close()
         stremioSetup.stop()
         clearVision()
         voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null
@@ -1035,6 +1056,7 @@ class PanelActivity : Activity() {
         voiceDetail="Stopped. Voice Mode remains available.";updateVoiceLine()
     }
     private fun handleVoiceCommand(c:UiSpeech,modal:Boolean):Boolean{
+        if(c.verb=="calibrate"&&!modal){calibrateVoice();return true}
         if(c.verb=="mute"){
             stopListening();return true
         }
