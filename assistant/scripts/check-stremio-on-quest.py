@@ -30,12 +30,12 @@ FLAG_FIELDS = (
     "active_window_seen", "episode_confirmed", "stream_container_seen",
     "quality_seen", "seed_counts_seen", "unique_ranked_stream_seen",
     "stream_click_attempted", "stream_click_accepted", "player_controls_seen",
-    "playback_observed",
+    "playback_observed", "direct_dispatched",
 )
 STAGES = {
     "catalogue", "catalogue-ambiguous", "catalogue-missing", "catalogue-unavailable",
     "catalogue-cancelled", "context-changed", "episode-not-in-catalogue",
-    "media-service-unavailable", "launch-episode", "waiting-for-stremio-window",
+    "media-service-unavailable", "launch-player", "launch-episode", "waiting-for-stremio-window",
     "resolve-watch-order", "confirm-episode", "choose-stream", "scan-streams",
     "scroll-streams-forward", "scroll-streams-backward", "select-stream",
     "verify-playback", "playback-observed",
@@ -282,8 +282,13 @@ def redacted(report):
     safe.update({key: report[key] for key in FLAG_FIELDS if type(report.get(key)) is bool})
     if report.get("last_stage") in STAGES:
         safe["last_stage"] = report["last_stage"]
+    if report.get("background_lookup") in (
+        "not-started", "not-applicable", "not-connected", "ranked", "invalid", "unsupported",
+        "inconsistent", "ambiguous", "empty", "unavailable", "cancelled", "incomplete", "dispatch-rejected",
+    ):
+        safe["background_lookup"] = report["background_lookup"]
     if report.get("stream_scan") in (
-        "not-started", "scanning", "complete", "visible-only", "incomplete", "scroll-actions-unavailable",
+        "not-started", "background", "scanning", "complete", "visible-only", "incomplete", "scroll-actions-unavailable",
     ):
         safe["stream_scan"] = report["stream_scan"]
     if report.get("stream_selection_issue") in SCAN_ISSUES:
@@ -317,11 +322,17 @@ def check_result(report, job, version, episode, rank):
         return "unexpected-episode"
     if report.get("stream_selection_issue") in SCAN_ISSUES:
         return report["stream_selection_issue"]
-    if report.get("stream_scan") != "complete" or not (
+    if report.get("stream_scan") == "background":
+        if (report.get("direct_dispatched") is not True or report.get("background_lookup") != "ranked"
+                or report.get("unique_ranked_stream_seen") is not True
+                or report.get("stream_scrolls_attempted") != 0 or report.get("stream_click_attempted") is not False
+                or report.get("active_window_seen") is not True):
+            return "launch-player"
+    elif report.get("stream_scan") != "complete" or not (
         report.get("stream_scrolls_accepted", 0) > 0 and report.get("stream_page_changes", 0) > 0
     ):
         return "compare-all-streams"
-    if report.get("stream_click_accepted") is not True:
+    elif report.get("stream_click_accepted") is not True:
         return "select-stream"
     if report.get("playback_observed") is not True:
         return "verify-playback"
@@ -427,7 +438,7 @@ def main():
                         episode = tuple(args.expect_episode)
                         rank = tuple(args.expect_rank) if args.expect_rank else None
                         failed = check_result(report, args.job, args.version, episode, rank)
-                        if report.get("stream_click_accepted") is True and (
+                        if (report.get("stream_click_accepted") is True or report.get("direct_dispatched") is True) and (
                                 report.get("episode_season"), report.get("episode_number")) == episode:
                             try:
                                 quest.verify_playback()

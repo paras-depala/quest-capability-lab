@@ -38,7 +38,8 @@ internal object AssistantSession {
     private var episodeLookup:AtomicBoolean?=null
     private var episodeLookupCheck:StremioPlaybackCheck?=null
     private var lastStremioEpisode:StremioEpisodeCursor?=null
-    private data class StremioDestination(val series:StremioSeries,val episode:StremioEpisode?,val check:StremioPlaybackCheck)
+    private data class StremioDestination(val series:StremioSeries,val episode:StremioEpisode?,val check:StremioPlaybackCheck,
+                                          val choice:StremioBackground.Choice?)
     var mediaSettingsOpen=false; private set
     @Volatile var movement="Stationary"; private set
     @Volatile var reaction="Wave"; private set
@@ -59,7 +60,7 @@ internal object AssistantSession {
     var voiceModeActive=false; private set
     var voiceSystemFallback=false; private set
     var shellToolsAllowed=false; private set
-    var nativePermissionEpoch=0L; private set
+    @Volatile var nativePermissionEpoch=0L; private set
     var account:PlanClient.Profile?=null; private set
     var accounts:List<PlanClient.Profile> = emptyList(); private set
     var models:List<PlanClient.Model> = emptyList(); private set
@@ -675,6 +676,8 @@ internal object AssistantSession {
         val thread=activeThread
         val token=++operation
         val lookup=AtomicBoolean(false)
+        val providers=StremioImport.revision
+        val lookupAccount=account?.id
         val installedVersion=runCatching {
             app.packageManager.getPackageInfo(target.packageName,PackageManager.PackageInfoFlags.of(0L)).versionName
         }.getOrNull()
@@ -690,6 +693,19 @@ internal object AssistantSession {
                 StremioCatalog.get(requireNotNull(cursor).seriesId)?.let{StremioCatalog.Match.Found(it)}
                     ?:StremioCatalog.Match.Unavailable
             }else StremioCatalog.find(request.query,(selection as? EpisodeSelection.Exact)?.number,lookup::get)
+            val resolved=(match as? StremioCatalog.Match.Found)?.series
+            val episode=resolved?.let{series->
+                when(selection){
+                    is EpisodeSelection.Exact -> StremioEpisodeRules.exact(series.episodes,selection.number)
+                    EpisodeSelection.Next -> StremioEpisodeRules.next(series.episodes,requireNotNull(cursor).episode)
+                    else -> null
+                }
+            }
+            val background=if(resolved!=null&&episode!=null&&target.packageName=="com.stremio.twod"&&request.play){
+                StremioImport.lookup(app,resolved.id,episode.number){
+                    lookup.get()||nativePermissionEpoch!=epoch||providers!=StremioImport.revision
+                }
+            }else StremioBackground.Result("not-applicable")
             ui.post{
                 if(lookup.get()||episodeLookup!==lookup||operation!=token)return@post
                 episodeLookup=null
@@ -701,7 +717,9 @@ internal object AssistantSession {
                     StremioCatalog.Match.Ambiguous -> "ambiguous"
                     StremioCatalog.Match.Unavailable -> "unavailable"
                 }
-                if(nativePermissionEpoch!=epoch||activeThread!=thread||!scope()||!beforeLaunch()||!acceptanceScreenActive()){
+                check.background=background.status
+                if(nativePermissionEpoch!=epoch||activeThread!=thread||lookupAccount!=account?.id||
+                    providers!=StremioImport.revision||!scope()||!beforeLaunch()||!acceptanceScreenActive()){
                     check.stopAt="context-changed"
                     saveStremioPlaybackCheck(check)
                     reportLocalReply("Stremio navigation stopped because the active target or permissions changed.")
@@ -724,18 +742,13 @@ internal object AssistantSession {
                     }
                     is StremioCatalog.Match.Found -> {
                         val series=match.series
-                        val episode=when(selection){
-                            is EpisodeSelection.Exact -> StremioEpisodeRules.exact(series.episodes,selection.number)
-                            EpisodeSelection.Next -> StremioEpisodeRules.next(series.episodes,requireNotNull(cursor).episode)
-                            else -> null
-                        }
                         if(episode==null&&selection!=EpisodeSelection.EarliestUnwatched){
                             check.stopAt="episode-not-in-catalogue"
                             saveStremioPlaybackCheck(check)
                             reportLocalReply(if(selection==EpisodeSelection.Next)
                                 "There is no later released episode in the catalogue for "+series.title+"."
                             else "That season and episode are not listed for "+series.title+".")
-                        }else if(!runMedia(prompt,request,target,probe,scope,StremioDestination(series,episode,check),launch)){
+                        }else if(!runMedia(prompt,request,target,probe,scope,StremioDestination(series,episode,check,background.choice),launch)){
                             check.stopAt="media-service-unavailable"
                             saveStremioPlaybackCheck(check)
                             reportLocalReply("The Stremio episode could not be opened. Check media accessibility.")
@@ -790,7 +803,7 @@ internal object AssistantSession {
         if(!started){busy=false;pendingPrompt="";notice("Media navigation could not start. Check the accessibility service.");return false}
         val actual=try{
             if(destination!=null){
-                if(MediaNavigation.openStremioSeries(request,target,destination.series,destination.episode,destination.check))
+                if(MediaNavigation.openStremioSeries(request,target,destination.series,destination.episode,destination.check,destination.choice))
                     ActionResult("executed","Android accepted the Stremio episode link.")
                 else ActionResult("unavailable","Stremio did not accept the requested episode or series link.")
             }else if(MediaNavigation.openStremioSearch(request,target))ActionResult("executed","Android accepted the Stremio search link.")

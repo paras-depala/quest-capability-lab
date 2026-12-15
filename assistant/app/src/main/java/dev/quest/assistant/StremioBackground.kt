@@ -1,0 +1,115 @@
+package dev.quest.assistant
+
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.net.URLEncoder
+import java.util.Base64
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
+
+/** Configuration paths may contain credentials. Never include them in a report or player intent. */
+internal object StremioBackground {
+    private val hosts = setOf("torrentio.strem.fun", "thepiratebay-plus.strem.fun")
+    private val hash = Regex("[0-9a-fA-F]{40}")
+    private val marker = Regex("""(?i)(?<![a-z0-9])s(\d{1,4})[\s._-]*e(\d{1,4})(?!\d)""")
+
+    fun manifest(value: String): String? = runCatching {
+        val url = value.trim().replaceFirst(Regex("^stremio://"), "https://")
+        val uri = URI(url)
+        require(url.length <= 4096 && uri.scheme == "https" && uri.rawAuthority in hosts)
+        require(uri.rawQuery == null && uri.rawFragment == null && uri.path.endsWith("/manifest.json"))
+        require(uri.rawPath.endsWith("/manifest.json") && uri.path.none { it.isISOControl() || it == '\\' })
+        require(uri.path.split('/').none { it == "." || it == ".." })
+        url
+    }.getOrNull()
+
+    fun installed(result: JSONObject): List<String> {
+        val entries = result.getJSONArray("addons")
+        require(entries.length() <= 256)
+        return (0 until entries.length()).mapNotNull { i ->
+            val row = entries.getJSONObject(i)
+            val meta = row.optJSONObject("manifest") ?: return@mapNotNull null
+            val resources = meta.optJSONArray("resources") ?: return@mapNotNull null
+            if ((0 until resources.length()).none { j ->
+                    val type = resources.optJSONObject(j)
+                    val types = type?.optJSONArray("types") ?: meta.optJSONArray("types")
+                    (type?.optString("name") ?: resources.optString(j)) == "stream" &&
+                        types != null && (0 until types.length()).any { types.optString(it) == "series" }
+                }) return@mapNotNull null
+            manifest(row.optString("transportUrl"))
+        }.distinct().also { require(it.size in 1..6) }
+    }
+
+    // Avoid generated toString leaking stream identifiers.
+    class Choice(val uri: String, val rank: StremioEpisodeRules.StreamRank,
+                 val comparison: StremioEpisodeRules.StreamComparison, val count: Int)
+    class Result(val status: String, val choice: Choice? = null)
+    private class Candidate(val payload: JSONObject?, val rank: StremioEpisodeRules.StreamRank)
+
+    fun resolve(links: List<String>, series: String, episode: EpisodeNumber,
+                cancelled: () -> Boolean, fetch: (String) -> JSONObject): Result {
+        if (links.isEmpty()) return Result("not-connected")
+        if (links.size > 6 || StremioEpisodeRules.detailUri(series, episode) == null) return Result("invalid")
+        val video = "$series:${episode.season}:${episode.episode}"
+        val candidates = linkedMapOf<String, Candidate>()
+        try {
+            for (link in links.distinct()) {
+                if (cancelled()) return Result("cancelled")
+                if (manifest(link) != link) return Result("invalid")
+                val response = fetch(link.removeSuffix("manifest.json") + "stream/series/$video.json")
+                val streams = response.getJSONArray("streams")
+                if (streams.length() > 500) return Result("incomplete")
+                for (i in 0 until streams.length()) {
+                    if (cancelled()) return Result("cancelled")
+                    val stream = streams.getJSONObject(i)
+                    val labels = listOf("name", "title", "description").map { stream.optString(it, "") }
+                    if (labels.any { it.length > 4096 }) return Result("incomplete")
+                    val rank = StremioEpisodeRules.streamRank(labels) ?: continue
+                    if (rank.resolution == null) continue
+                    val markers = marker.findAll(labels.joinToString("\n")).map {
+                        EpisodeNumber(it.groupValues[1].toInt(), it.groupValues[2].toInt())
+                    }.toSet()
+                    if (markers.any { it != episode }) continue
+                    // Forward only the selected content identifier and episode file index.
+                    val info = stream.optString("infoHash").lowercase(java.util.Locale.ROOT)
+                    val index = stream.opt("fileIdx")
+                    if (!hash.matches(info) || stream.has("url") || stream.has("externalUrl") ||
+                        stream.has("ytId") || stream.has("nzbUrl") ||
+                        (index != null && index != JSONObject.NULL && (index !is Int || index !in 0..100000)) ||
+                        (index !is Int && markers != setOf(episode))) {
+                        // An unsupported leader must prevent a lower-ranked direct launch.
+                        candidates["unsupported:" + candidates.size] = Candidate(null, rank)
+                        continue
+                    }
+                    val payload = JSONObject().put("infoHash", info)
+                    if (index is Int) payload.put("fileIdx", index)
+                    val id = "$info:${index as? Int}"
+                    val prior = candidates[id]
+                    if (prior != null && prior.rank.resolution != rank.resolution) return Result("inconsistent")
+                    if (prior == null || (rank.seeds ?: -1) > (prior.rank.seeds ?: -1))
+                        candidates[id] = Candidate(payload, rank)
+                }
+            }
+            if (cancelled()) return Result("cancelled")
+            val all = candidates.values.toList()
+            val comparison = StremioEpisodeRules.compareStreams(all.map { it.rank })
+            val winner = comparison.winner ?: return Result(if (all.isEmpty()) "empty" else "ambiguous")
+            val best = all[winner]
+            return Result("ranked", Choice(player(best.payload ?: return Result("unsupported")), best.rank, comparison, all.size))
+        } catch (_: Exception) {
+            return Result(if (cancelled()) "cancelled" else "unavailable")
+        }
+    }
+
+    private fun player(stream: JSONObject): String {
+        val bytes = ByteArrayOutputStream()
+        val deflater = Deflater(Deflater.NO_COMPRESSION)
+        try {
+            DeflaterOutputStream(bytes, deflater).use { it.write(stream.toString().toByteArray(Charsets.UTF_8)) }
+        } finally {
+            deflater.end()
+        }
+        return "stremio:///player/" + URLEncoder.encode(Base64.getEncoder().encodeToString(bytes.toByteArray()), "UTF-8")
+    }
+}

@@ -14,6 +14,10 @@ internal object StremioLinks {
     fun openEpisode(context: Context, target: AppTarget, seriesId: String, episode: EpisodeNumber?): Dispatch =
         launch(context, target, StremioEpisodeRules.detailUri(seriesId, episode))
 
+    fun play(context: Context, target: AppTarget, choice: StremioBackground.Choice): Dispatch =
+        if (target.packageName == "com.stremio.twod" && choice.uri.startsWith("stremio:///player/"))
+            launch(context, target, choice.uri) else Dispatch.REJECTED
+
     private fun launch(context: Context, target: AppTarget, uri: String?): Dispatch {
         if (target.packageName !in MediaApp.STREMIO.packages || uri == null) return Dispatch.REJECTED
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))

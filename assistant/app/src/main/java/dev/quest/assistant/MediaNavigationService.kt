@@ -42,8 +42,8 @@ internal object MediaNavigation{
     fun stopByUser(){service?.cancelByUser()}
     fun markLaunchAccepted(){service?.markLaunchAccepted()}
     fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?,
-                          check:StremioPlaybackCheck):Boolean =
-        service?.openStremioSeries(request,target,series,episode,check)==true
+                          check:StremioPlaybackCheck,choice:StremioBackground.Choice?):Boolean =
+        service?.openStremioSeries(request,target,series,episode,check,choice)==true
     fun openStremioSearch(request:MediaRequest,target:AppTarget):Boolean =
         service?.openStremioSearch(request,target)==true
 }
@@ -173,9 +173,29 @@ class MediaNavigationService:AccessibilityService(){
     }
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
     internal fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?,
-                                   check:StremioPlaybackCheck):Boolean{
+                                   check:StremioPlaybackCheck,choice:StremioBackground.Choice?):Boolean{
         val t=task?:return false
         if(request.app!=MediaApp.STREMIO||t.request!=request||t.target!=target.packageName||!t.permitted())return false
+        if(choice!=null&&episode!=null&&request.play){
+            check.stopAt="launch-player"
+            if(StremioLinks.play(this,target,choice)==StremioLinks.Dispatch.DISPATCHED){
+                check.link="player-dispatched"
+                check.directDispatched=true
+                check.episode=episode.number
+                check.streamScan="background"
+                check.streamComparison=choice.comparison
+                check.candidates=choice.count
+                check.candidateWithQuality=true
+                check.candidateWithSeeds=choice.rank.seeds!=null
+                check.uniqueRankedStream=true
+                check.selectedRank=choice.rank
+                t.stremio=StremioAttempt(target,series,episode,check,chosenStream=choice.rank)
+                move(t,Stage.STREMIO_PLAYER,"opening the selected stream directly. Checking playback.",1500)
+                return true
+            }
+            check.background="dispatch-rejected"
+            if(!t.permitted())return false
+        }
         check.stopAt="launch-episode"
         val link=StremioLinks.openEpisode(this,target,series.id,episode?.number)
         check.link=link.name.lowercase()
@@ -511,20 +531,30 @@ class MediaNavigationService:AccessibilityService(){
                 .mapNotNull{clickTarget(it,t.target)}.distinct().singleOrNull()
             val playerEvidence=hasPlayerEvidence(nodes)
             check.playerControls=check.playerControls||pause!=null||playerEvidence
-            if(pause!=null&&playerEvidence&&fingerprint(nodes)!=t.fingerprint){
+            if(check.directDispatched&&episode!=null){
+                val labels=nodes.filter{it.safe}.flatMap{it.labels}
+                val numbers=labels.mapNotNull(StremioEpisodeRules::episodeNumber).toSet()
+                check.episodeConfirmed=numbers==setOf(episode.number)&&labels.any{
+                    MediaRules.normalized(it).contains(MediaRules.normalized(run.series.title))
+                }
+            }
+            if(pause!=null&&playerEvidence&&fingerprint(nodes)!=t.fingerprint&&
+                (!check.directDispatched||check.episodeConfirmed)){
                 run.observed=StremioEpisodeCursor(run.series.id,run.series.title,requireNotNull(episode).number)
                 check.playbackObserved=true
                 check.stopAt="playback-observed"
                 val choice=requireNotNull(run.chosenStream)
                 val specs=listOfNotNull(choice.seeds?.let{"$it seeders"},choice.resolution?.let{"${it}p"}).joinToString(", ")
-                val comparison=if(check.streamScan=="visible-only")"visible" else "exposed"
+                val comparison=when(check.streamScan){"background"->"imported provider";"visible-only"->"visible";else->"exposed"}
                 val missing=check.streamComparison?.withoutSeedCount ?: 0
                 val disclosure=if(missing>0)" Some streams at this resolution did not report seed counts." else ""
                 cancelTask("Stremio is playing "+run.series.title+" "+requireNotNull(episode).number.label+
                     " using the highest-ranked "+comparison+" stream with the reported metadata ("+specs+")."+disclosure,
                     MediaEvidence.PLAYER_CONTROL,
                     PlaybackTarget(MediaApp.STREMIO,t.target,pause.windowId))
-            }else if(now-t.stageAt>20_000L)cancelTask("Stremio accepted the stream selection. Playback remains unverified.")
+            }else if(now-t.stageAt>20_000L)cancelTask(if(check.directDispatched)
+                "I sent the selected stream directly to Stremio. I could not verify playback of the episode."
+                else "Stremio accepted the stream selection. Playback remains unverified.")
             return
         }
 

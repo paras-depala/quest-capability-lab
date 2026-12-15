@@ -24,6 +24,7 @@ class PanelActivity : Activity() {
     }
 
     private val session=AssistantSession
+    private val stremioSetup by lazy { StremioSetup(this) { owned(it) } }
     private lateinit var bridge:QuestBridge
     private lateinit var headsetActions:HeadsetActions
     private lateinit var localActions:LocalActionController
@@ -389,7 +390,7 @@ class PanelActivity : Activity() {
         owned(d);refreshShellStatus()
     }
     override fun onStart(){super.onStart();if(::bridge.isInitialized)bridge.onVisible()}
-    override fun onStop(){if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
+    override fun onStop(){stremioSetup.stop();if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
     override fun onResume(){
         super.onResume();foreground=true;if(::localActions.isInitialized)localActions.onResume();session.subscribe(watcher);voiceNav.resume()
         if(::shellControl.isInitialized)shellControl.onResume()
@@ -746,6 +747,7 @@ class PanelActivity : Activity() {
 
     private fun settings(){
         val content=column()
+        content.addView(action("Stremio add-ons"){stremioSetup.open()})
         content.addView(label("Movement (room geometry required for Follow or Patrol)"))
         val moves=listOf("Stationary","Follow","Patrol")
         val motion=Spinner(this).apply{contentDescription="Movement";adapter=ArrayAdapter(this@PanelActivity,android.R.layout.simple_spinner_dropdown_item,moves);setSelection(moves.indexOf(session.movement).coerceAtLeast(0))}
@@ -758,7 +760,7 @@ class PanelActivity : Activity() {
         val cooldown=EditText(this).apply{contentDescription="Cooldown";inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(session.cooldownMs.toString())}
         content.addView(cooldown)
         content.addView(label("Native AI tools are configured in Session permissions. No payment, screen capture, arbitrary UI input, unrestricted app control or background sensor recording."))
-        val d=AlertDialog.Builder(this).setTitle("Avatar preferences").setView(content).setNegativeButton("Cancel",null)
+        val d=AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply{addView(content)}).setNegativeButton("Cancel",null)
             .setPositiveButton("Save",null).setNeutralButton("Session permissions"){_,_->sessionSettings(false)}.create()
         d.setOnShowListener{d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
             val n=cooldown.text.toString().toLongOrNull()
@@ -1018,6 +1020,7 @@ class PanelActivity : Activity() {
         replyTicket++;replySpeaking=false;tts?.stop()
     }
     private fun stopEverything(){
+        stremioSetup.stop()
         clearVision()
         voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null
         voiceNav.suspendAudio();stopReplySpeech();session.cancel();localActions.cancelPending()

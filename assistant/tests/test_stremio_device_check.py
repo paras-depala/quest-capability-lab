@@ -41,6 +41,18 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertEqual("viewport-did-not-change", self.result(stream_selection_issue="viewport-did-not-change"))
         self.assertEqual("choose-stream", self.result(episode_confirmed=False, last_stage="choose-stream"))
 
+    def test_background_needs_no_scroll_but_does_need_playback_and_identity(self):
+        direct = dict(stream_scan="background", background_lookup="ranked", direct_dispatched=True,
+                      unique_ranked_stream_seen=True, active_window_seen=True, stream_click_accepted=False,
+                      stream_click_attempted=False, stream_scrolls_attempted=0, stream_scrolls_accepted=0,
+                      stream_page_changes=0)
+        self.assertIsNone(self.result(**direct))
+        self.assertEqual("verify-playback", self.result(**direct, playback_observed=False))
+        self.assertEqual("confirm-episode", self.result(**direct, episode_confirmed=False))
+        self.assertEqual("launch-player", self.result(**{**direct, "stream_scrolls_attempted": 1}))
+        self.assertEqual("launch-player", self.result(**{**direct, "direct_dispatched": False}))
+        self.assertNotIn("background_lookup", check.redacted({"background_lookup": "private"}))
+
     def test_output_allowlist_omits_unrecognized_fields_and_values(self):
         info = check.redacted({**self.report, "attempt": "internal ID", "title": "private title",
                                "last_stage": "raw UI label", "stream_scan": "raw UI label"})

@@ -14,6 +14,8 @@ internal class StremioPlaybackCheck(
     var stopAt = "catalogue"
     var catalogue = "pending"
     var link = "not-dispatched"
+    var background = "not-started"
+    var directDispatched = false
     var activeWindow = false
     var seriesVisible = false
     var matchingEpisode = false
@@ -64,6 +66,8 @@ internal class StremioPlaybackCheck(
         .put("last_stage", stopAt)
         .put("catalogue", catalogue)
         .put("link", link)
+        .put("background_lookup", background)
+        .put("direct_dispatched", directDispatched)
         .put("active_window_seen", activeWindow)
         .put("series_visible", seriesVisible)
         .put("matching_episode_seen", matchingEpisode)
