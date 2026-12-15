@@ -32,6 +32,18 @@ class StremioBackgroundTest {
             "https://torrentio.strem.fun/%2e%2e/manifest.json").forEach { assertNull(StremioBackground.manifest(it)) }
     }
 
+    @Test fun retiredHostsAreSkippedOnlyDuringSetupAndCancellationDiscardsTheWholeImport() {
+        val meta = JSONObject().put("types",JSONArray().put("series")).put("resources",JSONArray().put("stream"))
+        val urls = listOf(second,link)
+        assertEquals(listOf(link),StremioBackground.reachable(urls,{false}) {
+            if (it == second) error("unreachable")
+            meta
+        })
+        var stopped = false
+        assertTrue(StremioBackground.reachable(urls,{stopped}) { stopped=true; meta }.isEmpty())
+        assertTrue(StremioBackground.reachable(urls,{false}) { JSONObject() }.isEmpty())
+    }
+
     @Test fun exactSeriesRequestRanksAcrossProvidersAndPlayerOnlyGetsTheChosenFile() {
         val requests = mutableListOf<String>()
         val result = StremioBackground.resolve(listOf(link, second), "tt1234567", ep, { false }) {

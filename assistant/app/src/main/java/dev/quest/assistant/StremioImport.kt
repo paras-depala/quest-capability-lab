@@ -37,7 +37,9 @@ internal object StremioImport {
     }
 
     /** Use Stremio's own link approval. Only the provider snapshot survives this call. */
-    fun link(cancel: AtomicBoolean, show: (String) -> Unit): List<String> {
+    class ImportResult(val links: List<String>, val skipped: Int)
+
+    fun link(cancel: AtomicBoolean, show: (String) -> Unit): ImportResult {
         val deadline = System.nanoTime() + 240_000_000_000L
         val stopped = { cancel.get() || System.nanoTime() >= deadline }
         val code = request(LINK + "create?type=Create", stopped).getJSONObject("result").getString("code")
@@ -52,7 +54,10 @@ internal object StremioImport {
             require(auth.isNotBlank() && auth.length <= 4096)
             val collection = request(COLLECTION, stopped, JSONObject().put("authKey", auth).put("update", false))
             check(!stopped())
-            return StremioBackground.installed(collection.getJSONObject("result"))
+            val installed = StremioBackground.installed(collection.getJSONObject("result"))
+            val reachable = StremioBackground.reachable(installed, stopped) { request(it, stopped) }
+            check(reachable.isNotEmpty() && !stopped())
+            return ImportResult(reachable, installed.size - reachable.size)
         }
         error("Link expired")
     }

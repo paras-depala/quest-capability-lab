@@ -41,7 +41,7 @@ internal class StremioSetup(private val activity: Activity, private val own: (Al
         }
         val builder = AlertDialog.Builder(activity).setTitle("Stremio add-ons")
             .setMessage("$state\n\nLink once to import installed Torrentio and ThePirateBay+ series settings. " +
-                "Stremio grants account access for this read. Only supported provider links are saved, encrypted on this headset. " +
+                "Stremio grants account access for this read. Reachable providers are checked and saved encrypted on this headset. " +
                 "Anyone using this Assistant can request them. Link again after changing add-ons.\n\n" +
                 "Approved episode requests send the episode ID to these providers. If background selection fails, the visible list may scroll.")
             .setPositiveButton("Link Stremio") { _, _ -> start() }
@@ -67,7 +67,7 @@ internal class StremioSetup(private val activity: Activity, private val own: (Al
             }.setNegativeButton("Cancel", null).create())
     }
 
-    private fun save(urls: List<String>) {
+    private fun save(urls: List<String>, skipped: Int = 0) {
         if (AssistantSession.busy) {
             AssistantSession.report("Finish the current request before changing providers.")
             return
@@ -76,7 +76,9 @@ internal class StremioSetup(private val activity: Activity, private val own: (Al
             StremioImport.save(activity, urls)
             check(StremioImport.read(activity) == urls)
             if (urls.isEmpty()) "Disconnected Stremio providers from this headset."
-            else "Stremio import complete. Saved providers: ${urls.size}. Ask for a season and episode in Stremio 2D."
+            else "Stremio import complete. Saved providers: ${urls.size}. " +
+                (if (skipped > 0) "Unavailable providers skipped: $skipped. " else "") +
+                "Ask for a season and episode in Stremio 2D."
         }.getOrDefault("Could not verify saved Stremio providers. Check Settings.")
         AssistantSession.report(message)
     }
@@ -100,7 +102,7 @@ internal class StremioSetup(private val activity: Activity, private val own: (Al
             activity.runOnUiThread {
                 if (dialog === d && !cancel.get() && d.isShowing && !activity.isFinishing && !activity.isDestroyed) {
                     stop()
-                    if (links != null) save(links)
+                    if (links != null) save(links.links, links.skipped)
                     else AssistantSession.report("Stremio import did not finish. Check account approval and supported add-ons, or use Paste link. No settings changed.")
                 }
             }

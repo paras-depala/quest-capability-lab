@@ -30,15 +30,31 @@ internal object StremioBackground {
         return (0 until entries.length()).mapNotNull { i ->
             val row = entries.getJSONObject(i)
             val meta = row.optJSONObject("manifest") ?: return@mapNotNull null
-            val resources = meta.optJSONArray("resources") ?: return@mapNotNull null
-            if ((0 until resources.length()).none { j ->
-                    val type = resources.optJSONObject(j)
-                    val types = type?.optJSONArray("types") ?: meta.optJSONArray("types")
-                    (type?.optString("name") ?: resources.optString(j)) == "stream" &&
-                        types != null && (0 until types.length()).any { types.optString(it) == "series" }
-                }) return@mapNotNull null
+            if (!supportsSeries(meta)) return@mapNotNull null
             manifest(row.optString("transportUrl"))
         }.distinct().also { require(it.size in 1..6) }
+    }
+
+    private fun supportsSeries(meta: JSONObject): Boolean {
+        val resources = meta.optJSONArray("resources") ?: return false
+        return (0 until resources.length()).any { j ->
+            val type = resources.optJSONObject(j)
+            val types = type?.optJSONArray("types") ?: meta.optJSONArray("types")
+            (type?.optString("name") ?: resources.optString(j)) == "stream" &&
+                types != null && (0 until types.length()).any { types.optString(it) == "series" }
+        }
+    }
+
+    // Exclude retired endpoints at import. A later failure during ranking still triggers the UI fallback.
+    fun reachable(links: List<String>, stopped: () -> Boolean, fetch: (String) -> JSONObject): List<String> {
+        val verified = mutableListOf<String>()
+        for (url in links) {
+            if (stopped()) return emptyList()
+            if (manifest(url) != url) continue
+            val supported = runCatching { supportsSeries(fetch(url)) }.getOrDefault(false)
+            if (supported) verified.add(url)
+        }
+        return if (stopped()) emptyList() else verified
     }
 
     // Avoid generated toString leaking stream identifiers.
