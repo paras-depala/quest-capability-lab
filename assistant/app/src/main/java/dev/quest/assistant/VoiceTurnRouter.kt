@@ -14,7 +14,9 @@ internal object VoiceTurnRouter {
         if(value==null)return VoiceTurn.Ignored("No clear speech recognized.")
         if(AbortWords.command(value.text)!=null)return VoiceTurn.Ignored("Stop command unclear; please repeat.")
         val text=value.text.trim()
-        if(!value.usableForPrompt())return VoiceTurn.Ignored("Speech unclear; please repeat.")
+        if(!value.usableForPrompt())return VoiceTurn.Ignored(
+            if(value.noSpeech>.70f)"Too little speech detected. Wait for Listening, then speak."
+            else "I couldn't make out the words. Please try again.")
         val key=VoiceUiWords.key(text)
         // Approval words outside a pending approval do not become prompts.
         if(key in setOf("approve","deny","approved","denied"))return VoiceTurn.Ignored("No approval is pending.")

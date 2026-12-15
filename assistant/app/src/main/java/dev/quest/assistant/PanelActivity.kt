@@ -247,9 +247,12 @@ class PanelActivity : Activity() {
             {::voiceApprovals.isInitialized&&voiceApprovals.isActive()},
             {message->voiceDetail=message;updateVoiceLine()},::handleVoiceCommand,
             conversation=::submitVoicePrompt,canConverse={session.policy!=null&&session.canChat()},
-            media=::requestMedia,
+            media={text,request,review->requestMedia(text,request,review,spoken=true)},
             busy={session.busy},contextKey={voiceContextKey()},
-            state={message->voiceState=message;voiceMeter="";updateVoiceLine()},
+            state={message->
+                if(message=="Hearing speech…")voiceDetail=""
+                voiceState=message;voiceMeter="";updateVoiceLine()
+            },
             audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()},
             interruptOnly={interrupting()},playback={replySpeaking})
         voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceModeActive&&session.voiceApprovalAllowed&&session.microphoneAllowed},{false},
@@ -615,13 +618,13 @@ class PanelActivity : Activity() {
         val (apps,target)=mediaTarget(app)?:return
         approveMedia("Open "+app.title+"?"){session.reportLocalReply(apps.launch(target).detail)}
     }
-    private fun requestMedia(text:String,request:MediaRequest,reviewFirst:Boolean=false){
+    private fun requestMedia(text:String,request:MediaRequest,reviewFirst:Boolean=false,spoken:Boolean=false){
         val (apps,target)=mediaTarget(request.app,request.stremio2DOnly)?:return
         if(!MediaNavigation.available()){showMediaSetup();return}
-        val submit={
+        val submit={spokenDecision:Boolean->
             voiceNav.suspendAudio();stopReplySpeech()
             lastSubmittedPrompt=text.takeIf{it==composer.text.toString().trim()}.orEmpty()
-            if(!session.startMedia(text,request,target){apps.launch(target)})lastSubmittedPrompt=""
+            if(!session.startMedia(text,request,target,spokenRequest=spoken,spokenApproval=spokenDecision){apps.launch(target)})lastSubmittedPrompt=""
         }
         val summary=when(val episode=request.episode){
             is EpisodeSelection.Exact -> "Play "+request.query+" "+episode.number.label+" in Stremio?"
@@ -635,10 +638,11 @@ class PanelActivity : Activity() {
         }
         approveMedia(summary,reviewFirst||request.confirmAppName,submit)
     }
-    private fun approveMedia(summary:String,reviewFirst:Boolean=false,action:()->Unit){
+    private fun approveMedia(summary:String,reviewFirst:Boolean=false,action:(Boolean)->Unit){
         val epoch=session.nativePermissionEpoch
         val allowed={foreground&&!session.busy&&session.nativeToolsAllowed&&session.installedAppsAllowed&&session.nativePermissionEpoch==epoch}
-        val submit={if(allowed())action()}
+        var spokenDecision=false
+        val submit={if(allowed())action(spokenDecision)}
         if(session.allActionsPreauthorized&&!force.isChecked&&!reviewFirst)submit()
         else{
             val title=if(reviewFirst)"Confirm the recognised media request" else "Approve media navigation?"
@@ -647,7 +651,7 @@ class PanelActivity : Activity() {
                 .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
             submitDialog=d
             d.setOnDismissListener{voiceApprovals.stopFor(d);if(submitDialog===d)submitDialog=null}
-            voiceApprovals.show(d,summary,allowed,{d.dismiss()},speakFirst=true)
+            voiceApprovals.show(d,summary,allowed,{d.dismiss()},speakFirst=true,markSpoken={spokenDecision=true})
         }
     }
     private fun requestSend(){

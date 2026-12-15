@@ -27,19 +27,19 @@ internal class VoiceApprovals(private val activity:Activity,
     private var destroyed=false
     private var serial=0L
     private data class Pending(val dialog:AlertDialog,val prompt:String,val valid:()->Boolean,
-        val stop:()->Unit,val deadline:Long,var attempts:Int=0,var listenGeneration:Long=0,var shown:Boolean=false,var ready:Boolean=false,var armed:AtomicBoolean=AtomicBoolean(false))
+        val stop:()->Unit,val deadline:Long,val markSpoken:()->Unit,var attempts:Int=0,var listenGeneration:Long=0,var shown:Boolean=false,var ready:Boolean=false,var armed:AtomicBoolean=AtomicBoolean(false))
     fun isActive()=current!=null
     private fun active(p:Pending)=!destroyed&&current===p&&(!p.shown||p.dialog.isShowing)&&foreground()&&
         permitted()&&p.valid()&&SystemClock.elapsedRealtime()<p.deadline
     // Recognition is armed first. The actual onReadyForSpeech callback reveals
     // the approval. If the provider cannot start, show manual controls instead.
-    fun show(dialog:AlertDialog,description:String,valid:()->Boolean={true},onStop:()->Unit={},speakFirst:Boolean=false){
+    fun show(dialog:AlertDialog,description:String,valid:()->Boolean={true},onStop:()->Unit={},speakFirst:Boolean=false,markSpoken:()->Unit={}){
         if(!permitted()||!foreground()||destroyed||activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             dialog.show();ownDialog(dialog);return
         }
         if(current!=null){dialog.show();ownDialog(dialog);report("Another voice decision is pending; use the buttons.");return}
         stopOtherAudio()
-        val p=Pending(dialog,description.take(600),valid,onStop,SystemClock.elapsedRealtime()+45_000L)
+        val p=Pending(dialog,description.take(600),valid,onStop,SystemClock.elapsedRealtime()+45_000L,markSpoken)
         current=p
         if(speakFirst){
             reveal(p)
@@ -155,7 +155,7 @@ internal class VoiceApprovals(private val activity:Activity,
                                     VoiceDecision.REPEAT->{p.attempts=0;prompt(p)}
                                     VoiceDecision.APPROVE->{
                                         HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_GRANTED)
-                                        end(p);p.dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()
+                                        end(p);p.markSpoken();p.dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()
                                     }
                                     VoiceDecision.DENY,VoiceDecision.CANCEL->{
                                         HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_DENIED)

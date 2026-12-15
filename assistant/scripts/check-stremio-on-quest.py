@@ -27,6 +27,7 @@ NUMBER_FIELDS = (
     "ties_at_highest_reported_seed_count", "player_reveals", "player_samples", "player_hidden_samples", "player_max_nodes",
 )
 FLAG_FIELDS = (
+    "spoken_request", "spoken_approval",
     "active_window_seen", "episode_confirmed", "stream_container_seen",
     "quality_seen", "seed_counts_seen", "unique_ranked_stream_seen",
     "stream_click_attempted", "stream_click_accepted", "player_controls_seen",

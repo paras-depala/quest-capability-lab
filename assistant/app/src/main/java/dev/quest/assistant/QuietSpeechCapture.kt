@@ -40,15 +40,15 @@ internal class QuietSpeechCapture(private val context:Context,
     private val approval:Boolean=false,private val armed:AtomicBoolean=AtomicBoolean(true),
     private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
-    private val requireUnsilenced:Boolean=false){
+    private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false){
     companion object {
-        private const val MODEL_SHA256="c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"
-        private const val MODEL_SIZE=32166155L
+        private const val MODEL_SHA256="4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
+        private const val MODEL_SIZE=59721011L
         private val worker=Executors.newSingleThreadExecutor{r->Thread(r,"quest-quiet-speech")}
         private var modelReady=false // accessed only by worker
         private fun modelPath(context:Context):String{
             val dir=File(context.noBackupFilesDir,"quiet-speech").apply{mkdirs()}
-            val file=File(dir,"tiny-en-q5-1.bin")
+            val file=File(dir,"base-en-q5-1.bin")
             fun verified(f:File):Boolean{
                 if(!f.isFile||f.length()!=MODEL_SIZE)return false
                 val hash=MessageDigest.getInstance("SHA-256")
@@ -98,11 +98,7 @@ internal class QuietSpeechCapture(private val context:Context,
         if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             postFailure("Microphone permission has not been granted.");return
         }
-        val endpoint=when{
-            interruptOnly->QuietEndpoint(25,5,120,true)
-            approval->QuietEndpoint(45,5)
-            else->QuietEndpoint()
-        }
+        val endpoint=QuietEndpoint.forTurn(interruptOnly,approval,backgroundCommands)
         val frame=ShortArray(QuietEndpoint.FRAME_SAMPLES)
         val ring=Array(QuietEndpoint.PREROLL_FRAMES){ShortArray(frame.size)}
         val utterance=ShortArray((QuietEndpoint.MAX_FRAMES+QuietEndpoint.PREROLL_FRAMES+2)*frame.size)
@@ -134,7 +130,7 @@ internal class QuietSpeechCapture(private val context:Context,
                 ?:error("Microphone input unavailable")
             var echo:AcousticEchoCanceler?=null
             try{
-                if(interruptOnly&&AcousticEchoCanceler.isAvailable()){
+                if((interruptOnly||backgroundCommands)&&AcousticEchoCanceler.isAvailable()){
                     echo=runCatching{AcousticEchoCanceler.create(r.audioSessionId)}.getOrNull()
                     runCatching{echo?.let{if(it.hasControl())it.setEnabled(true)}}
                 }
@@ -202,7 +198,7 @@ internal class QuietSpeechCapture(private val context:Context,
                         }
                         QuietEndpoint.Event.COMPLETE->{
                             // Preserve a little trailing silence; discard the rest.
-                            val kept=if(interruptOnly||approval)used.coerceAtLeast(frame.size)
+                            val kept=if(interruptOnly||approval||backgroundCommands)used.coerceAtLeast(frame.size)
                                 else (used-(endpoint.silenceFrames-15)*frame.size).coerceAtLeast(frame.size)
                             val clip=ShortArray(maxOf(kept,rate*2))
                             utterance.copyInto(clip,0,0,kept)
@@ -217,7 +213,7 @@ internal class QuietSpeechCapture(private val context:Context,
             phase="decoding speech"
             postStage(if(interruptOnly)"Checking for Stop or Abort…" else "Transcribing locally…")
             val metrics=FloatArray(2)
-            val text=QuietNative.decode(clip,metrics,approval||interruptOnly)?.trim().orEmpty()
+            val text=QuietNative.decode(clip,metrics,approval||interruptOnly||backgroundCommands)?.trim().orEmpty()
             if(cancelled.get())return
             val confidence=metrics[0];val noSpeech=metrics[1]
             postResult(if(text.isNotBlank()&&text.length<=4000&&confidence.isFinite()&&noSpeech.isFinite())

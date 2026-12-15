@@ -80,6 +80,11 @@ class StremioDeviceReportTest(unittest.TestCase):
         self.assertTrue(observe(lambda i: i >= 6))
         self.assertFalse(observe(lambda i: i % 2 == 0))
 
+    def test_spoken_request_and_spoken_decision_are_separate(self):
+        self.assertEqual({"spoken_request": True, "spoken_approval": False},
+                         check.redacted({"spoken_request": True, "spoken_approval": False, "transcript": "private"}))
+        self.assertEqual({}, check.redacted({"spoken_approval": "Approve", "spoken_request": 1}))
+
     def test_output_allowlist_omits_unrecognized_fields_and_values(self):
         info = check.redacted({**self.report, "attempt": "internal ID", "title": "private title",
                                "last_stage": "raw UI label", "stream_scan": "raw UI label"})

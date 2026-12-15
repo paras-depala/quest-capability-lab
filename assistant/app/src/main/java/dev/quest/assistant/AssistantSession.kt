@@ -626,8 +626,9 @@ internal object AssistantSession {
     /** No inference request for literal native media commands. The service
      * is scoped to one selected package and one approved, bounded task. */
     fun startMedia(prompt:String,request:MediaRequest,target:AppTarget,
-                   probe:AcceptanceMediaChecks.Probe?=null,launch:()->ActionResult):Boolean =
-        startMediaRequest(prompt,request,target,probe,{true},{true},launch)
+                   probe:AcceptanceMediaChecks.Probe?=null,spokenRequest:Boolean=false,spokenApproval:Boolean=false,
+                   launch:()->ActionResult):Boolean =
+        startMediaRequest(prompt,request,target,probe,{true},{true},spokenRequest,spokenApproval,launch)
 
     fun startStremioNext(target:PlaybackTarget,individuallyApproved:Boolean,voiceScope:()->Boolean){
         val cursor=lastStremioEpisode
@@ -643,7 +644,7 @@ internal object AssistantSession {
         val request=MediaRequest(MediaApp.STREMIO,"",play=true,topic=false,episode=EpisodeSelection.Next)
         val permitted={(allActionsPreauthorized||individuallyApproved&&voiceApprovalAllowed)&&voiceScope()}
         val started=startMediaRequest("Play the next episode",request,launcher,null,permitted,
-            {MediaNavigation.playbackTarget()==target}){ActionResult("unavailable","The requested Stremio episode link was unavailable.")}
+            {MediaNavigation.playbackTarget()==target},true,individuallyApproved){ActionResult("unavailable","The requested Stremio episode link was unavailable.")}
         if(!started)reportLocalReply("Stremio focus or playback permissions changed. Ask again with Stremio active.")
     }
 
@@ -658,7 +659,8 @@ internal object AssistantSession {
     }
 
     private fun startMediaRequest(prompt:String,request:MediaRequest,target:AppTarget,probe:AcceptanceMediaChecks.Probe?,
-                                  scope:()->Boolean,beforeLaunch:()->Boolean,launch:()->ActionResult):Boolean{
+                                  scope:()->Boolean,beforeLaunch:()->Boolean,spokenRequest:Boolean,
+                                  spokenApproval:Boolean,launch:()->ActionResult):Boolean{
         val selection=request.episode
         if(selection==null)return runMedia(prompt,request,target,probe,scope,null,launch)
         if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||
@@ -681,7 +683,7 @@ internal object AssistantSession {
         val installedVersion=runCatching {
             app.packageManager.getPackageInfo(target.packageName,PackageManager.PackageInfoFlags.of(0L)).versionName
         }.getOrNull()
-        val check=StremioPlaybackCheck(target.packageName,installedVersion,selection)
+        val check=StremioPlaybackCheck(target.packageName,installedVersion,selection,spokenRequest,spokenApproval)
         check.episode=(selection as? EpisodeSelection.Exact)?.number
         episodeLookup=lookup
         episodeLookupCheck=check

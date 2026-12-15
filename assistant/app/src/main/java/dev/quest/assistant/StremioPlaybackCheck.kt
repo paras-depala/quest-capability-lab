@@ -7,7 +7,9 @@ import java.util.UUID
 internal class StremioPlaybackCheck(
     val packageName: String,
     val stremioVersion: String?,
-    private val selection: EpisodeSelection? = null
+    private val selection: EpisodeSelection? = null,
+    private val spokenRequest: Boolean = false,
+    private val spokenApproval: Boolean = false
 ) {
     private val attempt = UUID.randomUUID().toString()
     var episode: EpisodeNumber? = null
@@ -60,6 +62,8 @@ internal class StremioPlaybackCheck(
         .put("schema_version", 3)
         .put("attempt", attempt)
         .put("finished", finished)
+        .put("spoken_request", spokenRequest)
+        .put("spoken_approval", spokenApproval)
         .put("request_kind", when (selection) {
             is EpisodeSelection.Exact -> "exact"
             EpisodeSelection.EarliestUnwatched -> "earliest-unwatched"

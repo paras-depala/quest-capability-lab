@@ -5,6 +5,13 @@ internal class QuietEndpoint(val silenceFrames:Int=SILENT_FRAMES,private val min
     private val maxFrames:Int=MAX_FRAMES,private val allowBoundedStopWindow:Boolean=false) {
     init { require(silenceFrames in 25..SILENT_FRAMES); require(minVoicedFrames in 3..20);require(maxFrames in 80..MAX_FRAMES) }
     companion object {
+        // A wake phrase or "Status" is shorter than a conversational turn.
+        // Only interrupt detection may interpret a bounded continuous window.
+        fun forTurn(interruptOnly:Boolean,approval:Boolean,backgroundCommands:Boolean)=when {
+            interruptOnly -> QuietEndpoint(25,5,120,true)
+            approval || backgroundCommands -> QuietEndpoint(45,5)
+            else -> QuietEndpoint()
+        }
         const val SAMPLE_RATE=16_000
         const val FRAME_SAMPLES=320
         const val PREROLL_FRAMES=15

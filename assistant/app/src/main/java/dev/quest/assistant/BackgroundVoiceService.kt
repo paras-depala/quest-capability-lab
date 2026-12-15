@@ -182,7 +182,8 @@ class BackgroundVoiceService : Service() {
                 approval = approval != null,
                 interruptOnly = interruptOnly,
                 playback = speaking,
-                requireUnsilenced = true
+                requireUnsilenced = true,
+                backgroundCommands = true
             ).also { it.start() }
         }
         if (speaking) show("Speaking · say Stop everything")
