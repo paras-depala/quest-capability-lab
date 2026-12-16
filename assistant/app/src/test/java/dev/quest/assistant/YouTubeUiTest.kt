@@ -124,6 +124,25 @@ class YouTubeUiTest {
         assertFalse(YouTubeUi(player + Node(labels = listOf("Ad 1 of 2"))).hasSelectedTitle(title))
     }
 
+    @Test fun onlyRevealTheVerifiedPlayerBesideAnEngagementPanel(){
+        val target="com.google.android.apps.youtube.vr.oculus"
+        val surface=listOf(Node(viewClass="android.widget.FrameLayout"),Node(parent=0,viewClass="android.view.ViewGroup"),
+            Node(parent=0,id="player_ui_container",labels=listOf("Video player"),clickable=true,viewClass="android.view.ViewGroup"))
+        val panel=Node(parent=0,id="engagement_panel_top_level_container",viewClass="android.widget.ScrollView",collection=true)
+        val open=surface+panel+Node(parent=3,id="video_title",labels=listOf(title))+
+            Node(parent=3,id="subscribe_button",clickable=true)+Node(parent=3,labels=listOf("Play"),clickable=true)
+        fun reveal(ns:List<Node>)=YouTubeUi(ns).controlReveal(target,false)
+        assertEquals(2,reveal(open))
+        assertTrue(YouTubeUi(open).inEngagementPanel(6))
+        assertFalse(YouTubeUi(open).inEngagementPanel(2))
+        assertNull(YouTubeUi(open).controlReveal(target,true))
+        assertNull(reveal(open+Node(parent=2,labels=listOf("Pause"),clickable=true)))
+        assertNull(reveal(open+Node(parent=3,labels=listOf("Ad 1 of 2"))))
+        assertNull(reveal(open+Node(parent=3,editable=true)))
+        assertNull(reveal(open+Node(parent=0)))
+        assertNull(reveal(open.toMutableList().apply{this[3]=panel.copy(id="different_panel")}))
+    }
+
     @Test fun questSiblingPlayerAndTwoLabelsShareOneActionOnlyInTheVerifiedWindow(){
         val player=listOf(Node(viewClass="android.widget.FrameLayout"),Node(parent=0,viewClass="android.view.ViewGroup"),
             Node(parent=0,id="player_ui_container",labels=listOf("Video player"),clickable=true,viewClass="android.view.ViewGroup"))

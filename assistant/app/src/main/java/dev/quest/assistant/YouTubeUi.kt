@@ -252,7 +252,24 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     // A direct Pause or Resume request can reveal once, only on the verified VR surface.
     fun controlReveal(target: String, requested: Boolean): Int? =
         if (requested || target != "com.google.android.apps.youtube.vr.oculus" || adVisible()) null
-        else hiddenPlayerReveal()
+        else hiddenPlayerReveal()?:engagementReveal()
+
+    // After an ad, the video and the populated engagement panel can be siblings.
+    // The only permitted reveal here is the empty player, never a sidebar action.
+    private fun engagementReveal():Int? {
+        if(!questSurface()||nodes.size<5||nodes.any{it.password||it.editable}||
+            children[0]!=listOf(1,2,3)||!children[1].isNullOrEmpty()||!children[2].isNullOrEmpty())return null
+        val panel=nodes[3]
+        if(panel.viewClass!="android.widget.ScrollView"||!panel.safe||panel.clickable||!panel.collection||
+            resource(panel.id)!="engagement_panel_top_level_container")return null
+        val title=children[3].orEmpty().singleOrNull{resource(nodes[it].id)=="video_title"}?:return null
+        if(nodes[title].labels.none{it.isNotBlank()})return null
+        return 2
+    }
+
+    fun inEngagementPanel(index:Int)=ancestors(index,nodes.size).any{
+        resource(nodes[it].id)=="engagement_panel_top_level_container"
+    }
 
     // Quest exposes the empty ViewGroup beside the player or wrapping it.
     fun hiddenPlayerReveal(): Int? {

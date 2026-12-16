@@ -372,7 +372,7 @@ class MediaNavigationService:AccessibilityService(){
                 if(!isPlaybackWindow(root,p))return finishPlayback(p,"The YouTube window changed.")
                 val fresh=collect(requireNotNull(root),p.target)
                 val index=youtubeUi(fresh).controlReveal(p.target,p.revealed)
-                if(index==null||!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline||
+                if(index==null||fresh[index].info!=nodes[reveal].info||!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline||
                     !isPlaybackWindow(getRootInActiveWindow(0),p))
                     return finishPlayback(p,"The player changed before its controls could be shown.")
                 p.revealed=true
@@ -418,10 +418,13 @@ class MediaNavigationService:AccessibilityService(){
     private fun hasPlayerEvidence(nodes:List<Node>)=
         nodes.none{it.info.isPassword||it.info.isEditable&&MediaRules.unsafe(it.hint+" "+it.description,it.id)}&&
             nodes.any{it.safe&&MediaRules.playerEvidence(it.label,it.id)}
-    private fun playbackTarget(nodes:List<Node>,p:PlaybackTask,control:PlaybackControl)=nodes
-        .filter{n->n.safe&&n.labels.any{MediaRules.playbackButton(it)==control}}
-        .mapNotNull{clickTarget(it,p.target)}
-        .distinct()
+    private fun playbackTarget(nodes:List<Node>,p:PlaybackTask,control:PlaybackControl):List<AccessibilityNodeInfo>{
+        val view=if(p.target==vr)youtubeUi(nodes) else null
+        return nodes.mapIndexedNotNull{i,n->
+            if(n.safe&&n.labels.any{MediaRules.playbackButton(it)==control}&&view?.inEngagementPanel(i)!=true)
+                clickTarget(n,p.target) else null
+        }.distinct()
+    }
     private fun observedPlaybackControl(nodes:List<Node>,p:PlaybackTask)=MediaRules.uniquePlaybackControl(
         playbackTarget(nodes,p,PlaybackControl.PAUSE).size,playbackTarget(nodes,p,PlaybackControl.RESUME).size)
     private fun isPlaybackWindow(root:AccessibilityNodeInfo?,p:PlaybackTask)=
