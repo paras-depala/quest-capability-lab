@@ -421,7 +421,7 @@ class PanelActivity : Activity() {
     override fun onStart(){super.onStart();if(::bridge.isInitialized)bridge.onVisible()}
     override fun onStop(){stremioSetup.stop();if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
     override fun onResume(){
-        super.onResume();foreground=true;if(::localActions.isInitialized)localActions.onResume();session.subscribe(watcher);voiceNav.resume()
+        super.onResume();BackgroundVoiceService.panelResumed();foreground=true;if(::localActions.isInitialized)localActions.onResume();session.subscribe(watcher);voiceNav.resume()
         if(::shellControl.isInitialized)shellControl.onResume()
         if(session.policy==null)sessionSettings(true)
         refreshShellStatus()
@@ -435,7 +435,7 @@ class PanelActivity : Activity() {
     override fun onDestroy(){
         clearVision()
         if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);speech.shutdown()
-        if(isFinishing&&!enteringRoom)session.endOperationalSession()
+        if(isFinishing&&!enteringRoom&&!BackgroundVoiceService.panelRemoved())session.endOperationalSession()
         super.onDestroy()
     }
     override fun onWindowFocusChanged(hasFocus:Boolean){
@@ -856,7 +856,7 @@ class PanelActivity : Activity() {
         val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Fresh consent — this session only",18f))
         val background=check("Keep listening in other apps until I say Stop listening",BackgroundVoiceService.enabled(),"Background voice")
-        content.addView(label("No wake word. Speech is recognized locally. Conversation and recent context can go to your approved ChatGPT plan. Nearby voices may trigger actions. Use earphones for media. Screen off pauses listening. Say Stop listening or use the notification to end it.",13f,soft))
+        content.addView(label("No wake word. Speech is recognized locally. Conversation and recent context can go to your approved ChatGPT plan. Nearby voices may trigger actions. Use earphones for media. Closing this panel keeps voice on. Screen off pauses listening. Say Stop listening or use the notification to end it.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Skip confirmations for media and ordinary device actions this session",!session.nativeConfirmEach,"Skip action confirmation")

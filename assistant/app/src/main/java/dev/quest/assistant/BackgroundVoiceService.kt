@@ -31,6 +31,15 @@ class BackgroundVoiceService : Service() {
         private var nextGrant = 0L
         private var activeGrant = 0L
         private var running: BackgroundVoiceService? = null
+        private var panelGone=false
+
+        internal fun panelResumed(){panelGone=false}
+        internal fun panelRemoved():Boolean{
+            if(!enabled())return false
+            panelGone=true
+            running?.trace("panel_removed")
+            return true
+        }
 
         internal fun enabled() = activeGrant != 0L
 
@@ -489,13 +498,20 @@ class BackgroundVoiceService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        finish("Background voice ended with the assistant task.")
+        // A dismissed panel is not a Stop command. No new service or grant is
+        // created here. Force-stop, mic revocation and notification Stop still end it.
+        if(foreground&&permitted())trace("task_removed")
+        else finish("Background voice ended with the assistant task.")
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         if (running === this) running = null
         if (grant == activeGrant) activeGrant = 0L
+        if(panelGone&&!enabled()){
+            panelGone=false
+            session.endOperationalSession()
+        }
         foreground = false
         releaseAudio()
         ui.removeCallbacksAndMessages(null)
