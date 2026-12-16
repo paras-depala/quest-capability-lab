@@ -16,9 +16,7 @@ internal class BackgroundVoiceWindow(startedAt: Long, private val continuous: Bo
             "stop" -> { if (!continuous) sleep(); return Command.STOP }
             "mute" -> { sleep(); return Command.OFF }
         }
-        if(continuous&&!interruptOnly&&awake(now)&&value?.usableForPrompt()==true&&
-            value.confidence>=.55f&&value.noSpeech<=.55f&&
-            MediaRules.normalized(ContinuousVoice.clean(value.text)) in setOf("status","status status","battery level","what s my battery level","battery status"))
+        if(continuous&&!interruptOnly&&awake(now)&&ContinuousVoice.statusRequest(value))
             return Command.STATUS
         if (interruptOnly || value?.usableForControl() != true) return null
         val words = VoiceUiWords.key(value.text)

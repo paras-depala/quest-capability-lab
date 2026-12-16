@@ -151,6 +151,8 @@ Test: with Allow all off, ask for a display message and approve; check the diagn
 
 ## v0.8.2 — explicit listening toggle and Shizuku setup
 
+For spoken Stremio 2D series playback, Rosie checks exact catalogue titles first. After a miss she can use up to two words from the title to search the same public catalogue and compare whole titles locally. A clear winner must have a unique matching catalogue ID and matching series metadata. Similar titles, remakes, very short names and missing episodes can still require clarification. Season and episode numbers are never guessed. Typed titles, movies and Next keep their normal matching rules.
+
 For voice while watching Stremio or YouTube, select **Keep listening in other apps** at the top of Permissions and choose Continue. This enables local Voice Mode too. The background choice lasts for this session only and stays separate from Allow all. The panel shows **Panel only** when leaving it will pause voice input. When the background service takes over, the panel reflects the service's microphone state. “Opening microphone” is still a handoff in progress.
 
 The windowed composer and room controls have a clear Start listening / Stop listening button. Stop listening turns off local voice input immediately, switches any outstanding approval to manual controls, and leaves the current request running rather than cancelling it. Stop/Abort remains separate. The off preference is remembered, and returning to Permissions does not reactivate it unless enabled again. Starting listening still requires Android microphone consent. With listening off, there is no wake-word listener or voice-triggered restart.

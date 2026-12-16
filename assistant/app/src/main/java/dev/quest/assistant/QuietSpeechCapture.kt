@@ -130,6 +130,8 @@ internal class QuietSpeechCapture(private val context:Context,
         }
     }
 
+    // Accessed on the single live decoder thread.
+    private var nextStatusRetry=0L
     private fun enqueue(clip:ShortArray,early:QuietDecoder.Preview,lastVoice:Long,brief:Boolean){
         val id=turns.incrementAndGet()
         val queued=android.os.SystemClock.elapsedRealtime()
@@ -150,14 +152,23 @@ internal class QuietSpeechCapture(private val context:Context,
                     val first=android.os.SystemClock.elapsedRealtime()
                     fallback=fallback||early.retried
                     val focused=pausedPlayer&&clip.size<=40_000
-                    val useful=if(focused)ContinuousVoice.retryPaused(value) else !brief&&ContinuousVoice.needsSearchRetry(value)
+                    val statusOnly=mediaNearby&&!focused&&!fallback&&clip.size<=40_000&&
+                        first>=nextStatusRetry&&slots.availablePermits()>0&&first-lastVoice<=4000L&&
+                        ContinuousVoice.retryLocalStatus(value)
+                    val useful=if(focused)ContinuousVoice.retryPaused(value)
+                        else statusOnly||!brief&&ContinuousVoice.needsSearchRetry(value)
                     val retry=useful&&!stale()&&ContinuousVoice.recoveryBudget(first-lastVoice,slots.availablePermits()==0,fallback)
                     if(useful&&!retry)android.util.Log.i("QuestContinuous","recovery_budget id="+id)
                     val answer=if(retry){
                         // An unprompted second pass. The only extra action available
                         // for a verified paused window is an exact local Resume.
+                        if(statusOnly)nextStatusRetry=first+8000L
                         val second=QuietDecoder.decode(clip,true,focused,false,stale)
-                        if(focused)ContinuousVoice.recoverPaused(value,second) else ContinuousVoice.recover(value,second)
+                        when {
+                            statusOnly->ContinuousVoice.recoverStatus(value,second)
+                            focused->ContinuousVoice.recoverPaused(value,second)
+                            else->ContinuousVoice.recover(value,second)
+                        }
                     }else value
                     if(!stale()){
                         val kind=ContinuousVoice.kind(answer)
@@ -166,6 +177,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             " first_ms="+(first-began)+" fallback="+fallback+" retry_ms="+(android.os.SystemClock.elapsedRealtime()-first)+
                             " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
                         val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer))answer else null
+                        if(brief&&safe==null)android.util.Log.i("QuestContinuous","ignored kind=brief id="+id)
                         ui.post{
                             if(!cancelled.get()){
                                 onTurn?.invoke(id,lastVoice)

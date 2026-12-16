@@ -38,7 +38,28 @@ internal object ContinuousVoice {
             "résumé","résume","resumé","re sume","continue playback","continue playing","keep playing")
     }
     fun resumeMatch(v:QuietTranscript?)=v!=null&&resumeWords(v)&&v.confidence in .55f..1f&&v.noSpeech in 0f..0.55f
+    // Read-only and local. A short battery check must not need a longer utterance
+    // or end up in conversation just because a player has audio focus.
+    fun statusRequest(v:QuietTranscript?):Boolean {
+        if(v==null||!v.usableForPrompt()||v.confidence !in .55f..1f||v.noSpeech !in 0f..0.55f)return false
+        val words=MediaRules.normalized(clean(v.text)).removePrefix("please ").removeSuffix(" please")
+        return words in setOf("status","status status","assistant status","battery status","battery level",
+            "what s my battery level","what is my battery level","what s the battery level","are you listening")
+    }
+    fun retryLocalStatus(v:QuietTranscript?):Boolean {
+        if(v==null||statusRequest(v)||AbortWords.command(v.text)!=null||ApprovalWords.decisionPhrase(v.text))return false
+        val words=MediaRules.normalized(v.text)
+        return words.matches(Regex("[a-z]{3,14}"))&&!incidental.matches(words)&&
+            !request.containsMatchIn(words)&&!addressed.containsMatchIn(words)&&
+            !resumeWords(v)&&MediaConversation.control(v.text)==null&&
+            words !in setOf("battery","no","deny","cancel","abort","sleep","yes","never","back","not")
+    }
+    // The alternate decode can only produce a read-only battery response.
+    fun recoverStatus(first:QuietTranscript?,second:QuietTranscript?)=
+        if(second!=null&&second.usableForControl()&&second.noSpeech<=.35f&&statusRequest(second))second else first
+
     fun briefAllowed(v:QuietTranscript?,paused:Boolean):Boolean {
+        if(statusRequest(v))return true
         if(AbortWords.recognized(v)!=null)return true
         if(paused&&resumeMatch(v))return true
         return v!=null&&v.usableForControl()&&v.noSpeech in 0f..0.35f&&
@@ -49,7 +70,7 @@ internal object ContinuousVoice {
         age in 0L..9500L&&(!fallback||!queued&&age<4500L)
     fun finishEarly(value:QuietTranscript?,paused:Boolean):Boolean {
         if(value==null)return false
-        if(paused&&resumeMatch(value))return true
+        if(statusRequest(value)||paused&&resumeMatch(value))return true
         return value.usableForPrompt()&&value.confidence in .70f..1f&&value.noSpeech in 0f..0.35f&&
             MediaConversation.searchOnly(value.text)
     }

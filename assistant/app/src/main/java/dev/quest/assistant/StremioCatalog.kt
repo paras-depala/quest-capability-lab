@@ -90,6 +90,37 @@ internal object StremioCatalog {
         }
     }
 
+    fun spokenSeries(title:String,episode:EpisodeNumber?,cancelled:()->Boolean):Match = try {
+        resolveSpoken(title,episode,cancelled,{fragment->
+            val query=URLEncoder.encode(fragment,StandardCharsets.UTF_8).replace("+","%20")
+            fetch("/catalog/series/top/search=$query.json").getJSONArray("metas")
+        }){id->fetch("/meta/series/$id.json")}
+    }catch(_:Exception){Match.Unavailable}
+
+    internal fun resolveSpoken(title:String,episode:EpisodeNumber?,cancelled:()->Boolean,
+                               search:(String)->JSONArray,metadata:(String)->JSONObject):Match {
+        val rows=mutableListOf<SpokenSeries.Candidate>()
+        for(fragment in SpokenSeries.searches(title)){
+            if(cancelled())return Match.Unavailable
+            rows.addAll(SpokenSeries.candidates(search(fragment)))
+        }
+        if(cancelled())return Match.Unavailable
+        val pick=SpokenSeries.choose(title,rows)
+        if(pick.ambiguous)return Match.Ambiguous
+        val best=pick.winner?:return Match.Missing
+        // A fragment query can omit remakes. Require a fresh full-title lookup
+        // to agree on one identity before fetching its verified episode list.
+        if(cancelled())return Match.Unavailable
+        val full=SpokenSeries.candidates(search(best.name))
+        val ids=full.filter{MediaRules.normalized(it.name)==MediaRules.normalized(best.name)}.map{it.id}.distinct()
+        if(ids.size>1)return Match.Ambiguous
+        if(ids.singleOrNull()!=best.id||cancelled())return Match.Unavailable
+        val checked=SpokenSeries.choose(title,rows+full)
+        if(checked.winner!=best)return Match.Ambiguous
+        val match=resolve(best.name,ids,episode,cancelled,metadata)
+        return if(cancelled())Match.Unavailable else match
+    }
+
     internal fun resolve(title: String, ids: List<String>, episode: EpisodeNumber?,
                          cancelled: () -> Boolean, metadata: (String) -> JSONObject): Match {
         if (ids.isEmpty()) return Match.Missing

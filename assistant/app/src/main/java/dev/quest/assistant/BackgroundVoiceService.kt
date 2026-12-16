@@ -119,7 +119,7 @@ class BackgroundVoiceService : Service() {
     private var micReady=false
     private var decoding=0
     private var gapStart=0L
-    private var mediaUntil=0L
+    private val mediaWindow=PlaybackAudioWindow()
     private var focus:android.media.AudioFocusRequest?=null
     private var focusDisabled=false
     private var nextFocus=0L
@@ -263,8 +263,10 @@ class BackgroundVoiceService : Service() {
         // utterance can start while Android is still verifying the player.
         val resuming=session.resuming(now)&&pendingApproval==null&&!speaking
         val interruptOnly = session.busy&&!resuming || pendingApproval != null && approval == null
-        if(!speaking&&(resuming||mediaPlaying()))mediaUntil=now+550L
-        val nearby = !speaking && (now<mediaUntil||focus!=null)
+        // A buffering gap must not tear down the decoder mid-request. Keep
+        // the stricter media filter until the player changes or Pause verifies.
+        val nearby = !speaking && (mediaWindow.nearby(now,resuming||mediaPlaying(),
+            {session.pausedTarget(now)}, {MediaNavigation.playbackTarget()})||focus!=null)
         if (captureForInterrupt != interruptOnly || captureApproval !== approval || captureSpeech!=speaking ||
             mediaAtCapture!=nearby && !interruptOnly) stopCapture()
         if (capture == null && now >= nextCapture) {
@@ -609,6 +611,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun releaseAudio() {
+        mediaWindow.clear()
         pendingApproval = null
         stopCapture()
         if (speaking) stopSpeech()

@@ -14,7 +14,7 @@ internal object EpisodeTool {
         "use exactly one appropriate playback tool once. Never call for a mention, question about content or availability, " +
         "quoted text, another player, a future or conditional request, a refusal or multiple tasks. " +
         "Strem U2D, stream IO, and similar speech spellings mean Stremio 2D. " +
-        "For TV use only the title, season and episode explicitly requested. Never guess missing details. " +
+        "For TV copy the title as spoken, even if misspelled. The catalogue handles title matching. Use only the season and episode explicitly requested. Never guess missing details. " +
         "For other tasks, use other tools or answer normally. After a playback result, return its detail verbatim. Only verified playback counts."
     private val verb = Regex("""^(?:(?:hey )?(?:quest )?assistant )?(?:(?:can|could|would|will) you |i (?:want|would like) to |i d like to |let s )?(?:please )?(?:play|put on|start|watch|show me|start playing|start streaming|stream) """)
     private val forbidden = Regex("""\b(?:not|don t|dont|never|cancel|stop|abort|instead|except|then|or|after that|youtube|netflix|disney|prime video|hulu|plex|browser|trailer|preview|summary|explain|how to|search for)\b""")

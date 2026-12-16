@@ -902,8 +902,20 @@ internal object AssistantSession {
             // Preserve bare series commands. Try a movie only after a definitive series miss.
             val movieFallback=selection==EpisodeSelection.EarliestUnwatched&&initial==StremioCatalog.Match.Missing&&
                 target.packageName=="com.stremio.twod"&&request.play
-            val match=if(movieFallback)StremioCatalog.movie(request.query,null,lookup::get){options=it} else initial
-            val movie=selection is EpisodeSelection.Movie||movieFallback
+            val exact=if(movieFallback)StremioCatalog.movie(request.query,null,lookup::get){options=it} else initial
+            val trySpoken=spokenRequest&&request.play&&probe==null&&request.recovery==null&&
+                target.packageName=="com.stremio.twod"&&exact==StremioCatalog.Match.Missing&&
+                (selection is EpisodeSelection.Exact||selection==EpisodeSelection.EarliestUnwatched)
+            val match=if(trySpoken)StremioCatalog.spokenSeries(request.query,(selection as? EpisodeSelection.Exact)?.number){
+                lookup.get()||nativePermissionEpoch!=epoch||providers!=StremioImport.revision
+            } else exact
+            if(trySpoken)android.util.Log.i("QuestContinuous","series_fit="+when(match){
+                is StremioCatalog.Match.Found->"verified"
+                StremioCatalog.Match.Ambiguous->"ambiguous"
+                StremioCatalog.Match.Missing->"missing"
+                StremioCatalog.Match.Unavailable->"unavailable"
+            })
+            val movie=selection is EpisodeSelection.Movie||movieFallback&&!trySpoken
             val resolved=(match as? StremioCatalog.Match.Found)?.series
             val episode=resolved?.let{series->
                 when(selection){
@@ -975,7 +987,7 @@ internal object AssistantSession {
                             "Several movies have that title. I couldn't load their cast details to tell them apart."
                             else if(movie)"Stremio's movie catalogue is unavailable. Please try again."
                             else if(match==StremioCatalog.Match.Ambiguous)
-                            "The catalogue returned multiple series with that name. Open the intended title in Stremio."
+                            "More than one series could match. Please give the full series title."
                             else "Stremio's public episode catalogue is unavailable. Try again or open the episode in Stremio.")
                     }
                     is StremioCatalog.Match.Found -> {
@@ -999,7 +1011,8 @@ internal object AssistantSession {
                             failed(if(selection==EpisodeSelection.Next)
                                 "There is no later released episode in the catalogue for "+series.title+"."
                             else "That season and episode are not listed for "+series.title+".")
-                        }else if(!runMedia(prompt,request,target,probe,scope,StremioDestination(series,episode,check,background.choice),launch,tool)){
+                        }else if(!runMedia(prompt,if(trySpoken)request.copy(query=series.title) else request,
+                                target,probe,scope,StremioDestination(series,episode,check,background.choice),launch,tool)){
                             check.stopAt="media-service-unavailable"
                             saveStremioPlaybackCheck(check)
                             failed("The Stremio player could not be opened. Check media accessibility.")

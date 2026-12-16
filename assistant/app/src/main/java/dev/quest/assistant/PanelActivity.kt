@@ -1169,6 +1169,13 @@ class PanelActivity : Activity() {
         if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Stop.");return true}
         when(c.verb){
             "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(::requestMediaLaunch);return true}
+            "local status"->{
+                val battery=getSystemService(android.os.BatteryManager::class.java)
+                    ?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf{it in 0..100}
+                localVoiceResult(if(battery!=null)"Battery $battery percent. ${session.mode} selected."
+                    else "Battery level unavailable. ${session.mode} selected.")
+                return true
+            }
             "playback help"->{
                 localVoiceResult("For Pause and Resume, focus the supported media app with Background voice enabled.")
                 return true
