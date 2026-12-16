@@ -1090,6 +1090,11 @@ internal object AssistantSession {
                 if(MediaNavigation.openStremioSeries(request,target,destination.series,destination.episode,destination.check,destination.choice))
                     ActionResult("executed","Android accepted the Stremio link.")
                 else ActionResult("unavailable","Stremio did not accept the requested playback link.")
+            }else if(request.pick!=null){
+                val focused=MediaNavigation.playbackTarget()
+                if(focused?.packageName==target.packageName&&focused.windowId==request.contextWindow)
+                    ActionResult("executed","Checking the focused player.")
+                else ActionResult("unavailable","The YouTube window changed.")
             }else if(MediaNavigation.openStremioSearch(request,target))ActionResult("executed","Android accepted the Stremio search link.")
             else launch()
         }catch(_:Exception){ActionResult("failed","Android rejected the media app launch.")}

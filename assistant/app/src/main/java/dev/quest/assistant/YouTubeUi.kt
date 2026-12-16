@@ -109,6 +109,10 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         if(!n.safe||n.collection||MediaRules.suggestion(n.id))null
         else questVideo(index,null)?.takeIf{it.click!=null}?:short(index)
     }
+    fun identity(video:Video):Pair<String,String> {
+        val creator=nodes[video.card].labels.mapNotNull(::questVideoTitle).distinct().singleOrNull()?.second
+        return video.title to creator.orEmpty()
+    }
     fun searchMatches(query:String):Boolean {
         val fields=nodes.filter{!it.password&&resource(it.id)=="search_input_field"}
         if(fields.isNotEmpty()&&fields.none{n->n.labels.any{key(it)==key(query)}})return false
@@ -212,11 +216,18 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     private fun playerTitle(i:Int):Boolean {
         val n=nodes[i]
         if(n.password||n.editable||MediaRules.suggestion(n.id))return false
+        if(inEngagementPanel(i)&&nodes[i].parent?.let{resource(nodes[it].id)}!="engagement_panel_top_level_container")return false
         val path=ancestors(i,nodes.size)
         return path.none{j->nodes[j].collection&&!(j==n.parent&&resource(nodes[j].id)=="engagement_panel_top_level_container"&&resource(n.id)=="video_title")}
     }
-    private fun headings()=nodes.indices.filter{resource(nodes[it].id)=="video_title"&&playerTitle(it)}
-        .flatMap{nodes[it].labels}.map(::key).filter{it.isNotBlank()}.distinct()
+    private fun headings():List<String> {
+        val fields=nodes.indices.filter{resource(nodes[it].id)=="video_title"&&playerTitle(it)}
+        // In the compressed Quest hierarchy the details title is a direct child.
+        // A node may also carry a hint or pane description. Those aren't titles.
+        val direct=fields.filter{i->nodes[i].parent?.let{resource(nodes[it].id)}=="engagement_panel_top_level_container"}
+        return direct.ifEmpty{fields}.mapNotNull{nodes[it].labels.firstOrNull{label->label.isNotBlank()}}
+            .map(::key).distinct()
+    }
     fun samePlayer(title:String,verifiedWindow:Boolean=false):Boolean {
         if(title.isBlank())return false
         val fields=headings()
@@ -238,7 +249,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     }
     fun titleState(title:String):String{
         val labels=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
-        return "field="+labels.size+" exact="+(key(title) in labels)+" ad="+
+        return "primary="+headings().size+" matched="+(key(title) in headings())+" field="+labels.size+" exact="+(key(title) in labels)+" ad="+
             adVisible()
     }
     fun hasSelectedTitle(title: String): Boolean {

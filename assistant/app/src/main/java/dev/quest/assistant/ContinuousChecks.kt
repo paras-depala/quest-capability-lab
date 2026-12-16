@@ -23,6 +23,7 @@ internal object ContinuousChecks {
         note(j.app.name+" step="+(j.index+1)+" "+why)
         session.report("Media check "+report)
     }
+    fun active()=job!=null
     fun stop(){job?.let{end(it,"stopped")}}
     private val sequence=listOf(
         "Search YouTube for Markiplier" to MediaEvidence.MATCHING_RESULTS,

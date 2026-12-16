@@ -644,7 +644,7 @@ class MediaNavigationService:AccessibilityService(){
     }
     private fun fingerprint(nodes:List<Node>):Int=nodes.fold(1){hash,n->31*hash+(n.id+"|"+n.label).hashCode()}
     private fun watchingYouTubePlayer(t:Task)=t.request.app==MediaApp.YOUTUBE&&
-        (t.stage==Stage.PLAYER||t.stage==Stage.VERIFY)
+        (t.stage==Stage.PLAYER||t.stage==Stage.VERIFY||t.stage==Stage.RESULT&&t.request.pick!=null)
 
     private fun step(){
         val t=task?:return
@@ -1150,7 +1150,7 @@ class MediaNavigationService:AccessibilityService(){
         }
     }
 
-    private class Grid(val target:String,val window:Int,val titles:List<String>,val query:String,val owner:String?,val epoch:Long,val thread:String,val time:Long,var selected:String?=null)
+    private class Grid(val target:String,val window:Int,val titles:List<String>,val identities:List<Pair<String,String>>,val query:String,val owner:String?,val epoch:Long,val thread:String,val time:Long,var selected:String?=null)
     private var gridMemory:Grid?=null
     private fun sameGrid(t:Task,nodes:List<Node>,titles:List<String>):Boolean {
         val g=gridMemory?:return false
@@ -1239,6 +1239,9 @@ class MediaNavigationService:AccessibilityService(){
                     val view=youtubeUi(nodes)
                     val grid=view.grid()
                     val g=gridMemory
+                    val shape="return_grid="+grid.size+" back="+t.backedOut+" owner="+(g!=null&&sameGrid(t,nodes,g.titles))+
+                        " player="+(g?.selected?.let{view.samePlayer(it)}==true)+" ordered="+(g?.titles==grid.map{it.title})
+                    if(t.playerState!=shape){android.util.Log.i("QuestYouTube",shape);t.playerState=shape}
                     if(g==null||!sameGrid(t,nodes,g.titles)){
                         cancelTask("Which YouTube search should I use?");return
                     }
@@ -1271,14 +1274,15 @@ class MediaNavigationService:AccessibilityService(){
                         else cancelTask("The results changed. Please name the video.")
                         return
                     }
-                    val titles=grid.map{it.title}
                     val desired=if(pick.another){
-                        val last=titles.indexOf(g.selected)
-                        if(last<0||titles.size<2){cancelTask("Which video should I play?");return}
-                        MediaConversation.Pick(index=(last+1)%titles.size)
+                        val last=g.titles.indexOf(g.selected)
+                        if(last<0||g.titles.size<2){cancelTask("Which video should I play?");return}
+                        MediaConversation.Pick(index=(last+1)%g.titles.size)
                     }else pick
-                    val i=MediaConversation.choose(titles,desired)
-                    if(!view.searchMatches(g.query)||!sameGrid(t,nodes,titles)||i==null){
+                    val identities=grid.map(view::identity)
+                    val i=MediaConversation.restore(g.identities,identities,desired)
+                    if(!view.searchMatches(g.query)||i==null){
+                        if(t.backedOut&&now-t.waitUntil<2800L)return
                         cancelTask("The results changed or that video wasn't unique. Search again or name the exact video.")
                         return
                     }
@@ -1287,8 +1291,9 @@ class MediaNavigationService:AccessibilityService(){
                         cancelTask("The YouTube window changed.");return
                     }
                     val fresh=collect(current,t.target)
-                    val cards=youtubeUi(fresh).grid()
-                    if(!youtubeUi(fresh).searchMatches(g.query)||cards.map{it.title}!=titles){cancelTask("The YouTube results changed.");return}
+                    val currentView=youtubeUi(fresh)
+                    val cards=currentView.grid()
+                    if(!sameGrid(t,fresh,g.titles)||!currentView.searchMatches(g.query)||cards.map(currentView::identity)!=identities){cancelTask("The YouTube results changed.");return}
                     t.searchObserved=true
                     t.fingerprint=fingerprint(fresh)
                     if(act(t,fresh[cards[i].card].info,AccessibilityNodeInfo.ACTION_CLICK)){
@@ -1303,7 +1308,7 @@ class MediaNavigationService:AccessibilityService(){
                     val view=youtubeUi(nodes)
                     val cards=view.grid()
                     if(cards.isNotEmpty()&&view.searchMatches(t.request.query)){
-                        gridMemory=Grid(t.target,nodes.first().info.windowId,cards.map{it.title},t.request.query,AssistantSession.account?.id,
+                        gridMemory=Grid(t.target,nodes.first().info.windowId,cards.map{it.title},cards.map(view::identity),t.request.query,AssistantSession.account?.id,
                             AssistantSession.nativePermissionEpoch,AssistantSession.activeThreadId(),now)
                         t.searchObserved=true
                         android.util.Log.i("QuestContinuous","results="+cards.size)
@@ -1345,9 +1350,12 @@ class MediaNavigationService:AccessibilityService(){
             Stage.STREMIO_ORDER,Stage.STREMIO_EPISODE,Stage.STREMIO_PLAYER -> advanceStremio(t,nodes,now)
             Stage.PLAYER,Stage.VERIFY->{
                 val changed=fingerprint(nodes)!=t.fingerprint
-                val pausedControl=nodes.any{it.safe&&it.info.isEnabled&&it.labels.any(MediaRules::pauseButton)&&clickTarget(it,t.target)!=null}
                 val isYouTube=t.request.app==MediaApp.YOUTUBE
                 val youtube=if(isYouTube)youtubeUi(nodes) else null
+                val pausedControl=nodes.indices.any{i->
+                    val n=nodes[i]
+                    youtube?.inEngagementPanel(i)!=true&&n.safe&&n.info.isEnabled&&n.labels.any(MediaRules::pauseButton)&&clickTarget(n,t.target)!=null
+                }
                 val titlePresent=if(youtube!=null)youtube.hasSelectedTitle(t.selectedTitle)
                     else nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
                 if(youtube!=null){

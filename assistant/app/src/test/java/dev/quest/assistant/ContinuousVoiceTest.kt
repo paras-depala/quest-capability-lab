@@ -19,6 +19,23 @@ class ContinuousVoiceTest {
         assertNull(MediaConversation.proposal("do not freeze the video"))
         assertEquals("pause",MediaConversation.proposal("freeze the video")?.first)
     }
+    @Test fun restoreOnlyIdentifiableVideo(){
+        val items=listOf("One" to "Creator","Two" to "Other")
+        val second=MediaConversation.Pick(1)
+        assertEquals(0,MediaConversation.restore(items,items.reversed(),second))
+        assertNull(MediaConversation.restore(items,listOf("Two" to "Imposter"),second))
+        assertNull(MediaConversation.restore(items,items+items,second))
+        assertNull(MediaConversation.restore(listOf("Short" to ""),listOf("Other" to "","Short" to ""),MediaConversation.Pick(0)))
+    }
+    @Test fun questPrimaryTextWinsOverPaneAndWatchNext(){
+        val nodes=listOf(YouTubeUi.Node(id="engagement_panel_top_level_container",collection=true),
+            YouTubeUi.Node(parent=0,id="video_title",labels=listOf("Current","Details")),
+            YouTubeUi.Node(parent=0,id="panel2_content_section_list",collection=true),
+            YouTubeUi.Node(parent=2,id="video_title",labels=listOf("Next")))
+        assertTrue(YouTubeUi(nodes).hasSelectedTitle("Current"))
+        assertFalse(YouTubeUi(nodes).samePlayer("Details"))
+        assertFalse(YouTubeUi(nodes).hasSelectedTitle("Next"))
+    }
     @Test fun sidebarCannotProvePlayback(){
         val nodes=listOf(YouTubeUi.Node(id="engagement_panel_top_level_container",collection=true),
             YouTubeUi.Node(parent=0,id="video_title",labels=listOf("Current")),

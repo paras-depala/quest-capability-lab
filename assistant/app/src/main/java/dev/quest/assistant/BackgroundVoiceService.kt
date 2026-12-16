@@ -67,22 +67,24 @@ class BackgroundVoiceService : Service() {
 
         internal fun runCheckTurn(text:String):Boolean{
             val service=running?:return false
-            if(!service.canListen()||service.speaking||service.pendingApproval!=null||AssistantSession.busy||
+            if(!service.canListen()||service.pendingApproval!=null||AssistantSession.busy||
                 !AssistantSession.mediaPreauthorized)return false
-            // Only fixed, local media follow-ups from the visible Checks page.
+            // A validated synthetic follow-up interrupts the previous spoken receipt
+            // just as an accepted barge-in does. Do not combine this with mic evidence.
+            if(service.speaking)service.stopSpeech()
+            service.observedReply=AssistantSession.replySerial
+            service.stopCapture()
+            service.trace("synthetic_turn")
             val control=MediaConversation.control(text)
             if(control!=null){
                 val target=MediaNavigation.playbackTarget()?.takeIf{it.app==MediaApp.YOUTUBE}?:return false
-                service.stopCapture()
                 service.runPlaybackAction(control,target,false)
                 return true
             }
             val step=MediaConversation.parse(text)
             val request=MediaRules.parse(text)
             if(step==null&&request?.episode!=EpisodeSelection.Next)return false
-            service.stopCapture()
-            if(step!=null)AssistantSession.followMedia(text,step,false,service::canListen)
-            else AssistantSession.backgroundMedia(text,requireNotNull(request),service::canListen,false)
+            service.route(text,true,synthetic=true)
             return true
         }
 
@@ -101,6 +103,10 @@ class BackgroundVoiceService : Service() {
     private var lastSpoken = ""
     private var echoUntil = 0L
     private var held = false
+    private var lastId=0L
+    private var heardAt=0L
+    private var dispatchedAt=0L
+    private var routedOp=-1L
     private var micReady=false
     private var decoding=0
     private var gapStart=0L
@@ -228,6 +234,11 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun listenInBackground(now: Long) {
+        if(routedOp>=0&&(!session.busy||session.operationToken()!=routedOp)){
+            trace("completed id="+lastId+" action_ms="+(now-dispatchedAt)+" total_ms="+(now-heardAt)+
+                " outcome="+if(session.operationToken()!=routedOp)"superseded" else session.checkEvidence.name)
+            routedOp=-1L
+        }
         pendingApproval?.let { approval ->
             if (!validApproval(approval, now)) {
                 pendingApproval = null
@@ -295,6 +306,11 @@ class BackgroundVoiceService : Service() {
                             acceptTurn(value,approval,interruptOnly)
                         }
                     }
+                    if(continuous&&session.operationToken()!=op&&session.busy){
+                        routedOp=session.operationToken()
+                        dispatchedAt=SystemClock.elapsedRealtime()
+                        trace("routed id="+lastId+" elapsed_ms="+(dispatchedAt-heardAt))
+                    }
                     if(continuous&&(session.busy||session.operationToken()!=op||session.nativePermissionEpoch!=epoch||
                         session.activeThreadId()!=thread||speaking||!canListen()))stopCapture()
                 },
@@ -313,6 +329,7 @@ class BackgroundVoiceService : Service() {
                 requireUnsilenced = true,
                 backgroundCommands = false,
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
+                onTurn={id,end->lastId=id;heardAt=end;if(!session.busy&&!ContinuousChecks.active())session.resetCheckEvidence()},
                 onDecode={start->decoding=(decoding+if(start)1 else -1).coerceAtLeast(0)},
                 onSpeech=if(nearby&&continuous)({active->if(active)duck() else releaseFocus()}) else null,
                 onHold=if(barge)({value-> if(speaking){held=value;speech.hold(value)}}) else null
@@ -363,19 +380,20 @@ class BackgroundVoiceService : Service() {
         }
     }
 
-    private fun route(text:String,confident:Boolean){
+    private fun route(text:String,confident:Boolean,synthetic:Boolean=false){
         if(text.isBlank()||!canListen()||session.busy)return
-        ContinuousChecks.stop()
+        if(!synthetic)ContinuousChecks.stop()
         val step=MediaConversation.parse(text)
         val request=session.movieChoice(text)?:MediaRules.parse(text)
         if(step!=null||request!=null){
             if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Please repeat that media request.");return}
             if(!session.mediaPreauthorized){speak("Enable session media actions in Permissions first.");return}
             trace("media="+(step?.javaClass?.simpleName?:request?.app?.name))
-            if(step!=null)session.followMedia(text,step,true,::canListen)
-            else session.backgroundMedia(text,requireNotNull(request),::canListen)
+            if(step!=null)session.followMedia(text,step,!synthetic,::canListen)
+            else session.backgroundMedia(text,requireNotNull(request),::canListen,!synthetic)
             return
         }
+        if(synthetic)return
         if(SubmissionPolicy.requiresApproval(session.policy,false)){
             speak("Open the panel to approve sending a chat request.");return
         }

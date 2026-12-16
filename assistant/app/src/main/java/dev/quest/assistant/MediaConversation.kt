@@ -102,6 +102,13 @@ internal object MediaConversation {
         named.matchEntire(words)?.groupValues?.get(1)?.takeIf(::valid)?.let{return Pick(title=it)}
         return null
     }
+    fun restore(original:List<Pair<String,String>>,current:List<Pair<String,String>>,pick:Pick):Int? {
+        val index=choose(original.map{it.first},pick)?:return null
+        if(original==current)return index
+        val wanted=original[index]
+        if(wanted.second.isBlank())return null
+        return current.indices.singleOrNull{current[it]==wanted}
+    }
     fun choose(titles:List<String>,step:Pick):Int? {
         step.index?.let{return it.takeIf{n->n in titles.indices&&titles.count{title->MediaRules.normalized(title)==MediaRules.normalized(titles[n])}==1}}
         val needle=MediaRules.normalized(step.title?:return null)

@@ -43,7 +43,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
     private val mediaNearby:Boolean=false,private val continuous:Boolean=false,private val pausedPlayer:Boolean=false,
-    private val onDecode:((Boolean)->Unit)?=null,private val onSpeech:((Boolean)->Unit)?=null,
+    private val onTurn:((Long,Long)->Unit)?=null,private val onDecode:((Boolean)->Unit)?=null,private val onSpeech:((Boolean)->Unit)?=null,
     private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
     companion object {
         fun useAlternate(context:Context)=context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE)
@@ -139,7 +139,13 @@ internal class QuietSpeechCapture(private val context:Context,
                             " id="+id+" endpoint_ms="+(queued-lastVoice)+" queue_ms="+(began-queued)+
                             " first_ms="+(first-began)+" fallback="+fallback+" retry_ms="+(android.os.SystemClock.elapsedRealtime()-first)+
                             " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
-                        postResult(if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer))answer else null)
+                        val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer))answer else null
+                        ui.post{
+                            if(!cancelled.get()){
+                                onTurn?.invoke(id,lastVoice)
+                                result(safe)
+                            }
+                        }
                     }
                 }
             }catch(_:Exception){
