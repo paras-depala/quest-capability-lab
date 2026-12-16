@@ -29,7 +29,7 @@ internal class VoicePractice(
         val gap = (22 * resources.displayMetrics.density).toInt()
         setPadding(gap,gap,gap,gap)
     }
-    private val dialog = AlertDialog.Builder(activity).setTitle("Voice setup")
+    private val dialog: AlertDialog = AlertDialog.Builder(activity).setTitle("Voice setup")
         .setView(display).setNegativeButton("Cancel", null)
         .setNeutralButton("Reset microphone") { _, _ ->
             if (active()) {
@@ -54,7 +54,7 @@ internal class VoicePractice(
         }, 500)
     }
 
-    private fun active() = !closed && dialog.isShowing && allowed() &&
+    private fun active(): Boolean = !closed && dialog.isShowing && allowed() &&
         dialog.window?.decorView?.hasWindowFocus() == true
 
     fun close() {
