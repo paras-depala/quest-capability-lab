@@ -49,6 +49,7 @@ internal object MediaRules{
         val first=commands.matchEntire(cleaned)
         val second=if(first==null)search.matchEntire(cleaned) else null
         if(first==null&&second==null){
+            if(!barePlay.matches(cleaned))EpisodeTool.local(cleaned)?.let{return it}
             // An exact episode is a local command even without an app suffix.
             // Never claim an explicit destination belonging to another player.
             val raw=barePlay.matchEntire(cleaned)?.groupValues?.get(1)?.trimEnd('.', '!', '?')?:return null

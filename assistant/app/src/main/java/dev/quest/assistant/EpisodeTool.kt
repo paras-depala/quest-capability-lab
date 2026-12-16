@@ -73,6 +73,21 @@ internal object EpisodeTool {
         return rest.trim().split(Regex("\\s+")).all { it in setOf("","of","from","for","the","please","playing","streaming","anime") }
     }
 
+    // Clear title-first requests do not need a model round-trip. Keep app
+    // aliases, title ambiguity and unusual ordering on their existing paths.
+    private val direct=Regex("""^(?:(?:can|could|would|will) you |i (?:want|would like) to |i d like to |let s )?(?:please )?(?:play|put on|watch|start playing|start) (.+)$""")
+    private val namedApp=Regex(""" (?:on|in) stremio(?: (?:2|two) ?d)?$""")
+    fun local(text:String):MediaRequest? {
+        if(!candidate(text) || text.any(Char::isISOControl))return null
+        val p=prompt(text)
+        val body=direct.matchEntire(p)?.groupValues?.get(1)?:return null
+        val raw=body.replace(namedApp,"")
+        if(otherDestination.containsMatchIn(raw))return null
+        val (title,selection)=StremioEpisodeRules.parseTitle(raw)
+        if(selection !is EpisodeSelection.Exact || !matches(text,title,selection.number))return null
+        return MediaRequest(MediaApp.STREMIO,title,true,false,selection,stremio2DOnly=true)
+    }
+
     fun definitions():JSONArray {
         val fields=JSONObject().put("title",JSONObject().put("type","string"))
         for(key in listOf("season","episode"))fields.put(key,JSONObject().put("type","integer"))

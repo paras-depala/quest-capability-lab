@@ -45,8 +45,7 @@ Java_dev_quest_assistant_QuietNative_prepare(JNIEnv *env,jobject,jstring path) {
     env->ReleaseStringUTFChars(path,p);
     return model?JNI_TRUE:JNI_FALSE;
 }
-extern "C" JNIEXPORT jstring JNICALL
-Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jboolean short_command,jboolean decision) {
+static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool short_command,bool decision,int context) {
     if (!pcm||!metrics||env->GetArrayLength(metrics)<2) return nullptr;
     const jsize n=env->GetArrayLength(pcm);
     if(n<32000||n>480000) return nullptr;
@@ -63,6 +62,9 @@ Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,
         // approval words, restrict the vocabulary or force a command to fit.
         auto p=whisper_full_default_params(decision ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
         if(decision)p.beam_search.beam_size=3;
+        // One encoder position per 20 ms. Never crop any recorded speech.
+        if(context && (context < (n+319)/320 || context>whisper_n_audio_ctx(model)))return nullptr;
+        p.audio_ctx=context;
         p.n_threads=4;
         p.language="en";
         p.translate=false;
@@ -104,4 +106,14 @@ Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,
         env->SetFloatArrayRegion(metrics,0,2,values);
         return utf8_string(env,text);
     }catch(...){return nullptr;}
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jboolean short_command,jboolean decision) {
+    return transcribe(env,pcm,metrics,short_command,decision,0);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_quest_assistant_QuietNative_decodeFast(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jint context) {
+    return transcribe(env,pcm,metrics,false,false,context);
 }

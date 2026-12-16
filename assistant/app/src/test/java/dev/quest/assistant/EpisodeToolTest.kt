@@ -52,6 +52,24 @@ class EpisodeToolTest {
         assertFalse(EpisodeTool.matches("Play the first episode of season one of Overlord on another device","Overlord",first))
     }
 
+    @Test fun plainTitleFirstConversationRunsLocallyWithoutGuessing(){
+        for(p in listOf("I want to watch Overlord season one episode one",
+            "Could you play Overlord season one episode one on Stremio 2D",
+            "Please put on Overlord S01E01","Can you put on Overlord season 1 episode 1 please")){
+            val turn=VoiceTurnRouter.route(QuietTranscript(p,.92f,.01f),false,false,true)
+            assertTrue(p,turn is VoiceTurn.Media)
+            val request=(turn as VoiceTurn.Media).request
+            assertEquals("overlord",MediaRules.normalized(request.query))
+            assertEquals(EpisodeSelection.Exact(first),request.episode)
+            assertTrue(request.stremio2DOnly)
+        }
+        for(p in listOf(original,"I want to watch Overlord season 1 on Netflix",
+            "Could you play Overlord S01E01 and then stop","I want to watch Overlord episode one",
+            "I want to watch Overlord S01E01 on another device","I want to watch Overlord S01E01 or S01E02")){
+            assertNull(p,EpisodeTool.local(p))
+        }
+    }
+
     @Test fun noInventedTargetOrArguments(){
         for(text in listOf("Never play Overlord S01E01", "Play Overlord S01E01 on Netflix",
             "Start Overlord S01E01 and then play another","Play Overlord S01E01 or S01E02",

@@ -25,6 +25,7 @@ internal data class QuietTranscript(val text:String,val confidence:Float,val noS
 internal object QuietNative {
     init{System.loadLibrary("questquiet")}
     external fun prepare(path:String):Boolean
+    external fun decodeFast(pcm:ShortArray,metrics:FloatArray,context:Int):String?
     external fun decode(pcm:ShortArray,metrics:FloatArray,shortCommand:Boolean,decision:Boolean):String?
 }
 
@@ -105,7 +106,12 @@ internal class QuietSpeechCapture(private val context:Context,
         if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             postFailure("Microphone permission has not been granted.");return
         }
-        val endpoint=QuietEndpoint.forTurn(interruptOnly,approval,backgroundCommands)
+        val ordinary=!interruptOnly&&!approval&&!backgroundCommands&&practiceInput==null
+        val preview=QuietDecoder.Preview()
+        var lastVoice=0L
+        var decodeStart=0L
+        val endpoint=if(practiceInput!=null&&!approval)QuietEndpoint()
+            else QuietEndpoint.forTurn(interruptOnly,approval,backgroundCommands)
         val frame=ShortArray(QuietEndpoint.FRAME_SAMPLES)
         val ring=Array(QuietEndpoint.PREROLL_FRAMES){ShortArray(frame.size)}
         val utterance=ShortArray((QuietEndpoint.MAX_FRAMES+QuietEndpoint.PREROLL_FRAMES+2)*frame.size)
@@ -178,13 +184,17 @@ internal class QuietSpeechCapture(private val context:Context,
                     // Never accumulate approval audio before the dialog is actually
                     // visible. Its UI owner releases the arm after showing it.
                     if(!armed.get()){
-                        endpoint.reset();utterance.fill(0,0,used);used=0
+                        preview.invalidate();endpoint.reset();utterance.fill(0,0,used);used=0
                         ring.forEach{it.fill(0)};ringCount=0;index=0;continue
                     }
                     if(!endpoint.active&&!voiced)noise=(noise*.94+rms*.06).coerceIn(10.0,650.0)
                     if(!endpoint.active){
                         frame.copyInto(ring[index])
                         index=(index+1)%ring.size;ringCount=minOf(ringCount+1,ring.size)
+                    }
+                    if(voiced){
+                        lastVoice=android.os.SystemClock.elapsedRealtime()
+                        preview.invalidate()
                     }
                     when(endpoint.accept(voiced)){
                         QuietEndpoint.Event.WAIT->Unit
@@ -199,17 +209,23 @@ internal class QuietSpeechCapture(private val context:Context,
                         QuietEndpoint.Event.CONTINUE->{
                             if(used+frame.size>utterance.size)error("Voice buffer exceeded")
                             frame.copyInto(utterance,used);used+=frame.size
+                            if(ordinary&&endpoint.previewDue){
+                                decodeStart=android.os.SystemClock.elapsedRealtime()
+                                preview.start(utterance,used,cancelled)
+                            }
                         }
                         QuietEndpoint.Event.DROP->{
+                            preview.invalidate()
                             // Ambiguous/noisy/overlong recordings never become commands.
                             utterance.fill(0,0,used);used=0
                             ring.forEach{it.fill(0)};ringCount=0;index=0
                             postStage("Incomplete or overlong audio discarded. Listening…")
                         }
                         QuietEndpoint.Event.COMPLETE->{
+                            if(preview.pending())break
                             // Preserve a little trailing silence; discard the rest.
                             val kept=if(interruptOnly||approval||backgroundCommands)used.coerceAtLeast(frame.size)
-                                else (used-(endpoint.silenceFrames-15)*frame.size).coerceAtLeast(frame.size)
+                                else (used-(endpoint.completedSilence-QuietEndpoint.PREVIEW_AT)*frame.size).coerceAtLeast(frame.size)
                             val clip=ShortArray(maxOf(kept,rate*2))
                             utterance.copyInto(clip,0,0,kept)
                             pcm=clip
@@ -218,18 +234,23 @@ internal class QuietSpeechCapture(private val context:Context,
                     }
                 }
             }finally{runCatching{echo?.release()};clearRecord(r)}
-            val clip=pcm?:return
+            val closed=android.os.SystemClock.elapsedRealtime()
             if(cancelled.get())return
             phase="decoding speech"
             postStage(if(interruptOnly)"Checking for Stop or Abort…" else "Transcribing locally…")
-            val metrics=FloatArray(2)
-            val text=QuietNative.decode(clip,metrics,approval||interruptOnly||backgroundCommands,approval&&!interruptOnly)?.trim().orEmpty()
+            val value=if(preview.pending())preview.await() else {
+                decodeStart=android.os.SystemClock.elapsedRealtime()
+                QuietDecoder.decode(pcm?:return,approval||interruptOnly||backgroundCommands,
+                    approval&&!interruptOnly,ordinary,cancelled::get)
+            }
             if(cancelled.get())return
-            val confidence=metrics[0];val noSpeech=metrics[1]
-            postResult(if(text.isNotBlank()&&text.length<=4000&&confidence.isFinite()&&noSpeech.isFinite())
-                QuietTranscript(text,confidence,noSpeech)else null)
+            val end=android.os.SystemClock.elapsedRealtime()
+            if(ordinary)android.util.Log.i("QuestVoiceTiming",
+                "end_ms="+(closed-lastVoice)+" start_ms="+(decodeStart-lastVoice)+
+                " ready_ms="+(end-lastVoice)+" overlap="+preview.pending()+" usable="+(value?.usableForPrompt()==true))
+            postResult(value)
         }catch(ex:Exception){postFailure("Local speech failed while "+phase+" ("+ex.javaClass.simpleName+"). Restart Voice Mode or type.")}
         catch(_:LinkageError){postFailure("The local speech engine could not load. Voice Mode stopped.")}
-        finally{frame.fill(0);ring.forEach{it.fill(0)};utterance.fill(0);pcm?.fill(0)}
+        finally{preview.invalidate();frame.fill(0);ring.forEach{it.fill(0)};utterance.fill(0);pcm?.fill(0)}
     }
 }

@@ -1,8 +1,9 @@
 package dev.quest.assistant
 
-/** 20 ms PCM frames, with a two-second trailing-silence endpoint. */
+/** 20 ms PCM frames. Ordinary turns allow more time after a mid-sentence pause. */
 internal class QuietEndpoint(val silenceFrames:Int=SILENT_FRAMES,private val minVoicedFrames:Int=12,
-    private val maxFrames:Int=MAX_FRAMES,private val allowBoundedStopWindow:Boolean=false) {
+    private val maxFrames:Int=MAX_FRAMES,private val allowBoundedStopWindow:Boolean=false,
+    private val adaptive:Boolean=false) {
     init { require(silenceFrames in 25..SILENT_FRAMES); require(minVoicedFrames in 3..20);require(maxFrames in 80..MAX_FRAMES) }
     companion object {
         // A wake phrase or "Status" is shorter than a conversational turn.
@@ -10,8 +11,9 @@ internal class QuietEndpoint(val silenceFrames:Int=SILENT_FRAMES,private val min
         fun forTurn(interruptOnly:Boolean,approval:Boolean,backgroundCommands:Boolean)=when {
             interruptOnly -> QuietEndpoint(25,5,120,true)
             approval || backgroundCommands -> QuietEndpoint(45,5)
-            else -> QuietEndpoint()
+            else -> QuietEndpoint(40,adaptive=true)
         }
+        const val PREVIEW_AT=15
         const val SAMPLE_RATE=16_000
         const val FRAME_SAMPLES=320
         const val PREROLL_FRAMES=15
@@ -23,6 +25,16 @@ internal class QuietEndpoint(val silenceFrames:Int=SILENT_FRAMES,private val min
     private var voicedCount=0
     private var quiet=0
     private var frames=0
+    private var paused=false
+    var completedSilence=0
+        private set
+    val previewDue get()=adaptive && quiet==PREVIEW_AT && voicedCount>=minVoicedFrames && frames<=500
+    private fun requiredSilence()=when {
+        !adaptive -> silenceFrames
+        frames-quiet>=500 -> SILENT_FRAMES
+        paused || frames-quiet>=300 -> 70
+        else -> silenceFrames
+    }
     var active=false
         private set
     fun accept(voiced:Boolean):Event {
@@ -33,8 +45,9 @@ internal class QuietEndpoint(val silenceFrames:Int=SILENT_FRAMES,private val min
             return Event.START
         }
         frames++
-        if(voiced){voicedCount++;quiet=0}else quiet++
-        if(quiet>=silenceFrames){
+        if(voiced){if(quiet>=PREVIEW_AT)paused=true;voicedCount++;quiet=0}else quiet++
+        if(quiet>=requiredSilence()){
+            completedSilence=quiet
             val complete=voicedCount>=minVoicedFrames
             reset()
             return if(complete)Event.COMPLETE else Event.DROP
@@ -47,5 +60,5 @@ internal class QuietEndpoint(val silenceFrames:Int=SILENT_FRAMES,private val min
         }
         return Event.CONTINUE
     }
-    fun reset(){lead=0;voicedCount=0;quiet=0;frames=0;active=false}
+    fun reset(){lead=0;voicedCount=0;quiet=0;frames=0;paused=false;active=false}
 }
