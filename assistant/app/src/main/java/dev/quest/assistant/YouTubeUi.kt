@@ -209,10 +209,18 @@ internal class YouTubeUi(private val nodes: List<Node>) {
             player.parent==0&&player.viewClass=="android.view.ViewGroup"&&player.safe&&player.clickable&&!player.collection&&
             resource(player.id)=="player_ui_container"&&player.labels.map(::key).toSet()==setOf("video player")
     }
+    private fun playerTitle(i:Int):Boolean {
+        val n=nodes[i]
+        if(n.password||n.editable||MediaRules.suggestion(n.id))return false
+        val path=ancestors(i,nodes.size)
+        return path.none{j->nodes[j].collection&&!(j==n.parent&&resource(nodes[j].id)=="engagement_panel_top_level_container"&&resource(n.id)=="video_title")}
+    }
+    private fun headings()=nodes.indices.filter{resource(nodes[it].id)=="video_title"&&playerTitle(it)}
+        .flatMap{nodes[it].labels}.map(::key).filter{it.isNotBlank()}.distinct()
     fun samePlayer(title:String,verifiedWindow:Boolean=false):Boolean {
         if(title.isBlank())return false
-        val fields=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
-        if(fields.isNotEmpty())return key(title) in fields
+        val fields=headings()
+        if(fields.isNotEmpty())return key(title) in fields&&(adVisible()||fields.size==1)
         return hiddenPlayerReveal()!=null||verifiedWindow&&nodes.size==6&&questSurface()&&
             nodes[3].parent==2&&resource(nodes[3].id)=="skip_ad_button_container"&&nodes[4].parent==3&&nodes[5].parent==3
     }
@@ -236,9 +244,11 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     fun hasSelectedTitle(title: String): Boolean {
         val expected = key(title)
         if (expected.isEmpty() || adVisible()) return false
+        val titles=headings()
+        if(titles.isNotEmpty())return titles.singleOrNull()==expected
         return nodes.indices.any { index ->
             val node = nodes[index]
-            node.safe && !MediaRules.suggestion(node.id) &&
+            node.safe && playerTitle(index) &&
                 ancestors(index, nodes.size).none { resource(nodes[it].id) == questResultGrid && nodes[it].collection } &&
                 node.labels.any { titleLines(it).any { label -> key(label) == expected } }
         }

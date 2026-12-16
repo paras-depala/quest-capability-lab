@@ -43,6 +43,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
     private val mediaNearby:Boolean=false,private val continuous:Boolean=false,private val pausedPlayer:Boolean=false,
+    private val onDecode:((Boolean)->Unit)?=null,private val onSpeech:((Boolean)->Unit)?=null,
     private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
     companion object {
         fun useAlternate(context:Context)=context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE)
@@ -55,6 +56,7 @@ internal class QuietSpeechCapture(private val context:Context,
         private const val MODEL_SIZE=59721011L
         private val worker=Executors.newSingleThreadExecutor{r->Thread(r,"quest-quiet-speech")}
         private val decoder=Executors.newSingleThreadExecutor{r->Thread(r,"quest-live-decoder")}
+        private val turns=java.util.concurrent.atomic.AtomicLong()
         private val slots=java.util.concurrent.Semaphore(2)
         private var modelReady=false // accessed only by worker
         private fun modelPath(context:Context):String{
@@ -105,19 +107,26 @@ internal class QuietSpeechCapture(private val context:Context,
     /** Capture stays live while the current clip is decoded. Only two pending clips may
      * exist and a change of owner or operation invalidates the whole capture. */
     private fun enqueue(clip:ShortArray,early:QuietDecoder.Preview,lastVoice:Long,brief:Boolean){
+        val id=turns.incrementAndGet()
+        val queued=android.os.SystemClock.elapsedRealtime()
         if(!slots.tryAcquire()){
             early.invalidate()
             clip.fill(0)
-            android.util.Log.i("QuestContinuous","queue_full")
+            android.util.Log.i("QuestContinuous","queue_full id="+id)
             return
         }
+        ui.post{if(!cancelled.get())onDecode?.invoke(true)}
         decoder.execute{
+            val began=android.os.SystemClock.elapsedRealtime()
             try{
                 val stale={cancelled.get()||android.os.SystemClock.elapsedRealtime()-lastVoice>15_000L}
                 if(!stale()){
-                    val value=if(early.pending())early.await() else QuietDecoder.decode(clip,false,false,true,stale)
+                    var fallback=false
+                    val value=if(early.pending())early.await() else QuietDecoder.decode(clip,false,false,true,stale){fallback=true}
+                    val first=android.os.SystemClock.elapsedRealtime()
+                    fallback=fallback||early.retried
                     val focused=pausedPlayer&&clip.size<=40_000
-                    val retry=(if(focused)ContinuousVoice.retryPaused(value) else ContinuousVoice.needsSearchRetry(value))&&!stale()
+                    val retry=(if(focused)ContinuousVoice.retryPaused(value) else !brief&&ContinuousVoice.needsSearchRetry(value))&&!stale()
                     val answer=if(retry){
                         // An unprompted second pass. The only extra action available
                         // for a verified paused window is an exact local Resume.
@@ -127,8 +136,10 @@ internal class QuietSpeechCapture(private val context:Context,
                     if(!stale()){
                         val kind=ContinuousVoice.kind(answer)
                         android.util.Log.i("QuestContinuous","decoded="+kind+" retry="+retry+
+                            " id="+id+" endpoint_ms="+(queued-lastVoice)+" queue_ms="+(began-queued)+
+                            " first_ms="+(first-began)+" fallback="+fallback+" retry_ms="+(android.os.SystemClock.elapsedRealtime()-first)+
                             " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
-                        postResult(if(!brief||AbortWords.recognized(answer)!=null||ContinuousVoice.resumeMatch(answer))answer else null)
+                        postResult(if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer))answer else null)
                     }
                 }
             }catch(_:Exception){
@@ -136,6 +147,9 @@ internal class QuietSpeechCapture(private val context:Context,
             }finally{
                 clip.fill(0)
                 early.invalidate()
+                if(cancelled.get()||android.os.SystemClock.elapsedRealtime()-lastVoice>15000L)
+                    android.util.Log.i("QuestContinuous","expired_or_cancelled id="+id)
+                ui.post{if(!cancelled.get())onDecode?.invoke(false)}
                 slots.release()
             }
         }
@@ -157,7 +171,7 @@ internal class QuietSpeechCapture(private val context:Context,
             held=value
             ui.post{if(!cancelled.get())onHold.invoke(value)}
         }
-        val endpoint=if(continuous&&pausedPlayer)QuietEndpoint(32,5,adaptive=true)
+        val endpoint=if(continuous&&(pausedPlayer||mediaNearby))QuietEndpoint(32,5,adaptive=true)
             else if(onHold!=null)QuietEndpoint(40,7,adaptive=true)
             else if(practiceInput!=null&&!approval)QuietEndpoint()
             else QuietEndpoint.forTurn(interruptOnly,approval,backgroundCommands)
@@ -259,6 +273,7 @@ internal class QuietSpeechCapture(private val context:Context,
                         QuietEndpoint.Event.CONTINUE->{
                             if(voiced)voicedFrames++
                             if(endpoint.sustained)hold(true)
+                            if(voiced&&voicedFrames==18&&onSpeech!=null)ui.post{if(!cancelled.get())onSpeech.invoke(true)}
                             if(used+frame.size>utterance.size)error("Voice buffer exceeded")
                             frame.copyInto(utterance,used);used+=frame.size
                             if(ordinary&&endpoint.previewDue){
@@ -267,6 +282,8 @@ internal class QuietSpeechCapture(private val context:Context,
                             }
                         }
                         QuietEndpoint.Event.DROP->{
+                            if(continuous)android.util.Log.i("QuestContinuous","endpoint_drop")
+                            if(onSpeech!=null)ui.post{if(!cancelled.get())onSpeech.invoke(false)}
                             hold(false)
                             preview.invalidate()
                             // Ambiguous/noisy/overlong recordings never become commands.
@@ -284,7 +301,8 @@ internal class QuietSpeechCapture(private val context:Context,
                             if(continuous){
                                 val early=preview
                                 preview=QuietDecoder.Preview()
-                                enqueue(clip,early,lastVoice,pausedPlayer&&voicedFrames<12)
+                                if(onSpeech!=null)ui.post{if(!cancelled.get())onSpeech.invoke(false)}
+                                enqueue(clip,early,lastVoice,(pausedPlayer||mediaNearby)&&voicedFrames<12)
                                 utterance.fill(0,0,used);used=0
                                 ring.forEach{it.fill(0)};ringCount=0;index=0
                                 lastVoice=0L;decodeStart=0L

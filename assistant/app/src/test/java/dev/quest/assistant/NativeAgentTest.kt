@@ -13,6 +13,19 @@ class NativeAgentTest {
     private fun turn(vararg rows:JSONObject)=ModelTurn("",JSONArray(rows.toList()))
     private fun start()=JSONArray().put(JSONObject().put("role","user").put("content","Do it"))
     private fun ok()=ActionResult("executed","Verified")
+    @Test fun contextualChoiceIsSingleAndBoundToPrompt(){
+        val input=start()
+        input.getJSONObject(0).put("content","freeze the video")
+        val pause=call("current_media","""{"action":"pause"}""")
+        fun runChoice(vararg calls:JSONObject)=NativeAgent.run(input,AtomicBoolean(false),{turn(*calls)},
+            NativeExecutor{_,_->error("No direct action")},mediaChoice="pause").mediaChoice
+        assertEquals("pause",runChoice(pause))
+        assertNull(runChoice(pause,pause))
+        assertNull(runChoice(call("current_media","""{"action":"resume"}""")))
+        input.getJSONObject(0).put("content","do not freeze the video")
+        assertNull(runChoice(pause))
+        assertEquals(1,DeviceTools.definitions(true,false,true,true,"pause").getJSONObject(0).getJSONArray("tools").length())
+    }
     @Test fun namespaceDefinitionsAndArguments(){
         val ns=DeviceTools.definitions().getJSONObject(0)
         assertEquals("namespace",ns.getString("type"))

@@ -27,7 +27,7 @@ internal class BackgroundVoiceWindow(startedAt: Long, private val continuous: Bo
             return Command.WAKE
         }
         if (!awake(now)) return null
-        val playback = MediaRules.playbackCommand(words)
+        val playback = MediaConversation.control(value.text)
         val command = when (words) {
             "go to sleep", "sleep", "assistant sleep" -> Command.SLEEP
             "status", "assistant status", "battery", "battery level" -> Command.STATUS

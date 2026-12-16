@@ -4,7 +4,7 @@ package dev.quest.assistant
 internal object MediaConversation {
     sealed interface Step
     data class Search(val query:String,val closeStremio:Boolean=false,val contextual:Boolean=false):Step
-    data class Pick(val index:Int?=null,val title:String?=null):Step
+    data class Pick(val index:Int?=null,val title:String?=null,val back:Boolean=false,val another:Boolean=false):Step
     data class Faster(val ceiling:Int?=null):Step
     data class Seek(val seconds:Int):Step
     private val prefix=Regex("""^(?:(?:please|can you|could you|would you|now|no|actually|just) )+""")
@@ -35,9 +35,51 @@ internal object MediaConversation {
         val request=MediaRules.parse(text)?:return false
         return !request.play&&!request.confirmAppName&&valid(MediaRules.normalized(request.query))
     }
+    object Next:Step
+    data class Control(val value:PlaybackControl):Step
+    private val quoted=Regex("""["“”]|^'|'$""")
+    private fun words(text:String)=MediaRules.normalized(ContinuousVoice.clean(text)).replace(prefix,"").removeSuffix(" please")
+    fun control(text:String):PlaybackControl? {
+        if(quoted.containsMatchIn(text))return null
+        val w=words(text)
+        return when{
+            Regex("""(?:pause|hold)(?: the)? (?:it|that|video|movie|episode|playback|media)|pause(?: pause)?""").matches(w)->PlaybackControl.PAUSE
+            Regex("""(?:unpause|resume|continue|play)(?: the)? (?:it|that|video|movie|episode|playback|media)|resume(?: resume)?|unpause|carry on|keep playing|continue playing""").matches(w)&&!w.startsWith("play ")->PlaybackControl.RESUME
+            else->null
+        }
+    }
+    // The model may confirm one grounded interpretation, never invent arguments.
+    fun proposal(text:String):Pair<String,Step>? {
+        if(quoted.containsMatchIn(text)||text.length>250)return null
+        val w=words(text)
+        val canonical=when{
+            w in setOf("freeze the video","hold on a second","put this on hold","stop the video for a moment")->"pause"
+            w in setOf("let it roll","get it playing again","start it up again","carry on watching")->"resume"
+            w in setOf("take me back to the results","return to my results")->"go back"
+            w in setOf("put the next episode on","move on to the next episode")->return "next_episode" to Next
+            w in setOf("this stream keeps freezing","this link is too slow")->"try a faster stream"
+            w.startsWith("take it back ")->"rewind "+w.removePrefix("take it back ")
+            w.startsWith("pull up results for ")->"search youtube for "+w.removePrefix("pull up results for ")
+            w.startsWith("put on the ")->"select the "+w.removePrefix("put on the ")
+            else->return null
+        }
+        val action=parse(canonical)?:return null
+        return (when(action){
+            is Control->action.value.name.lowercase()
+            is Pick->if(action.back)"back" else "select"
+            is Search->"search"
+            is Faster->"replace_stream"
+            is Seek->"seek"
+            else->return null
+        }) to action
+    }
     fun parse(text:String):Step? {
         if(text.length>250||text.any{it.isISOControl()||it in "/;=<>@"})return null
-        val words=singleRequest(MediaRules.normalized(ContinuousVoice.clean(text))).replace(prefix,"")
+        if(quoted.containsMatchIn(text))return null
+        control(text)?.let{return Control(it)}
+        val words=singleRequest(words(text))
+        if(words in setOf("play another one","another one","try another video","play another video"))return Pick(another=true)
+        if(words in setOf("go back","back","back to results","go back to the results","show the results again"))return Pick(back=true)
         search.matchEntire(words)?.groupValues?.let { g->
             val close=g[1].isNotEmpty()
             if(close&&g[3].isEmpty()||!valid(g[4])||Regex("""\b(?:on|in) (?:stremio|netflix|youtube|you tube)\b""").containsMatchIn(g[4]))return null
@@ -52,7 +94,7 @@ internal object MediaConversation {
             if(seconds>600)return null
             return Seek(if(g[1].endsWith("forward"))seconds else -seconds)
         }
-        pick.matchEntire(words)?.let{
+        pick.matchEntire(words.removeSuffix(" instead"))?.let{
             val value=it.groupValues[1]
             val i=value.toIntOrNull()?.takeIf{n->n in 1..10}?.minus(1)?:order.indexOf(value)
             if(i>=0)return Pick(index=i)
@@ -61,7 +103,7 @@ internal object MediaConversation {
         return null
     }
     fun choose(titles:List<String>,step:Pick):Int? {
-        step.index?.let{return it.takeIf{n->n in titles.indices}}
+        step.index?.let{return it.takeIf{n->n in titles.indices&&titles.count{title->MediaRules.normalized(title)==MediaRules.normalized(titles[n])}==1}}
         val needle=MediaRules.normalized(step.title?:return null)
         if(!valid(needle))return null
         val keys=titles.map(MediaRules::normalized)

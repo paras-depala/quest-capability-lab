@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** A background turn cannot show dialogs, change grants, inspect arbitrary windows or run shell commands. */
 internal class BackgroundActions(context:Context,private val text:String,private val active:()->Boolean):NativeExecutor {
+    fun stillActive()=active()&&epoch==AssistantSession.nativePermissionEpoch&&thread==AssistantSession.activeThreadId()&&owner==AssistantSession.account?.id
     private val apps=InstalledApps(context)
     private val targets=AppActionScope()
     private val main=Handler(Looper.getMainLooper())

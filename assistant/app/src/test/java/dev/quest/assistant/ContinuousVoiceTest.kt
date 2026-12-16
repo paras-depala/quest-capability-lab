@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContinuousVoiceTest {
+    @Test fun sharedPlayerCommandsAndRecovery(){
+        for(s in listOf("Rosie, pause","Could you pause the video?","Pause that please","pause pause"))
+            assertEquals(PlaybackControl.PAUSE,MediaConversation.control(s))
+        for(s in listOf("Carry on","Resume playback","please unpause it"))
+            assertEquals(PlaybackControl.RESUME,MediaConversation.control(s))
+        for(s in listOf("don't pause","why did it pause","he said pause","“Pause”","pause then buy","pause and resume"))
+            assertNull(MediaConversation.control(s))
+        assertTrue((MediaConversation.parse("go back") as MediaConversation.Pick).back)
+        assertEquals(MediaConversation.Seek(-30),MediaConversation.parse("Go back 30 seconds"))
+        assertEquals(1,(MediaConversation.parse("Could you play the second one instead?") as MediaConversation.Pick).index)
+        assertTrue(MediaConversation.parse("Go back and search for Chinese dragons") is MediaConversation.Search)
+        assertNull(MediaConversation.choose(listOf("same","same"),MediaConversation.Pick(1)))
+        assertNull(MediaConversation.proposal("do not freeze the video"))
+        assertEquals("pause",MediaConversation.proposal("freeze the video")?.first)
+    }
+    @Test fun sidebarCannotProvePlayback(){
+        val nodes=listOf(YouTubeUi.Node(id="engagement_panel_top_level_container",collection=true),
+            YouTubeUi.Node(parent=0,id="video_title",labels=listOf("Current")),
+            YouTubeUi.Node(parent=0,collection=true),YouTubeUi.Node(parent=2,id="video_title",labels=listOf("Next")))
+        assertFalse(YouTubeUi(nodes).hasSelectedTitle("Next"))
+        assertFalse(YouTubeUi(nodes).samePlayer("Next"))
+        assertTrue(YouTubeUi(nodes).hasSelectedTitle("Current"))
+    }
+    @Test fun shortSpeechCannotBecomeAnUnrelatedAction(){
+        assertTrue(ContinuousVoice.briefAllowed(heard("pause"),false))
+        assertTrue(ContinuousVoice.briefAllowed(heard("carry on"),true))
+        for(text in listOf("approve","go back","what time is it","search for cats","resume"))
+            assertFalse(ContinuousVoice.briefAllowed(heard(text),false))
+        assertFalse(ContinuousVoice.briefAllowed(QuietTranscript("Pause",.6f,.1f),false))
+    }
     private fun heard(text:String)=QuietTranscript(text,.95f,.07f)
     @Test fun pausedWindowRecoversOnlyExactResumeAndRejectsOtherSpeech(){
         for(text in listOf("Resume","Résumé.","Please resume playback","Rosie, resume the video","Continue playing")){

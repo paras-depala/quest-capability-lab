@@ -252,6 +252,7 @@ class MediaNavigationService:AccessibilityService(){
         stremioDiscovery.cancel(reason)
         playback?.let{p->finishPlayback(p,reason+if(p.dispatched)" Android accepted the playback command before stopping." else "",evidence)}
         val t=task?:return
+        if(t.request.pick!=null&&evidence==MediaEvidence.PLAYER_CONTROL)gridMemory?.selected=t.selectedTitle
         task=null;ui.removeCallbacks(tick);filter(null)
         HeadsetAcceptance.noteMedia(t.request,evidence)
         t.complete(MediaOutcome(reason,evidence,player,t.searchObserved,t.stremio?.observed,
@@ -1149,11 +1150,11 @@ class MediaNavigationService:AccessibilityService(){
         }
     }
 
-    private class Grid(val target:String,val window:Int,val titles:List<String>,val epoch:Long,val thread:String,val time:Long)
+    private class Grid(val target:String,val window:Int,val titles:List<String>,val query:String,val owner:String?,val epoch:Long,val thread:String,val time:Long,var selected:String?=null)
     private var gridMemory:Grid?=null
     private fun sameGrid(t:Task,nodes:List<Node>,titles:List<String>):Boolean {
         val g=gridMemory?:return false
-        return g.target==t.target&&nodes.first().info.windowId==g.window&&t.request.contextWindow==g.window&&
+        return g.owner==AssistantSession.account?.id&&g.target==t.target&&nodes.first().info.windowId==g.window&&t.request.contextWindow==g.window&&
             g.epoch==AssistantSession.nativePermissionEpoch&&g.thread==AssistantSession.activeThreadId()&&
             SystemClock.elapsedRealtime()-g.time in 0..600_000L&&titles.isNotEmpty()&&titles==g.titles
     }
@@ -1235,10 +1236,49 @@ class MediaNavigationService:AccessibilityService(){
                 if(!verifyLinkedSearch(t,nodes,now))return
                 val pick=t.request.pick
                 if(pick!=null){
-                    val grid=youtubeUi(nodes).grid()
+                    val view=youtubeUi(nodes)
+                    val grid=view.grid()
+                    val g=gridMemory
+                    if(g==null||!sameGrid(t,nodes,g.titles)){
+                        cancelTask("Which YouTube search should I use?");return
+                    }
+                    if(grid.isEmpty()){
+                        if(t.backedOut){
+                            if(now-t.waitUntil>4000L)cancelTask("I couldn't verify the previous results.")
+                            return
+                        }
+                        val previous=g.selected
+                        if(previous==null||!view.samePlayer(previous)||t.target!=vr||view.adVisible()||nodes.none{it.safe&&it.id.endsWith("/player_ui_container")}||
+                            !guard(t,nodes.first().info)){
+                            cancelTask("I couldn't identify the YouTube player.");return
+                        }
+                        val root=getRootInActiveWindow(0)
+                        if(root==null||root.windowId!=g.window||root.packageName?.toString()!=vr){
+                            cancelTask("The YouTube window changed.");return
+                        }
+                        val fresh=collect(root,vr)
+                        if(!youtubeUi(fresh).samePlayer(previous)||fresh.none{it.safe&&it.id.endsWith("/player_ui_container")}||youtubeUi(fresh).adVisible()||
+                            !guard(t,fresh.first().info)){cancelTask("The player changed.");return}
+                        t.backedOut=true
+                        t.actions++
+                        if(!performGlobalAction(GLOBAL_ACTION_BACK))cancelTask("YouTube declined Back.")
+                        else t.waitUntil=now+450L
+                        return
+                    }
+                    if(pick.back){
+                        if(sameGrid(t,nodes,grid.map{it.title})&&view.searchMatches(g.query))
+                            cancelTask("Your search results are visible.",MediaEvidence.MATCHING_RESULTS)
+                        else cancelTask("The results changed. Please name the video.")
+                        return
+                    }
                     val titles=grid.map{it.title}
-                    val i=MediaConversation.choose(titles,pick)
-                    if(!sameGrid(t,nodes,titles)||i==null){
+                    val desired=if(pick.another){
+                        val last=titles.indexOf(g.selected)
+                        if(last<0||titles.size<2){cancelTask("Which video should I play?");return}
+                        MediaConversation.Pick(index=(last+1)%titles.size)
+                    }else pick
+                    val i=MediaConversation.choose(titles,desired)
+                    if(!view.searchMatches(g.query)||!sameGrid(t,nodes,titles)||i==null){
                         cancelTask("The results changed or that video wasn't unique. Search again or name the exact video.")
                         return
                     }
@@ -1248,7 +1288,7 @@ class MediaNavigationService:AccessibilityService(){
                     }
                     val fresh=collect(current,t.target)
                     val cards=youtubeUi(fresh).grid()
-                    if(cards.map{it.title}!=titles){cancelTask("The YouTube results changed.");return}
+                    if(!youtubeUi(fresh).searchMatches(g.query)||cards.map{it.title}!=titles){cancelTask("The YouTube results changed.");return}
                     t.searchObserved=true
                     t.fingerprint=fingerprint(fresh)
                     if(act(t,fresh[cards[i].card].info,AccessibilityNodeInfo.ACTION_CLICK)){
@@ -1263,7 +1303,7 @@ class MediaNavigationService:AccessibilityService(){
                     val view=youtubeUi(nodes)
                     val cards=view.grid()
                     if(cards.isNotEmpty()&&view.searchMatches(t.request.query)){
-                        gridMemory=Grid(t.target,nodes.first().info.windowId,cards.map{it.title},
+                        gridMemory=Grid(t.target,nodes.first().info.windowId,cards.map{it.title},t.request.query,AssistantSession.account?.id,
                             AssistantSession.nativePermissionEpoch,AssistantSession.activeThreadId(),now)
                         t.searchObserved=true
                         android.util.Log.i("QuestContinuous","results="+cards.size)

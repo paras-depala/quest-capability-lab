@@ -70,10 +70,11 @@ class BackgroundVoiceService : Service() {
             if(!service.canListen()||service.speaking||service.pendingApproval!=null||AssistantSession.busy||
                 !AssistantSession.mediaPreauthorized)return false
             // Only fixed, local media follow-ups from the visible Checks page.
-            if(text=="Pause"||text=="Resume"){
+            val control=MediaConversation.control(text)
+            if(control!=null){
                 val target=MediaNavigation.playbackTarget()?.takeIf{it.app==MediaApp.YOUTUBE}?:return false
                 service.stopCapture()
-                service.runPlaybackAction(if(text=="Pause")PlaybackControl.PAUSE else PlaybackControl.RESUME,target,false)
+                service.runPlaybackAction(control,target,false)
                 return true
             }
             val step=MediaConversation.parse(text)
@@ -100,6 +101,44 @@ class BackgroundVoiceService : Service() {
     private var lastSpoken = ""
     private var echoUntil = 0L
     private var held = false
+    private var micReady=false
+    private var decoding=0
+    private var gapStart=0L
+    private var mediaUntil=0L
+    private var focus:android.media.AudioFocusRequest?=null
+    private var focusDisabled=false
+    private var nextFocus=0L
+    private fun releaseFocus(){
+        val request=focus?:return
+        focus=null
+        runCatching{getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(request)}
+        trace("focus_released")
+    }
+    private fun duck(){
+        val now=SystemClock.elapsedRealtime()
+        if(focusDisabled||focus!=null||now<nextFocus||!canListen()||!mediaPlaying()||
+            MediaNavigation.playbackTarget()==null)return
+        val audio=getSystemService(android.media.AudioManager::class.java)
+        val attrs=android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        lateinit var request:android.media.AudioFocusRequest
+        request=android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(attrs).setOnAudioFocusChangeListener({change->
+                if(focus===request&&change<0){focusDisabled=true;releaseFocus()}
+            },ui).build()
+        nextFocus=now+8000L
+        if(runCatching{audio.requestAudioFocus(request)}.getOrNull()!=android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED){
+            focusDisabled=true
+            trace("focus_denied")
+            return
+        }
+        trace("focus_granted")
+        focus=request
+        ui.postDelayed({
+            if(focus===request&&!mediaPlaying()){focusDisabled=true;trace("focus_interrupted");releaseFocus()}
+        },300L)
+        ui.postDelayed({if(focus===request)releaseFocus()},3500L)
+    }
     private fun mediaPlaying()=ContinuousVoice.playing(this)
     private fun trace(event:String)=android.util.Log.i("QuestContinuous",event)
     private var captureApproval: PlaybackApproval? = null
@@ -204,7 +243,8 @@ class BackgroundVoiceService : Service() {
         // utterance can start while Android is still verifying the player.
         val resuming=session.resuming(now)&&pendingApproval==null&&!speaking
         val interruptOnly = session.busy&&!resuming || pendingApproval != null && approval == null
-        val nearby = !speaking && (resuming||mediaPlaying())
+        if(!speaking&&(resuming||mediaPlaying()))mediaUntil=now+550L
+        val nearby = !speaking && (now<mediaUntil||focus!=null)
         if (captureForInterrupt != interruptOnly || captureApproval !== approval || captureSpeech!=speaking ||
             mediaAtCapture!=nearby && !interruptOnly) stopCapture()
         if (capture == null && now >= nextCapture) {
@@ -222,6 +262,9 @@ class BackgroundVoiceService : Service() {
                 ready = {
                     if (canListen()) {
                         HeadsetAcceptance.note(HeadsetAcceptance.Signal.BACKGROUND_MIC)
+                        micReady=true
+                        if(gapStart>0L)trace("mic_gap_ms="+(SystemClock.elapsedRealtime()-gapStart))
+                        gapStart=0L
                         failures=0
                         trace("ready media="+nearby+" interrupt="+interruptOnly+" speaking="+speaking+" paused="+(paused!=null))
                         if (approval == null) showListening()
@@ -270,12 +313,16 @@ class BackgroundVoiceService : Service() {
                 requireUnsilenced = true,
                 backgroundCommands = false,
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
+                onDecode={start->decoding=(decoding+if(start)1 else -1).coerceAtLeast(0)},
+                onSpeech=if(nearby&&continuous)({active->if(active)duck() else releaseFocus()}) else null,
                 onHold=if(barge)({value-> if(speaking){held=value;speech.hold(value)}}) else null
             ).also { it.start() }
         }
         if (speaking) show("Speaking · say Stop everything")
         else if (session.busy) show("Task running · say Stop everything")
-        else if (notificationState.startsWith("Microphone listening")) showListening()
+        else if(decoding>0)show("Transcribing locally")
+        else if(micReady&&pendingApproval==null)showListening()
+        else if(!micReady&&now>=nextCapture)show("Opening microphone")
     }
 
     private fun acceptTurn(value: QuietTranscript?, approval: PlaybackApproval?, interruptOnly: Boolean) {
@@ -439,12 +486,17 @@ class BackgroundVoiceService : Service() {
 
     private fun stopCapture() {
         if(held){held=false;speech.hold(false)}
+        if(!speaking)releaseFocus()
+        if(micReady)gapStart=SystemClock.elapsedRealtime()
+        micReady=false
+        decoding=0
         capture?.stop()
         capture = null
         captureApproval = null
     }
 
     private fun stopSpeech() {
+        releaseFocus()
         speechTicket++
         if(speaking)echoUntil=SystemClock.elapsedRealtime()+1800L
         speaking = false
@@ -457,6 +509,7 @@ class BackgroundVoiceService : Service() {
         stopCapture()
         speaking = true
         lastSpoken=text
+        duck()
         trace("speaking")
         val ticket = speechTicket
         val id = "background-voice-$ticket"

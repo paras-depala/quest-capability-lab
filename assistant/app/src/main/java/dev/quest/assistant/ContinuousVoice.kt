@@ -25,7 +25,7 @@ internal object ContinuousVoice {
         if (MediaConversation.searchOnly(value.text))return true
         if (media) {
             if (!value.usableForControl() || value.noSpeech > .35f) return false
-            if (!request.containsMatchIn(words) && !addressed.containsMatchIn(words) && !followUp && MediaConversation.parse(value.text)==null) return false
+            if (!request.containsMatchIn(words) && !addressed.containsMatchIn(words) && !followUp && MediaConversation.parse(value.text)==null && MediaConversation.proposal(value.text)==null) return false
         }
         return value.usableForControl() || (!media && value.confidence >= .65f && !request.containsMatchIn(words))
     }
@@ -38,6 +38,12 @@ internal object ContinuousVoice {
             "résumé","résume","resumé","re sume","continue playback","continue playing","keep playing")
     }
     fun resumeMatch(v:QuietTranscript?)=v!=null&&resumeWords(v)&&v.confidence in .55f..1f&&v.noSpeech in 0f..0.55f
+    fun briefAllowed(v:QuietTranscript?,paused:Boolean):Boolean {
+        if(AbortWords.recognized(v)!=null)return true
+        if(paused&&resumeMatch(v))return true
+        return v!=null&&v.usableForControl()&&v.noSpeech in 0f..0.35f&&
+            MediaConversation.control(v.text)==if(paused)PlaybackControl.RESUME else PlaybackControl.PAUSE
+    }
     fun retryPaused(v:QuietTranscript?)=needsSearchRetry(v)||v!=null&&
         (MediaRules.normalized(v.text).isBlank()||resumeWords(v)&&!resumeMatch(v))
     fun recoverPaused(first:QuietTranscript?,second:QuietTranscript?):QuietTranscript?{

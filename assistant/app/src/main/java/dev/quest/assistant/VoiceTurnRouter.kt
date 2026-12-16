@@ -37,6 +37,7 @@ internal object VoiceTurnRouter {
             return VoiceTurn.Control(control)
         }
         if(modal)return VoiceTurn.Ignored("A menu is open. Say a control label, or say Assistant help.")
+        if(MediaConversation.control(text)!=null&&conversation&&value.usableForControl())return VoiceTurn.Prompt(text)
         if(MediaRules.playbackCommand(text)!=null){
             return if(value.usableForControl()) VoiceTurn.Control(UiSpeech("playback help"))
                 else VoiceTurn.Ignored("Playback command recognition uncertain; please repeat.")

@@ -50,7 +50,7 @@ internal object DeviceTools {
         "force_stop_app"->"Force-stop the installed app "+action.value+". This may interrupt playback or discard unsaved work. The app may need to be relaunched."
         else->"Unsupported action."
     }
-    fun definitions(includeApps:Boolean=false,includeForceStop:Boolean=false,preauthorized:Boolean=false,background:Boolean=false):JSONArray {
+    fun definitions(includeApps:Boolean=false,includeForceStop:Boolean=false,preauthorized:Boolean=false,background:Boolean=false,mediaChoice:String?=null):JSONArray {
         fun schema(key:String="",values:List<String>?=null):JSONObject {
             val props=JSONObject();val required=JSONArray()
             if(key.isNotEmpty()){
@@ -81,6 +81,11 @@ internal object DeviceTools {
         if(background){
             val allowed=setOf("get_status","find_installed_apps","launch_installed_app",YouTubeTool.NAME,EpisodeTool.NAME,MovieTool.NAME)
             for(i in functions.length()-1 downTo 0)if(functions.getJSONObject(i).getString("name") !in allowed)functions.remove(i)
+        }
+        if(includeApps&&mediaChoice!=null){
+            // No other effect is allowed while resolving a contextual command.
+            while(functions.length()>0)functions.remove(0)
+            functions.put(tool("current_media","Only for the user's current media instruction. Never for quoted dialogue, questions or negation. The headset binds the current target and arguments.",schema("action",listOf(mediaChoice))))
         }
         return JSONArray().put(JSONObject().put("type","namespace").put("name",NAMESPACE)
             .put("description","Explicitly permitted local Quest Assistant actions. No screen capture, arbitrary input, payments or arbitrary shell access. Force-stop is available only when its explicit tool is present.")
@@ -139,7 +144,7 @@ internal data class ActionResult(val status:String,val detail:String,val data:JS
 }
 internal data class ModelTurn(val text:String,val output:JSONArray)
 internal data class AgentAnswer(val text:String,val hasToolResults:Boolean,val episodeReceipt:Boolean?=null,
-                               val episodePlaying:Boolean=false)
+                               val episodePlaying:Boolean=false,val mediaChoice:String?=null)
 internal fun interface NativeExecutor {
     fun execute(action:DeviceAction,cancelled:AtomicBoolean):ActionResult
 }
@@ -153,7 +158,7 @@ internal object NativeAgent {
     const val MAX_ACTIONS=4
     private val validId=Regex("^[A-Za-z0-9_.-]{1,64}$")
     fun run(initial:JSONArray,cancelled:AtomicBoolean,request:(JSONArray)->ModelTurn,
-            executor:NativeExecutor,episodeScope:EpisodeTool.Scope?=null,onStatus:(String)->Unit={}):AgentAnswer {
+            executor:NativeExecutor,episodeScope:EpisodeTool.Scope?=null,mediaChoice:String?=null,onStatus:(String)->Unit={}):AgentAnswer {
         val input=JSONArray(initial.toString())
         val usedIds=mutableSetOf<String>()
         val audit=mutableListOf<String>()
@@ -181,6 +186,17 @@ internal object NativeAgent {
                         "reasoning","message"->Unit
                         else->return result("Stopped: an unsupported model output was received. No further actions were run.")
                     }
+                }
+                if(mediaChoice!=null){
+                    val item=calls.singleOrNull()
+                    val args=item?.let{DeviceTools.arguments(it)}
+                    val prompt=initial.optJSONObject(initial.length()-1)
+                    if(round!=0||item==null||!validId.matches(item.optString("call_id"))||
+                        DeviceTools.completedName(item)!="current_media"||args==null||args.length()!=1||
+                        args.opt("action")!=mediaChoice||prompt==null||prompt.optString("role")!="user"||
+                        MediaConversation.proposal(prompt.optString("content"))?.first!=mediaChoice)
+                        return result("I couldn't confirm that media command. Which action did you want?")
+                    return AgentAnswer("",false,mediaChoice=mediaChoice)
                 }
                 if(calls.isEmpty())return result(turn.text)
                 if(round>=MAX_ACTIONS)return result("Stopped at the per-request limit of $MAX_ACTIONS device calls. No further action was run.")
