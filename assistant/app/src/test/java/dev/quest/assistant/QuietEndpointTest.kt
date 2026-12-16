@@ -47,6 +47,7 @@ class QuietEndpointTest {
             assertTrue(frames*320>=samples+32000)
             assertEquals(0,frames%64)
         }
+        assertEquals(320,QuietDecoder.context(32000))
         assertEquals(0,QuietDecoder.context(160001))
         assertEquals(0,QuietDecoder.context(31999))
         assertNull(QuietDecoder.decode(ShortArray(32000),false,false,true,{true}))

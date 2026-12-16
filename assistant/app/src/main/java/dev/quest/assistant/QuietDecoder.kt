@@ -14,7 +14,7 @@ internal object QuietDecoder {
     fun context(samples:Int):Int {
         if(samples !in 32000..160000)return 0
         val frames=(samples+319)/320
-        return maxOf(256,((frames+100+63)/64)*64)
+        return maxOf(320,((frames+100+63)/64)*64)
     }
 
     fun decode(clip:ShortArray,short:Boolean,decision:Boolean,fast:Boolean,

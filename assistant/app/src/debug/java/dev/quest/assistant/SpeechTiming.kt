@@ -5,7 +5,8 @@ import android.os.SystemClock
 /** Local, synthetic-only comparison. No Activity, microphone, network or device actions. */
 internal object SpeechTiming {
     @JvmStatic fun main(args:Array<String>){
-        require(args.size==1 && args.single() in listOf("baseline","candidate"))
+        require(args.size==1 && args.single() in listOf("baseline","candidate","profile"))
+        val profile=args.single()=="profile"
         val fast=args.single()=="candidate"
         check(QuietNative.prepare("/data/local/tmp/quest-voice-bench-v34/model.bin"))
         val phrases=listOf("Play Overlord season one episode one",
@@ -26,6 +27,20 @@ internal object SpeechTiming {
             val clip=ShortArray(maxOf(32000,samples.size+9600))
             samples.copyInto(clip,4800)
             samples.fill(0)
+            if(profile){
+                if(round==1)for(ctx in listOf(192,224,256,288,320,352,384,448,512,640)){
+                    if(ctx*320<clip.size+4800)continue
+                    val metrics=FloatArray(2)
+                    val start=SystemClock.elapsedRealtime()
+                    val text=QuietNative.decodeFast(clip,metrics,ctx).orEmpty()
+                    val elapsed=SystemClock.elapsedRealtime()-start
+                    val match=words(text)==words(expected)
+                    val accepted=QuietTranscript(text,metrics[0],metrics[1]).usableForControl()
+                    println("PROFILE case=$index ctx=$ctx ms=$elapsed exact=$match control=$accepted")
+                }
+                clip.fill(0)
+                continue
+            }
             var retry=false
             val start=SystemClock.elapsedRealtime()
             val heard=QuietDecoder.decode(clip,false,false,fast,{false}){retry=true}
