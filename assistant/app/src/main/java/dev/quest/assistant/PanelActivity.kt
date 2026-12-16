@@ -209,12 +209,21 @@ class PanelActivity : Activity() {
         val previous=renderedMessages
         val sameThread=thread==renderedThread
         renderedMessages=data;renderedThread=thread
-        val incremental=sameThread&&data.isNotEmpty()&&previous.size==data.size&&data.dropLast(1)==previous.dropLast(1)&&messages.childCount==data.size
-        if(incremental)messages.removeViewAt(messages.childCount-1) else messages.removeAllViews()
+        // Reuse the unchanged bubbles when a prompt and streaming reply are
+        // appended. Never carry views across threads or reuse empty-state labels.
+        var shared=0
+        if(sameThread&&previous.isNotEmpty()&&data.isNotEmpty()&&messages.childCount==previous.size){
+            val limit=minOf(previous.size,data.size)
+            while(shared<limit&&previous[shared]==data[shared])shared++
+        }
+        val incremental=shared==data.lastIndex&&data.size==previous.size&&sameThread
+        if(shared==0)messages.removeAllViews()
+        else if(messages.childCount>shared)messages.removeViews(shared,messages.childCount-shared)
         if(data.isEmpty()){
             messages.addView(label("How can I help?",28f).apply{gravity=Gravity.CENTER;setPadding(dp(12),dp(65),dp(12),dp(12));typeface=Typeface.DEFAULT_BOLD})
             messages.addView(label("Start a local avatar conversation, or open official ChatGPT for your account history and tools.",15f,soft).apply{gravity=Gravity.CENTER})
-        }else (if(incremental)data.takeLast(1) else data).forEach{message->
+        }else for(index in shared until data.size){
+            val message=data[index]
             val user=message.role=="user"
             val container=LinearLayout(this).apply{
                 orientation=LinearLayout.VERTICAL
@@ -482,7 +491,6 @@ class PanelActivity : Activity() {
         chatButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(session.mode=="Chat")blue else surface)
         workButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(session.mode=="Work")orange else surface)
         chatButton.setTextColor(Color.WHITE);workButton.setTextColor(Color.WHITE)
-        renderMessages();renderNav()
         composer.isEnabled=!session.busy
         sendButton.isEnabled=!session.busy
         talkButton.isEnabled=true
@@ -521,6 +529,7 @@ class PanelActivity : Activity() {
             }
         }
         if(!session.busy)speech.discardOpening()
+        renderMessages();renderNav()
     }
 
     private fun enterRoom(){

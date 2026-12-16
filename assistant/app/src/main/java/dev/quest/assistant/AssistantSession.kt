@@ -955,7 +955,10 @@ internal object AssistantSession {
         val cancelled=AtomicBoolean(false);stop=cancelled;val attempt=++operation
         narrationToken=if(narrate)attempt else -1L
         val sentAt=android.os.SystemClock.elapsedRealtime()
-        busy=true;draftAnswer="";pendingPrompt=prompt;status=if(narrate)"Starting your story…" else persona+" is thinking…";changed()
+        busy=true;draftAnswer="";pendingPrompt=prompt;status=if(narrate)"Starting your story…" else persona+" is thinking…"
+        // An exact local answer is already known. Prepare the same audio
+        // while rendering the pending turn and saving the encrypted history.
+        if(instant!=null&&onOpening!=null)Narration.quickParts(instant).firstOrNull()?.let(onOpening)
         worker.execute {
             try {
                 var lastUpdate=0L
@@ -1030,6 +1033,8 @@ internal object AssistantSession {
                 }
             }catch(e:Exception){ui.post{if(attempt==operation){busy=false;stop=null;draftAnswer="";pendingPrompt="";notice(if(cancelled.get())"Cancelled. Draft retained in the composer." else error(e)+" Draft retained in the composer.")}}}
         }
+        // Queue model work before laying out chat. Its results return via ui.post.
+        changed()
         return true
     }
     fun cancel(){
