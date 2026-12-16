@@ -147,6 +147,11 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         }
     }
 
+    // During startup the empty player can be a loading placeholder. Observe immediately,
+    // but reserve the single reveal for controls that are still hidden after loading.
+    fun canRevealPlayer(elapsedMs: Long, requested: Boolean) =
+        !requested && elapsedMs >= 3_500L && hiddenPlayerReveal() != null
+
     // On Quest the hidden player is a single labelled action inside two empty wrappers.
     fun hiddenPlayerReveal(): Int? {
         if (nodes.size != 3) return null

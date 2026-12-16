@@ -63,7 +63,7 @@ class MediaNavigationService:AccessibilityService(){
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
         var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,var playerRevealRequested:Boolean=false,
         var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false,
-        var youtubeCardsLogged:Boolean=false,var stremio:StremioAttempt?=null
+        var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
     )
     private data class StremioAttempt(
         val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,val check:StremioPlaybackCheck,
@@ -494,14 +494,17 @@ class MediaNavigationService:AccessibilityService(){
         return false
     }
     private fun fingerprint(nodes:List<Node>):Int=nodes.fold(1){hash,n->31*hash+(n.id+"|"+n.label).hashCode()}
+    private fun watchingYouTubePlayer(t:Task)=t.request.app==MediaApp.YOUTUBE&&
+        (t.stage==Stage.PLAYER||t.stage==Stage.VERIFY)
+
     private fun step(){
         val t=task?:return
         val now=SystemClock.elapsedRealtime()
         if(!t.permitted()){cancelTask("Media navigation ended: session permission changed.",MediaEvidence.INTERRUPTED);return}
         if(now>=t.deadline){cancelTask("Media navigation timed out at "+t.stage.name.lowercase()+". No further actions were taken.");return}
         try{
-            // The Compose player can replace an entire subtree without a useful content event.
-            if(t.stage==Stage.STREMIO_PLAYER)clearCache()
+            // Both players replace control subtrees without reliable content events.
+            if(t.stage==Stage.STREMIO_PLAYER||watchingYouTubePlayer(t))clearCache()
             val root=getRootInActiveWindow(0)
             if(root==null||root.packageName?.toString()!=t.target){
                 if(t.activeSeen){
@@ -525,7 +528,7 @@ class MediaNavigationService:AccessibilityService(){
                 }
             }
         }catch(_:Exception){cancelTask("The app interface could not be inspected or controlled. No fallback input was attempted.");return}
-        if(task===t)ui.postDelayed(tick,if(t.stage==Stage.STREMIO_PLAYER)300L else 650L)
+        if(task===t)ui.postDelayed(tick,if(t.stage==Stage.STREMIO_PLAYER||watchingYouTubePlayer(t))300L else 650L)
     }
     private fun advanceStremio(t:Task,nodes:List<Node>,now:Long){
         val run=t.stremio?:return
@@ -1013,7 +1016,7 @@ class MediaNavigationService:AccessibilityService(){
                 if(act(t,control,AccessibilityNodeInfo.ACTION_CLICK)){
                     t.selected=true
                     t.selectedTitle=selected.title
-                    move(t,Stage.PLAYER,"matching result selected.",1700)
+                    move(t,Stage.PLAYER,"matching result selected.",if(t.request.app==MediaApp.YOUTUBE)300L else 1700L)
                 }
             }
             Stage.STREMIO_ORDER,Stage.STREMIO_EPISODE,Stage.STREMIO_PLAYER -> advanceStremio(t,nodes,now)
@@ -1024,12 +1027,20 @@ class MediaNavigationService:AccessibilityService(){
                 val youtube=if(isYouTube)youtubeUi(nodes) else null
                 val titlePresent=if(youtube!=null)youtube.hasSelectedTitle(t.selectedTitle)
                     else nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
+                if(youtube!=null){
+                    val state="player changed="+changed+" title="+titlePresent+" pause="+pausedControl+
+                        " hidden="+(youtube.hiddenPlayerReveal()!=null)+" revealed="+t.playerRevealRequested
+                    if(t.playerState!=state){
+                        android.util.Log.i("QuestYouTube",state)
+                        t.playerState=state
+                    }
+                }
                 if(changed&&pausedControl&&(!isYouTube||titlePresent)){
                     cancelTask("The requested result was selected and the player now exposes a Pause control. Playback appears to have started.",
                         MediaEvidence.PLAYER_CONTROL,PlaybackTarget(t.request.app,t.target,nodes.first().info.windowId));return
                 }
                 if(changed&&t.selected&&t.target=="com.google.android.apps.youtube.vr.oculus"&&
-                    !t.playerRevealRequested&&youtube?.hiddenPlayerReveal()!=null){
+                    youtube?.canRevealPlayer(now-t.stageAt,t.playerRevealRequested)==true){
                     val root=getRootInActiveWindow(0)
                     if(root!=null&&root.packageName?.toString()==t.target&&root.windowId==nodes.first().info.windowId){
                         val fresh=collect(root,t.target)
@@ -1044,10 +1055,10 @@ class MediaNavigationService:AccessibilityService(){
                         }
                     }
                 }
-                if(t.stage==Stage.PLAYER&&changed){
+                if(t.stage==Stage.PLAYER&&changed&&(!isYouTube||now-t.stageAt>=1700L)){
                     val play=if(titlePresent)unique(nodes.filter{it.safe&&it.labels.any(MediaRules::playButton)},t) else null
                     if(play!=null&&act(t,play,AccessibilityNodeInfo.ACTION_CLICK)){
-                        move(t,Stage.VERIFY,"Play requested; checking player state.",1600);return
+                        move(t,Stage.VERIFY,"Play requested; checking player state.",if(isYouTube)300L else 1600L);return
                     }
                 }
                 if(now-t.stageAt>15_000L)cancelTask(if(t.stage==Stage.VERIFY)"Play was requested, but playback could not be independently verified." else "The matching result was opened, but a safe Play control or playback state was not exposed. Continue in the app.")

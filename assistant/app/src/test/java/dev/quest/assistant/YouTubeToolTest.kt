@@ -113,6 +113,21 @@ class YouTubeToolTest {
         assertEquals(bad.size,YouTubeUi(bad+card("Orion Team TV  ")).videos(request).single().click)
     }
 
+    @Test fun waitForTransientPlayerControlsBeforeOneReveal(){
+        val hidden=listOf(YouTubeUi.Node(),YouTubeUi.Node(parent=0),
+            YouTubeUi.Node(parent=1,id="player_ui_container",labels=listOf("Video player"),clickable=true))
+        val loading=YouTubeUi(hidden)
+        assertFalse(loading.canRevealPlayer(1700,false))
+        assertTrue(loading.canRevealPlayer(3500,false))
+        assertFalse(loading.canRevealPlayer(7000,true))
+        val controls=YouTubeUi(hidden+listOf(
+            YouTubeUi.Node(parent=2,id="video_title",labels=listOf("Lunar speed run")),
+            YouTubeUi.Node(parent=2,labels=listOf("Pause video"),clickable=true)))
+        assertFalse(controls.canRevealPlayer(3500,false))
+        assertTrue(controls.hasSelectedTitle("Lunar speed run"))
+        assertFalse(controls.hasSelectedTitle("Lunar landing"))
+    }
+
     @Test fun sameTileMustHaveTheCreatorAndAllRequestedTerms(){
         val action=requireNotNull(parse(prompt))
         val request=YouTubeTool.request(action)
