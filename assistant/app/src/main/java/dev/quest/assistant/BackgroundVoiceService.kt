@@ -43,6 +43,14 @@ class BackgroundVoiceService : Service() {
 
         internal fun enabled() = activeGrant != 0L
 
+        // The 2D panel can remain visible beside a player even after onPause.
+        // Keep it in sync with the service without reopening the recorder.
+        private val observers=mutableSetOf<()->Unit>()
+        internal fun observePanel(update:()->Unit){observers.add(update);update()}
+        internal fun forgetPanel(update:()->Unit){observers.remove(update)}
+        private fun refreshPanels(){observers.toList().forEach{it()}}
+        internal fun panelDetail()=running?.takeIf{it.foreground&&it.grant==activeGrant}?.notificationState
+
         internal fun enable(activity: Activity) {
             if (enabled() || !activity.hasWindowFocus() || activity.isFinishing ||
                 !AssistantSession.voiceModeActive || !AssistantSession.microphoneAllowed ||
@@ -62,6 +70,7 @@ class BackgroundVoiceService : Service() {
             if (!enabled() && running == null) return
             activeGrant = 0L
             running?.releaseAudio()
+            refreshPanels()
             context.stopService(Intent(context, BackgroundVoiceService::class.java))
         }
 
@@ -230,7 +239,7 @@ class BackgroundVoiceService : Service() {
     private fun yieldToPanel() {
         releaseAudio()
         observedReply=session.replySerial
-        show("Background microphone paused while Quest Assistant is in use")
+        show(VoiceIndicator.PANEL_OWNER)
     }
 
     private fun listenInBackground(now: Long) {
@@ -346,7 +355,7 @@ class BackgroundVoiceService : Service() {
         else if (session.busy) show("Task running · say Stop everything")
         else if(decoding>0)show("Transcribing locally")
         else if(micReady&&pendingApproval==null)showListening()
-        else if(!micReady&&now>=nextCapture)show("Opening microphone")
+        else if(!micReady&&now>=nextCapture)show(VoiceIndicator.OPENING)
     }
 
     // Resume owns the current operation until Android confirms it. An immediate
@@ -430,7 +439,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun showListening() {
-        show(if (window.awake(SystemClock.elapsedRealtime())) "Microphone listening · no wake word · say Stop listening to end"
+        show(if (window.awake(SystemClock.elapsedRealtime())) VoiceIndicator.READY
             else "Microphone listening · say Hey Assistant")
     }
 
@@ -593,6 +602,7 @@ class BackgroundVoiceService : Service() {
     private fun show(detail: String) {
         if (!foreground || detail == notificationState) return
         notificationState = detail
+        refreshPanels()
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             notifications().notify(NOTIFICATION, notification(detail))
         }
@@ -608,6 +618,7 @@ class BackgroundVoiceService : Service() {
         if (grant == activeGrant) activeGrant = 0L
         releaseAudio()
         foreground = false
+        refreshPanels()
         ui.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -630,6 +641,7 @@ class BackgroundVoiceService : Service() {
             session.endOperationalSession()
         }
         foreground = false
+        refreshPanels()
         releaseAudio()
         ui.removeCallbacksAndMessages(null)
         if (receiverRegistered) unregisterReceiver(screen)

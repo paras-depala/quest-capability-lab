@@ -418,12 +418,18 @@ class PanelActivity : Activity() {
         d.setOnDismissListener{if(shellDialog===d){shellDialog=null;shellStatusView=null}}
         owned(d);refreshShellStatus()
     }
-    override fun onStart(){super.onStart();if(::bridge.isInitialized)bridge.onVisible()}
-    override fun onStop(){stremioSetup.stop();if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
+    private val refreshVoiceIndicator:()->Unit={updateVoiceLine()}
+    override fun onStart(){
+        super.onStart()
+        if(::bridge.isInitialized)bridge.onVisible()
+        BackgroundVoiceService.observePanel(refreshVoiceIndicator)
+    }
+    override fun onStop(){BackgroundVoiceService.forgetPanel(refreshVoiceIndicator);stremioSetup.stop();if(::bridge.isInitialized)bridge.onHidden();super.onStop()}
     override fun onResume(){
         super.onResume();BackgroundVoiceService.panelResumed();foreground=true;if(::localActions.isInitialized)localActions.onResume();session.subscribe(watcher);voiceNav.resume()
         if(::shellControl.isInitialized)shellControl.onResume()
         if(session.policy==null)sessionSettings(true)
+        else maybeStartBackgroundVoice()
         refreshShellStatus()
         onMediaSetupFocusReturned()
     }
@@ -845,6 +851,10 @@ class PanelActivity : Activity() {
         if(sessionDialog?.isShowing==true)return
         val content=column()
         fun check(title:String,selected:Boolean,name:String)=CheckBox(this).apply{text=title;contentDescription=name;isChecked=selected;content.addView(this)}
+        content.addView(label("Voice during playback · this session only",18f))
+        val background=check("Keep listening in other apps until I say Stop listening",BackgroundVoiceService.enabled(),"Background voice")
+        content.addView(label("Turn this on each session for Stremio and YouTube, even with Allow all. This also enables local Voice Mode. No wake word. Closing the panel keeps voice on. Screen off pauses listening. Say Stop listening or use the notification to end it.",13f,soft))
+        content.addView(label("Speech is recognized locally. Conversation and recent context can go to your approved ChatGPT plan. Nearby voices may trigger actions. Use earphones for media. With session media actions enabled, Rosie uses available Skip ad buttons in YouTube videos she starts.",13f,soft))
         val master=check("Allow all capabilities and actions for this session (no repeated approvals)",false,"Allow all capabilities")
         content.addView(label("Pre-authorizes all supported native actions for this session, including force-stop of eligible apps (may lose unsaved work). No repeated AI request or device-action approvals. Payments, unrestricted root/shell, protected OS prompts and remote MCP approvals are excluded. Wireless ADB or optional Shizuku still needs an authorized connection. Nearby speech may trigger requests in Voice Mode.",13f,soft))
         content.addView(label("Remembered preferences",18f))
@@ -855,8 +865,6 @@ class PanelActivity : Activity() {
         val apps=check("Installed-app discovery and launching (targeted app names may be sent to AI)",session.installedAppsAllowed,"Installed apps")
         val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Fresh consent — this session only",18f))
-        val background=check("Keep listening in other apps until I say Stop listening",BackgroundVoiceService.enabled(),"Background voice")
-        content.addView(label("No wake word. Speech is recognized locally. Conversation and recent context can go to your approved ChatGPT plan. Nearby voices may trigger actions. Use earphones for media. With session media actions enabled, Rosie uses available Skip ad buttons in YouTube videos she starts. Closing this panel keeps voice on. Screen off pauses listening. Say Stop listening or use the notification to end it.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Skip confirmations for media and ordinary device actions this session",!session.nativeConfirmEach,"Skip action confirmation")
@@ -872,12 +880,14 @@ class PanelActivity : Activity() {
                     saved=BooleanArray(capabilities.size){capabilities[it].isChecked};savedConfirm=confirmRequests.isChecked
                     capabilities.forEach{it.isChecked=true};confirmRequests.isChecked=false
                 }else{
-                    capabilities.forEachIndexed{k,b->b.isChecked=saved[k]};confirmRequests.isChecked=savedConfirm
+                    capabilities.forEachIndexed{k,b->b.isChecked=saved[k]||(b===voice&&background.isChecked)};confirmRequests.isChecked=savedConfirm
                 }
                 updatingMaster=false
             }
         }
+        background.setOnCheckedChangeListener{_,checked->if(checked)voice.isChecked=true}
         capabilities.forEach{box->box.setOnCheckedChangeListener{_,checked->
+            if(box===voice&&!checked)background.isChecked=false
             if(!updatingMaster&&!checked&&master.isChecked){updatingMaster=true;master.isChecked=false;updatingMaster=false}
         }}
         confirmRequests.setOnCheckedChangeListener{_,checked->
@@ -1038,9 +1048,9 @@ class PanelActivity : Activity() {
     }
     private fun updateVoiceLine(){
         if(!::voiceLine.isInitialized)return
-        val text=if(!session.voiceModeActive)"Voice Mode: Off" else "Voice Mode: "+voiceState+voiceMeter
-        val background=if(BackgroundVoiceService.enabled())" · Background voice enabled" else ""
-        voiceLine.text=text+background+(if(voiceDetail.isNotBlank())"\n"+voiceDetail.take(240) else "")
+        val text=VoiceIndicator.line(session.voiceModeActive,voiceState,voiceMeter,
+            BackgroundVoiceService.enabled(),BackgroundVoiceService.panelDetail())
+        voiceLine.text=text+(if(voiceDetail.isNotBlank())"\n"+voiceDetail.take(240) else "")
         refreshListeningButton()
     }
     private fun refreshListeningButton(){
