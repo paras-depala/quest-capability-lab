@@ -2,6 +2,8 @@
 
 Updated 2026-12-16. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+**Next implementation handoff.** [Stremio 2D player controls](QUEST_ASSISTANT_STREMIO_PLAYER_PLAN.md) covers Pause and Play, subtitle and soundtrack selection, menus, scoped scrolling and voice verification. Planning only. Start with the installed player's exposed controls and keep the speaker recognition issue separate from action verification.
+
 ## Continuous voice and contextual media controls (VOICE-01, VOICE-02, MEDIA-01, MEDIA-02, MEDIA-04)
 
 **Currently installed v0.12.67 (code 89).** Commit `6564935d933d8173f9f0a34001d91a3d9e427eee`, [signed build 49927904643](https://github.com/paras-depala/quest-capability-lab/actions/runs/49927904643), artifact 17058893293. 219 Android tests passed including short local Status, buffering, handoff, ambiguous titles, ID mismatch and cancellation. 0 lint errors, 94 warnings. Python 23/23. Signed certificate matched. Applied in place from v0.12.65 after confirming no active playback or unsent draft. Installed SHA-256 `36df23a570985b120176851e7505ea0059857c166ff814010cd68d3b8cd57c79` matched the artifact. Accessibility retained. Verified initial Permissions on Quest with background first and unchecked, local Voice Mode preference retained, mic and service off, no action preauthorization, battery 79%.
