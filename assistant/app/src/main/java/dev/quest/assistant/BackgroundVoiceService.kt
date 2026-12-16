@@ -292,6 +292,13 @@ class BackgroundVoiceService : Service() {
                         epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         if(AbortWords.recognized(value)!=null)acceptTurn(value,approval,interruptOnly)
+                        else if(!echo&&resuming&&session.busy&&value?.usableForControl()==true&&
+                            value.noSpeech<=.35f&&MediaConversation.control(value.text)==PlaybackControl.PAUSE){
+                            MediaNavigation.playbackTarget()?.let{
+                                trace("queued_opposite")
+                                afterResume(it,op,epoch,thread,SystemClock.elapsedRealtime()+4000L)
+                            }
+                        }
                         else if(!echo&&paused!=null&&ContinuousVoice.resumeWords(value)){
                             val time=SystemClock.elapsedRealtime()
                             if(ContinuousVoice.resumeMatch(value)&&!session.busy&&window.awake(time)&&!mediaPlaying()&&
@@ -304,14 +311,14 @@ class BackgroundVoiceService : Service() {
                         }else if(!echo&&(!barge||cut&&value?.usableForControl()==true)){
                             if(barge)stopSpeech()
                             acceptTurn(value,approval,interruptOnly)
-                        }
-                    }
+                        }else trace(if(echo)"ignored kind=echo" else "ignored kind=barge_gate")
+                    }else trace("ignored kind=stale_owner")
                     if(continuous&&session.operationToken()!=op&&session.busy){
                         routedOp=session.operationToken()
                         dispatchedAt=SystemClock.elapsedRealtime()
                         trace("routed id="+lastId+" elapsed_ms="+(dispatchedAt-heardAt))
                     }
-                    if(continuous&&(session.busy||session.operationToken()!=op||session.nativePermissionEpoch!=epoch||
+                    if(continuous&&(session.busy&&!resuming||session.operationToken()!=op||session.nativePermissionEpoch!=epoch||
                         session.activeThreadId()!=thread||speaking||!canListen()))stopCapture()
                 },
                 failure = {
@@ -340,6 +347,26 @@ class BackgroundVoiceService : Service() {
         else if(decoding>0)show("Transcribing locally")
         else if(micReady&&pendingApproval==null)showListening()
         else if(!micReady&&now>=nextCapture)show("Opening microphone")
+    }
+
+    // Resume owns the current operation until Android confirms it. An immediate
+    // explicit Pause may wait for that receipt but cannot follow a different task.
+    private fun afterResume(target:PlaybackTarget,op:Long,epoch:Long,thread:String,until:Long){
+        val now=SystemClock.elapsedRealtime()
+        if(!canListen()||now>=until||session.operationToken()!=op||session.nativePermissionEpoch!=epoch||
+            session.activeThreadId()!=thread||!session.mediaPreauthorized||!window.awake(now)){
+            trace("ignored kind=opposite_expired")
+            return
+        }
+        if(session.busy){
+            ui.postDelayed({afterResume(target,op,epoch,thread,until)},100L)
+            return
+        }
+        if(session.checkEvidence==MediaEvidence.RESUMED&&MediaNavigation.playbackTarget()==target){
+            ContinuousChecks.stop()
+            stopCapture()
+            runPlaybackAction(PlaybackControl.PAUSE,target,false)
+        }else trace("ignored kind=resume_unverified")
     }
 
     private fun acceptTurn(value: QuietTranscript?, approval: PlaybackApproval?, interruptOnly: Boolean) {

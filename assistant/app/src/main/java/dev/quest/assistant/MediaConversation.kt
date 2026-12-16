@@ -7,12 +7,12 @@ internal object MediaConversation {
     data class Pick(val index:Int?=null,val title:String?=null,val back:Boolean=false,val another:Boolean=false):Step
     data class Faster(val ceiling:Int?=null):Step
     data class Seek(val seconds:Int):Step
-    private val prefix=Regex("""^(?:(?:please|can you|could you|would you|now|no|actually|just) )+""")
+    private val prefix=Regex("""^(?:(?:please|can you|could you|would you|will you|now|actually|just) )+""")
     private val split=Regex("""\b(?:and then|then|and|or) (?:search|play|open|install|launch|close|select|go|buy|send|delete|stop|find|watch)\b""")
     private val search=Regex("""^(close (?:stremio|streamio|stromio)(?: (?:2|two) ?d)? (?:and then |then |and ))?(go back (?:and |then )?)?(?:search|look)(?: (?:on )?(you ?tube))? for (.+?)(?: instead)?$""")
     private val order=listOf("first","second","third","fourth","fifth","sixth","seventh","eighth","ninth","tenth")
-    private val pick=Regex("""^(?:play|select|choose|open) (?:the )?(?:(?:video|result) (?:number )?)?(\w+)(?: one| video| result)?$""")
-    private val named=Regex("""^(?:(?:play|select|choose|open) )?(?:the )?(?:one|video|result) (?:with (?:the )?(?:title )?|called |titled )(.+?)(?: in (?:the |its )?title)?$""")
+    private val pick=Regex("""^(?:go back and )?(?:play|select|choose|open|switch to|change to|put on|show me|pick) (?:the )?(?:(?:video|result) )?(?:number )?(\w+)(?: one| video| result)?$""")
+    private val named=Regex("""^(?:go back and )?(?:(?:play|select|choose|open|switch to|change to|pick) )?(?:the )?(?:one|video|result) (?:with (?:the )?(?:title )?|called |titled )(.+?)(?: in (?:the |its )?title)?$""")
     private val buffering=Regex("""^(?:(?:it s|it is|its|that s|the video is|this is) )?(?:still |keeps )?buffering(?: (?:can you |please )?(?:find|try|switch to|use|play|pick|give me) (?:a |an )?(?:higher speed|faster|better|different|another|lower quality|quicker)(?: (?:link|stream|source|one|video))?(?: (?:which|that) (?:works|loads|plays|runs) faster)?)?$""")
     private val change=Regex("""^(?:(?:find|try|switch to|use|play|pick|give me) (?:something faster|(?:a |an )?(?:faster|different|another|lower quality|higher speed|better) (?:link|stream|source|one))|lower the quality|drop the quality)$""")
     private val quality=Regex("""^(?:drop (?:it )?to|try|switch to|use|lower (?:the quality )?to) (1080|720|480|360) ?p?(?: instead)?$""")
@@ -78,8 +78,8 @@ internal object MediaConversation {
         if(quoted.containsMatchIn(text))return null
         control(text)?.let{return Control(it)}
         val words=singleRequest(words(text))
-        if(words in setOf("play another one","another one","try another video","play another video"))return Pick(another=true)
-        if(words in setOf("go back","back","back to results","go back to the results","show the results again"))return Pick(back=true)
+        if(words in setOf("play another one","another one","switch to another one","try another video","play another video"))return Pick(another=true)
+        if(words in setOf("go back","go back please","go back a page","back","back to results","return to results","return to the results","back to the results","go back to the results","show the results again"))return Pick(back=true)
         search.matchEntire(words)?.groupValues?.let { g->
             val close=g[1].isNotEmpty()
             if(close&&g[3].isEmpty()||!valid(g[4])||Regex("""\b(?:on|in) (?:stremio|netflix|youtube|you tube)\b""").containsMatchIn(g[4]))return null
@@ -96,7 +96,8 @@ internal object MediaConversation {
         }
         pick.matchEntire(words.removeSuffix(" instead"))?.let{
             val value=it.groupValues[1]
-            val i=value.toIntOrNull()?.takeIf{n->n in 1..10}?.minus(1)?:order.indexOf(value)
+            val numeric=Regex("""([1-9]|10)(?:st|nd|rd|th)?""").matchEntire(value)?.groupValues?.get(1)?.toInt()
+            val i=numeric?.takeIf{n->n in 1..10}?.minus(1)?:order.indexOf(value)
             if(i>=0)return Pick(index=i)
         }
         named.matchEntire(words)?.groupValues?.get(1)?.takeIf(::valid)?.let{return Pick(title=it)}

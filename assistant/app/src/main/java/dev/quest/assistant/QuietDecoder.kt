@@ -18,7 +18,7 @@ internal object QuietDecoder {
     }
 
     fun decode(clip:ShortArray,short:Boolean,decision:Boolean,fast:Boolean,
-               cancelled:()->Boolean,measureFallback:()->Unit={}):QuietTranscript? {
+               cancelled:()->Boolean,accept:((QuietTranscript?)->Boolean)?=null,measureFallback:()->Unit={}):QuietTranscript? {
         fun pass(window:Int):QuietTranscript? {
             if(cancelled())return null
             val metrics=FloatArray(2)
@@ -30,7 +30,7 @@ internal object QuietDecoder {
         val window=if(fast&&!short&&!decision)context(clip.size) else 0
         if(window!=0){
             val first=pass(window)
-            if(first?.usableForControl()==true)return first
+            if(first?.usableForControl()==true||accept?.invoke(first)==true)return first
             if(cancelled())return null
             measureFallback()
         }
@@ -47,7 +47,7 @@ internal object QuietDecoder {
             pending=null
             ticket=null
         }
-        fun start(samples:ShortArray,count:Int,stopped:AtomicBoolean){
+        fun start(samples:ShortArray,count:Int,stopped:AtomicBoolean,accept:((QuietTranscript?)->Boolean)?=null){
             if(stopped.get()||pending!=null||!occupied.compareAndSet(false,true))return
             val stale=AtomicBoolean()
             retried=false
@@ -55,7 +55,7 @@ internal object QuietDecoder {
             val copy=ShortArray(maxOf(32000,count))
             samples.copyInto(copy,0,0,count)
             pending=worker.submit<QuietTranscript?> {
-                try { decode(copy,false,false,true,{stale.get()||stopped.get()}){retried=true} }
+                try { decode(copy,false,false,true,{stale.get()||stopped.get()},accept){retried=true} }
                 finally { copy.fill(0);occupied.set(false) }
             }
         }

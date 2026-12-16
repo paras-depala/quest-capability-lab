@@ -200,7 +200,7 @@ class MediaNavigationService:AccessibilityService(){
         if(request.seekSeconds!=null)task?.stage=Stage.SEEK
         filter(target)
         status("Media navigation: waiting for "+request.app.title+" to become active.")
-        ui.postDelayed(tick,900L)
+        ui.postDelayed(tick,if(request.pick!=null)100L else if(request.app==MediaApp.YOUTUBE)400L else 900L)
         return true
     }
     internal fun beginStremioDiscovery(target:AppTarget,allowed:()->Boolean,finished:(String,String,Boolean)->Unit):Boolean{
@@ -677,7 +677,7 @@ class MediaNavigationService:AccessibilityService(){
                 }
             }
         }catch(_:Exception){cancelTask("The app interface could not be inspected or controlled. No fallback input was attempted.");return}
-        if(task===t)ui.postDelayed(tick,if(t.stage==Stage.STREMIO_PLAYER||watchingYouTubePlayer(t))300L else 650L)
+        if(task===t)ui.postDelayed(tick,if(t.stage==Stage.STREMIO_PLAYER||t.request.app==MediaApp.YOUTUBE)300L else 650L)
     }
     private fun advanceStremio(t:Task,nodes:List<Node>,now:Long){
         val run=t.stremio?:return

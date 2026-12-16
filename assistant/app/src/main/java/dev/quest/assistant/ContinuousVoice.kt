@@ -34,7 +34,7 @@ internal object ContinuousVoice {
     fun resumeWords(v:QuietTranscript?):Boolean {
         if(v==null)return false
         val words=MediaRules.normalized(clean(v.text)).removePrefix("please ").removeSuffix(" please")
-        return words in setOf("resume","resume playback","resume video","resume the video","resume media",
+        return MediaConversation.control(v.text)==PlaybackControl.RESUME||words in setOf("resume","resume playback","resume video","resume the video","resume media",
             "résumé","résume","resumé","re sume","continue playback","continue playing","keep playing")
     }
     fun resumeMatch(v:QuietTranscript?)=v!=null&&resumeWords(v)&&v.confidence in .55f..1f&&v.noSpeech in 0f..0.55f
@@ -43,6 +43,15 @@ internal object ContinuousVoice {
         if(paused&&resumeMatch(v))return true
         return v!=null&&v.usableForControl()&&v.noSpeech in 0f..0.35f&&
             MediaConversation.control(v.text)==if(paused)PlaybackControl.RESUME else PlaybackControl.PAUSE
+    }
+    // Never spend a third native pass on a stale clip when a newer turn is waiting.
+    fun recoveryBudget(age:Long,queued:Boolean,fallback:Boolean)=
+        age in 0L..9500L&&(!fallback||!queued&&age<4500L)
+    fun finishEarly(value:QuietTranscript?,paused:Boolean):Boolean {
+        if(value==null)return false
+        if(paused&&resumeMatch(value))return true
+        return value.usableForPrompt()&&value.confidence in .70f..1f&&value.noSpeech in 0f..0.35f&&
+            MediaConversation.searchOnly(value.text)
     }
     fun retryPaused(v:QuietTranscript?)=needsSearchRetry(v)||v!=null&&
         (MediaRules.normalized(v.text).isBlank()||resumeWords(v)&&!resumeMatch(v))

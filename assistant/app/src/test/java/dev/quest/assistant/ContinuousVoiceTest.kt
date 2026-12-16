@@ -44,6 +44,27 @@ class ContinuousVoiceTest {
         assertFalse(YouTubeUi(nodes).samePlayer("Next"))
         assertTrue(YouTubeUi(nodes).hasSelectedTitle("Current"))
     }
+    @Test fun switchingFromAnActiveVideoStaysLocal(){
+        for(text in listOf("Switch to the first","change to the first result","Go back and play the 1st one",
+            "Can you pick video number one?","Put on the first video instead"))
+            assertEquals(MediaConversation.Pick(0),MediaConversation.parse(text))
+        assertEquals(MediaConversation.Pick(title="dragons"),MediaConversation.parse("switch to the one with dragons in the title"))
+        for(text in listOf("no pause","why switch to the first","don't switch to the first","switch to 11"))
+            assertNull(MediaConversation.parse(text))
+    }
+    @Test fun boundedRecoveryKeepsOnlyScopedFastPaths(){
+        val carry=QuietTranscript("Carry on",.67f,.1f)
+        assertTrue(ContinuousVoice.finishEarly(carry,true))
+        assertFalse(ContinuousVoice.finishEarly(carry,false))
+        assertFalse(ContinuousVoice.finishEarly(heard("Approve"),true))
+        assertFalse(ContinuousVoice.finishEarly(heard("do not resume"),true))
+        assertTrue(ContinuousVoice.finishEarly(QuietTranscript("search YouTube for dragons",.76f,.22f),false))
+        assertFalse(ContinuousVoice.finishEarly(QuietTranscript("play the second one",.76f,.22f),false))
+        assertTrue(ContinuousVoice.recoveryBudget(1800,false,true))
+        assertFalse(ContinuousVoice.recoveryBudget(1800,true,true))
+        assertFalse(ContinuousVoice.recoveryBudget(5300,false,true))
+        assertFalse(ContinuousVoice.recoveryBudget(12000,false,false))
+    }
     @Test fun shortSpeechCannotBecomeAnUnrelatedAction(){
         assertTrue(ContinuousVoice.briefAllowed(heard("pause"),false))
         assertTrue(ContinuousVoice.briefAllowed(heard("carry on"),true))

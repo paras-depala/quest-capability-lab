@@ -1,0 +1,34 @@
+import importlib.util
+from pathlib import Path
+import unittest
+
+
+path = Path(__file__).parents[1] / "scripts" / "observe-media-check.py"
+spec = importlib.util.spec_from_file_location("observer", path)
+observer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(observer)
+
+
+class ObserverTest(unittest.TestCase):
+    def test_padded_android_timestamp(self):
+        prefix = "         1234567890.001 12345 12345 I QuestContinuous: "
+        self.assertEqual([("1234567890.001", "check YOUTUBE step=1 running")],
+                         list(observer.receipts(prefix + "check YOUTUBE step=1 running\n" + prefix + "personal")))
+
+    def test_complete_ordered_receipts_required(self):
+        for job, (app, count, _) in observer.JOBS.items():
+            events = []
+            for n in range(1, count + 1):
+                events.append(f"check {app} step={n} running")
+                self.assertEqual("WAIT", observer.progress(job, events)[0])
+                if n == 2:
+                    events.append("result=MATCHING_RESULTS" if job == "youtube" else "result=PLAYER_CONTROL")
+                events.append(f"check {app} step={n} observed")
+            self.assertEqual(("PASS", count, "observed"), observer.progress(job, events))
+            self.assertEqual("FAIL", observer.progress(job, events[1:])[0])
+            if job == "youtube-flow":
+                self.assertEqual("job-mismatch", observer.progress("youtube", events)[2])
+
+    def test_no_raw_log_payload_returned(self):
+        events = ["check YOUTUBE step=1 running", "personal", "check YOUTUBE step=1 unverified"]
+        self.assertEqual(("FAIL", 1, "unverified"), observer.progress("youtube-flow", events))
