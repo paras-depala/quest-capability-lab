@@ -12,8 +12,8 @@ internal class Narration {
         // A short opening clause keeps the first synthesis job small. The
         // remainder uses longer phrases, rendered ahead of the audio track.
         fun boundary(text:String,first:Boolean,done:Boolean):Int {
-            val limit=if(first)48 else 86
-            val min=if(first)15 else 38
+            val limit=if(first)28 else 78
+            val min=if(first)12 else 34
             if(done&&text.length<=limit)return text.length
             val end=minOf(limit,text.lastIndex)
             if(end<min)return 0
@@ -22,14 +22,18 @@ internal class Narration {
             }
             if(punctuation!=null)return punctuation
             if(text.length<=limit)return 0
-            return text.lastIndexOf(' ',limit).takeIf{it>=min/2}?:limit
+            // Wait for a complete word, including numeric strings and units.
+            return text.lastIndexOf(' ',limit).takeIf{it>=min/2}
+                ?: text.indexOf(' ',limit).takeIf{it>=0}
+                ?: if(done)text.length else 0
         }
 
-        fun quickParts(text:String):Sequence<String> = sequence {
-            val n=boundary(text,true,true)
-            if(n>0)yieldAll(RosieEnglish.parts(text.take(n)))
-            if(n<text.length)yieldAll(RosieEnglish.parts(text.drop(n)))
+        fun opening(text:String):String? {
+            val n=boundary(text,true,false)
+            return if(n>0)RosieEnglish.parts(text.take(n)).singleOrNull() else null
         }
+
+        fun quickParts(text:String):Sequence<String> = Narration().apply{update(text,true)}.parts{true}
     }
 
     @Volatile private var snapshot=""
@@ -42,7 +46,7 @@ internal class Narration {
 
     fun parts(current:()->Boolean):Sequence<String> = sequence {
         var offset=0
-        var first=true
+        var clips=0
         while(current()){
             val done=finished
             val text=snapshot
@@ -52,7 +56,7 @@ internal class Narration {
                 continue
             }
             val rest=text.substring(offset).trimStart()
-            val n=boundary(rest,first,done)
+            val n=boundary(rest,clips<2,done)
             if(n==0){
                 if(done)break
                 Thread.sleep(25)
@@ -62,7 +66,7 @@ internal class Narration {
             for(part in RosieEnglish.parts(rest.take(n))){
                 if(!current())return@sequence
                 yield(part)
-                first=false
+                clips++
             }
         }
     }

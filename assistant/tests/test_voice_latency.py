@@ -25,6 +25,14 @@ class VoiceLatencyTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check.compare(old, new)
 
+    def test_isolate_confidence_regressions(self):
+        data = "\n".join(self.rows)
+        old = check.summary(data)
+        changed = check.summary(data.replace("control=true", "control=false", 1))
+        result = check.compare(old, changed)
+        self.assertEqual(result["lost_gates"], {"control": ["0"], "prompt": []})
+        self.assertEqual(result["lost_exact_cases"], [])
+
     def test_report_speed_and_accuracy_separately(self):
         data = "\n".join(self.rows)
         old = check.summary(data)

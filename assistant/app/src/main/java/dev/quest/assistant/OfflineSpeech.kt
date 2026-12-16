@@ -7,6 +7,7 @@ import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import ai.onnxruntime.OrtSession
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.text.Normalizer
@@ -53,6 +54,86 @@ internal class OfflineSpeech(context: Context) {
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "quest-local-voice") }
     }
 
+    private var warmed=false
+    fun warmUp(){
+        if(warmed)return
+        warmed=true
+        worker.execute {
+            try { RosieSynth.prepare(app) }
+            catch (_:Exception) { /* say() retries with its usual fallback. */ }
+            catch (_:LinkageError) { }
+        }
+    }
+
+    // Only the worker opens and closes RunOptions. UI cancellation and
+    // disposal share the same lock so a native handle cannot outlive its run.
+    private class Render(val text:String) {
+        var options:OrtSession.RunOptions?=null
+        var cancelled=false
+        var samples:ShortArray?=null
+        fun cancel(){
+            cancelled=true
+            options?.let{runCatching{it.setTerminate(true)}}
+            samples?.fill(0)
+            samples=null
+        }
+    }
+    private var active:Render?=null
+    private var prepared:Render?=null
+
+    private fun generate(job:Render):ShortArray? {
+        OrtSession.RunOptions().use { options->
+            synchronized(lock){
+                if(job.cancelled)return null
+                job.options=options
+            }
+            try {
+                return RosieSynth.render(app,job.text,options){synchronized(lock){!job.cancelled}}
+            } catch(ex:Exception){
+                if(!synchronized(lock){job.cancelled})throw ex
+                return null
+            } finally {
+                synchronized(lock){job.options=null}
+            }
+        }
+    }
+
+    // Speculation is local and silent. Only say() can release an exact prefix
+    // of the final, claimed reply to the output thread.
+    fun prepareOpening(part:String){
+        if(part.isBlank()||part.length>100)return
+        val job=Render(part)
+        synchronized(lock){prepared?.cancel();prepared=job}
+        worker.execute{
+            val pcm=try{generate(job)}catch(_:Exception){null}catch(_:LinkageError){null}
+            synchronized(lock){if(job.cancelled)pcm?.fill(0) else job.samples=pcm}
+        }
+    }
+
+    fun discardOpening(){
+        synchronized(lock){prepared?.cancel();prepared=null}
+    }
+
+    private fun clip(part:String,id:Long):ShortArray? {
+        while(generation==id){
+            val job=synchronized(lock){
+                if(id!=generation)return null
+                if(held)null else Render(part).also{active=it}
+            }
+            if(job==null){Thread.sleep(16);continue}
+            try {
+                val pcm=generate(job)
+                synchronized(lock){
+                    if(!job.cancelled)return pcm
+                    pcm?.fill(0)
+                }
+            } finally {
+                synchronized(lock){if(active===job)active=null}
+            }
+        }
+        return null
+    }
+
     // Hold both the current clip and any clip being rendered ahead. A false
     // start can resume the same track without repeating a sentence.
     private var held = false
@@ -60,6 +141,7 @@ internal class OfflineSpeech(context: Context) {
         synchronized(lock) {
             if (held == value) return
             held = value
+            if(value)active?.cancel()
             track?.let { runCatching { if (value) it.pause() else it.play() } }
         }
     }
@@ -69,11 +151,13 @@ internal class OfflineSpeech(context: Context) {
         engine?.stop()
         synchronized(lock) {
             held = false
+            active?.cancel()
             track?.let { runCatching { it.pause(); it.flush() } }
         }
     }
 
     fun shutdown() {
+        discardOpening()
         stop()
         engine?.shutdown()
         engine = null
@@ -84,6 +168,17 @@ internal class OfflineSpeech(context: Context) {
         stop()
         val id = generation
         val message = text.take(114_000)
+        val lead=synchronized(lock){
+            val job=prepared
+            prepared=null
+            if(job!=null&&narration==null&&Narration.quickParts(message).firstOrNull()==job.text){
+                active=job
+                job
+            }else{
+                job?.cancel()
+                null
+            }
+        }
         fun done(ok: Boolean) {
             if (generation != id) return
             stop()
@@ -163,8 +258,12 @@ internal class OfflineSpeech(context: Context) {
                 val clips=narration?.parts { generation == id } ?: Narration.quickParts(message)
                 for (part in clips) {
                     if (generation != id) return@execute
-                    val samples = RosieSynth.render(app,part) { generation == id }
-                        ?: error("No local samples")
+                    val cached=if(!started&&lead!=null)synchronized(lock){
+                        if(active===lead)active=null
+                        lead.samples.also{lead.samples=null}
+                    }else null
+                    if(cached!=null)android.util.Log.i("QuestRosie","opening_reused")
+                    val samples=cached?:clip(part,id)?:if(generation!=id)return@execute else error("No local samples")
                     // Render at most one part ahead of playback. Never enqueue stale audio.
                     val previousSucceeded = playing?.get() != false
                     if (!previousSucceeded || generation != id) {
@@ -180,6 +279,7 @@ internal class OfflineSpeech(context: Context) {
                 }
                 playing?.get() == true
             } catch (ex: Exception) {
+                if(generation!=id)return@execute
                 android.util.Log.w("QuestRosie","Synthesis failed: "+ex.javaClass.simpleName)
                 false
             } catch (_: LinkageError) {

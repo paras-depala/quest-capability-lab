@@ -421,7 +421,7 @@ class PanelActivity : Activity() {
     override fun onPause(){
         voicePractice?.close()
         visionDialog?.dismiss()
-        foreground=false;if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech(handoff=BackgroundVoiceService.enabled());super.onPause()
+        foreground=false;speech.discardOpening();if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech(handoff=BackgroundVoiceService.enabled());super.onPause()
     }
     override fun onDestroy(){
         clearVision()
@@ -494,6 +494,8 @@ class PanelActivity : Activity() {
         if(session.waitingForAcceptanceMedia&&MediaNavigation.available())window.decorView.post{onMediaSetupFocusReturned()}
         val canRead=foreground&&(!BackgroundVoiceService.enabled()||VoiceNavigation.reservesMicrophone())&&
             voicePractice==null&&!voiceApprovals.isActive()&&(session.speakReplies||session.voiceModeActive)
+        if(canRead)speech.warmUp()
+        if(!canRead)speech.discardOpening()
         if(narration!=null&&(!canRead||!streamingStory()||session.busy&&session.draftAnswer.isBlank()||
                 !session.busy&&session.replySerial==observedReply&&replyInPlayback==0L))stopReplySpeech()
         if(canRead&&session.busy&&session.narrationToken==session.operationToken()&&session.draftAnswer.isNotBlank()){
@@ -518,6 +520,7 @@ class PanelActivity : Activity() {
                 }else speak(session.lastReply,serial=observedReply)
             }
         }
+        if(!session.busy)speech.discardOpening()
     }
 
     private fun enterRoom(){
@@ -723,7 +726,13 @@ class PanelActivity : Activity() {
                 session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
             }else null
             if(session.nativeToolsAllowed&&exec==null)session.report("Native tools require the active, permitted assistant panel.")
-            else{lastSubmittedPrompt=text;if(!session.send(text,exec,elevated,force.isChecked,spokenRequest=spokenDraft==text))lastSubmittedPrompt=""}
+            else{
+                lastSubmittedPrompt=text
+                if(!session.send(text,exec,elevated,force.isChecked,spokenRequest=spokenDraft==text,onOpening={part->
+                    if(foreground&&session.nativePermissionEpoch==epoch&&!voiceApprovals.isActive()&&
+                        voicePractice==null&&(session.speakReplies||session.voiceModeActive))speech.prepareOpening(part)
+                }))lastSubmittedPrompt=""
+            }
         }
         if(SubmissionPolicy.requiresApproval(session.policy,force.isChecked)){
             val d=AlertDialog.Builder(this).setTitle("Approve AI request?")
@@ -1089,7 +1098,7 @@ class PanelActivity : Activity() {
         stremioSetup.stop()
         clearVision()
         voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null
-        voiceNav.suspendAudio();stopReplySpeech();session.cancel();localActions.cancelPending()
+        voiceNav.suspendAudio();speech.discardOpening();stopReplySpeech();session.cancel();localActions.cancelPending()
         session.setMotion("Stationary")
         if(::bridge.isInitialized)bridge.abortPending()
         spokenDraft?.let{if(composer.text.toString()==it)composer.setText("")};spokenDraft=null

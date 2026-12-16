@@ -14,6 +14,7 @@ import zipfile
 
 WORK = "/data/local/tmp/quest-voice-bench-v34"
 BASE = "3f3075fa3aa99012f98787e959b57cebc1aefd2e1efd393f6ed30ba7849fafa6"
+PREVIOUS = "b04c344eab992d94dbbe2e972cfe492ee04dd236b0f05084c666762dc444b051"
 MODEL = "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
 ROW = re.compile(r"VOICE round=([12]) case=([0-5]) samples=(\d+) ms=(\d+) "
                  r"exact=(true|false) prompt=(true|false) control=(true|false) fallback=(true|false)")
@@ -49,12 +50,16 @@ def compare(baseline, candidate):
     old, new = results(baseline), results(candidate)
     regressions = sorted({case for run, case in baseline
                           if baseline[run, case][2] and not candidate[run, case][2]})
-    return dict(baseline=old, candidate=new, lost_exact_cases=regressions,
+    lost_gates = {key: sorted({case for run, case in baseline
+                                if baseline[run, case][column] and not candidate[run, case][column]})
+                  for column, key in ((3, "prompt"), (4, "control"))}
+    return dict(baseline=old, candidate=new, lost_exact_cases=regressions, lost_gates=lost_gates,
                 decode_speedup=round(old["median_decode_ms"] / new["median_decode_ms"], 2))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--previous", action="store_true", help="Compare the v0.12.41 fast path against the new build using each APK's own driver.")
     p.add_argument("--profile", action="store_true", help="Measure fixed context windows on v0.12.35+.")
     p.add_argument("--adb", required=True)
     p.add_argument("--serial", required=True)
@@ -80,7 +85,7 @@ def main():
 
     if shell("getprop", "ro.product.model").strip() != "Quest 3":
         raise RuntimeError("quest-required")
-    for apk, digest in [(a.baseline, BASE), (a.candidate, a.apk_sha256.lower())]:
+    for apk, digest in [(a.baseline, PREVIOUS if a.previous else BASE), (a.candidate, a.apk_sha256.lower())]:
         if hashlib.sha256(apk.read_bytes()).hexdigest() != digest:
             raise RuntimeError("candidate-mismatch")
 
@@ -98,6 +103,8 @@ def main():
         asset(a.baseline, "lib/arm64-v8a/libquestquiet.so", "old.so")
         asset(a.candidate, "lib/arm64-v8a/libquestquiet.so", "new.so")
         files["driver.apk"] = a.candidate
+        if a.previous:
+            files["previous.apk"] = a.baseline
         # A pre-existing directory never belongs to this invocation.
         shell("mkdir", "-m", "700", WORK, stage="create-exclusive-test-directory")
         placed = []
@@ -111,9 +118,11 @@ def main():
                     raise RuntimeError("transfer-hash")
             for name in ("model.bin", "libquestvoice.so", "driver.apk"):
                 put(name, name)
-            def measure(mode, library):
+            if a.previous:
+                put("previous.apk", "previous.apk")
+            def measure(mode, library, driver="driver.apk"):
                 put(library, "libquestquiet.so")
-                output = shell("CLASSPATH=" + WORK + "/driver.apk", "app_process",
+                output = shell("CLASSPATH=" + WORK + "/" + driver, "app_process",
                                "-Djava.library.path=" + WORK, "/system/bin",
                                "dev.quest.assistant.SpeechTiming", mode, stage="measure-" + mode, timeout=240)
                 if mode == "profile":
@@ -135,7 +144,7 @@ def main():
                     print("case", case, "window:ms/exact/control", " ".join(
                         r[2][4:] + ":" + r[3][3:] + "/" + r[4][6] + "/" + r[5][8] for r in entries))
                 return
-            baseline = measure("baseline", "old.so")
+            baseline = (measure("candidate", "old.so", "previous.apk") if a.previous else measure("baseline", "old.so"))
             print('Baseline complete', file=sys.stderr, flush=True)
             candidate = measure("candidate", "new.so")
             print(json.dumps(compare(baseline, candidate)))

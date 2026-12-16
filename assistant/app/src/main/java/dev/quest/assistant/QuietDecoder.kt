@@ -38,6 +38,8 @@ internal object QuietDecoder {
     }
 
     class Preview {
+        @Volatile var retried=false
+            private set
         private var ticket:AtomicBoolean?=null
         private var pending:Future<QuietTranscript?>?=null
         fun invalidate(){
@@ -48,11 +50,12 @@ internal object QuietDecoder {
         fun start(samples:ShortArray,count:Int,stopped:AtomicBoolean){
             if(stopped.get()||pending!=null||!occupied.compareAndSet(false,true))return
             val stale=AtomicBoolean()
+            retried=false
             ticket=stale
             val copy=ShortArray(maxOf(32000,count))
             samples.copyInto(copy,0,0,count)
             pending=worker.submit<QuietTranscript?> {
-                try { decode(copy,false,false,true,{stale.get()||stopped.get()}) }
+                try { decode(copy,false,false,true,{stale.get()||stopped.get()}){retried=true} }
                 finally { copy.fill(0);occupied.set(false) }
             }
         }

@@ -247,16 +247,17 @@ internal class QuietSpeechCapture(private val context:Context,
             if(cancelled.get())return
             phase="decoding speech"
             postStage(if(interruptOnly)"Checking for Stop or Abort…" else "Transcribing locally…")
+            var retry=false
             val value=if(preview.pending())preview.await() else {
                 decodeStart=android.os.SystemClock.elapsedRealtime()
                 QuietDecoder.decode(pcm?:return,approval||interruptOnly||backgroundCommands,
-                    approval&&!interruptOnly,ordinary,cancelled::get)
+                    approval&&!interruptOnly,ordinary,cancelled::get){retry=true}
             }
             if(cancelled.get())return
             val end=android.os.SystemClock.elapsedRealtime()
             if(ordinary)android.util.Log.i("QuestVoiceTiming",
                 "end_ms="+(closed-lastVoice)+" start_ms="+(decodeStart-lastVoice)+
-                " ready_ms="+(end-lastVoice)+" overlap="+preview.pending()+" usable="+(value?.usableForPrompt()==true))
+                " ready_ms="+(end-lastVoice)+" overlap="+preview.pending()+" retry="+(retry||preview.retried)+" usable="+(value?.usableForPrompt()==true))
             postResult(value)
         }catch(ex:Exception){postFailure("Local speech failed while "+phase+" ("+ex.javaClass.simpleName+"). Restart Voice Mode or type.")}
         catch(_:LinkageError){postFailure("The local speech engine could not load. Voice Mode stopped.")}

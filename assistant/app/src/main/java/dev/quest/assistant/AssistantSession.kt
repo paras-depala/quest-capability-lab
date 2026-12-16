@@ -918,7 +918,7 @@ internal object AssistantSession {
         return true
     }
 
-    fun send(text:String,nativeExecutor:NativeExecutor?=null,shellReady:Boolean=false,forceApproval:Boolean=false,vision:ByteArray?=null,spokenRequest:Boolean=false):Boolean {
+    fun send(text:String,nativeExecutor:NativeExecutor?=null,shellReady:Boolean=false,forceApproval:Boolean=false,vision:ByteArray?=null,spokenRequest:Boolean=false,onOpening:((String)->Unit)?=null):Boolean {
         val prompt=text.trim()
         if(busy||prompt.isBlank()||prompt.length>24_000)return false
         if(policy==null){notice("Choose a session approval policy first.");return false}
@@ -935,6 +935,7 @@ internal object AssistantSession {
         }
         if(vision!=null&&!VisionInput.valid(vision)){notice("Screen image is invalid or too large.");return false}
         past.put(if(vision!=null)VisionInput.message(prompt,vision) else JSONObject().put("role","user").put("content",prompt))
+        val instant=if(vision==null&&persona=="Chat")QuickAnswer.answer(prompt) else null
         val narrate=vision==null&&Narration.requested(prompt)&&(voiceModeActive||speakReplies)
         val useNative=!narrate&&vision==null&&nativeExecutor!=null&&nativeToolsAllowed
         val useApps=useNative&&installedAppsAllowed
@@ -959,7 +960,19 @@ internal object AssistantSession {
             try {
                 var lastUpdate=0L
                 val stream=StringBuilder()
-                val result=if(directClose!=null){
+                var openingSent=false
+                val prefix=StringBuilder()
+                fun prepare(delta:String){
+                    if(onOpening==null||openingSent||cancelled.get()||prefix.length>=128)return
+                    prefix.append(delta.take(128-prefix.length))
+                    val part=Narration.opening(prefix.toString())?:return
+                    openingSent=true
+                    ui.post{if(operation==attempt&&busy&&!cancelled.get())onOpening(part)}
+                }
+                var firstTurn=true
+                val result=if(instant!=null){
+                    AgentAnswer(instant,false)
+                }else if(directClose!=null){
                     if(!useNative||!useApps||!useShell){
                         AgentAnswer("App closing was not attempted. In the main Quest Assistant panel, enable native tools, installed-app tools and device control in session permissions; then check Device control shows Wireless ADB: Ready (or Shizuku: Ready). Shizuku is optional.",false)
                     }else DirectClose.execute(directClose,cancelled,requireNotNull(nativeExecutor)){stage->
@@ -973,16 +986,23 @@ internal object AssistantSession {
                     }else null
                     NativeAgent.run(past,cancelled,{input->
                         if(!creditsVerified)throw PlanClient.ClientError("Included usage confirmation was withdrawn.")
-                        try{client.respondTurn(model,selectedEffort,instruction,input,cancelled,DeviceTools.definitions(useApps,useShell,preauthorized))}
+                        val initial=firstTurn
+                        firstTurn=false
+                        try{client.respondTurn(model,selectedEffort,instruction,input,cancelled,DeviceTools.definitions(useApps,useShell,preauthorized)){delta->
+                            if(initial)prepare(delta)
+                        }}
                         catch(e:Exception){ui.post{if(attempt==operation){error(e);changed()}};throw e}
                     },exec,episodeScope){stage->ui.post{if(attempt==operation&&!cancelled.get())notice(stage)}}
                 }else{
                     val effortForTurn=if(narrate&&selectedEffort=="default")"low" else selectedEffort
                     val answer=client.respond(model,effortForTurn,instruction,past,cancelled){delta->
                         if(narrate&&stream.isEmpty())android.util.Log.i("QuestNarration","first_text_ms="+(android.os.SystemClock.elapsedRealtime()-sentAt))
+                        if(!narrate&&vision==null)prepare(delta)
                         stream.append(delta)
                         val now=android.os.SystemClock.elapsedRealtime()
-                        if(now-lastUpdate>=if(narrate)225L else 140L){
+                        val openingReady=narrate&&!openingSent&&stream.length>=12&&Narration.boundary(stream.toString(),true,false)>0
+                        if(openingReady)openingSent=true
+                        if(openingReady||now-lastUpdate>=if(narrate)225L else 140L){
                             lastUpdate=now;val snapshot=stream.toString()
                             ui.post{if(attempt==operation&&!cancelled.get()){draftAnswer=snapshot;if(narrate)status="Writing your story…";changed()}}
                         }
@@ -1006,7 +1026,7 @@ internal object AssistantSession {
                     if(thread.optString("title")=="New conversation")thread.put("title",titleFor(rows))
                     var storageWarning=""
                     if(retainHistory)try{saveThreads()}catch(_:Exception){storageWarning=" History could not be saved."}
-                    notice((if(cancelled.get())"Stopped. Actual device results retained." else if(result.episodeReceipt==true)"ChatGPT received the local playback result." else if(result.episodeReceipt==false)"Local playback result. No model follow-up confirmed." else if(directClose!=null)"Local app-control request finished." else if(useNative)"Native agent finished using the selected ChatGPT plan connection." else "Completed using the selected ChatGPT plan connection.")+storageWarning)
+                    notice((if(cancelled.get())"Stopped. Actual device results retained." else if(result.episodeReceipt==true)"ChatGPT received the local playback result." else if(result.episodeReceipt==false)"Local playback result. No model follow-up confirmed." else if(instant!=null)"Answered on the headset." else if(directClose!=null)"Local app-control request finished." else if(useNative)"Native agent finished using the selected ChatGPT plan connection." else "Completed using the selected ChatGPT plan connection.")+storageWarning)
                 }
             }catch(e:Exception){ui.post{if(attempt==operation){busy=false;stop=null;draftAnswer="";pendingPrompt="";notice(if(cancelled.get())"Cancelled. Draft retained in the composer." else error(e)+" Draft retained in the composer.")}}}
         }

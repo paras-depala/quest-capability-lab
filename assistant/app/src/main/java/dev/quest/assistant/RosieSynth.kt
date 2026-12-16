@@ -43,7 +43,9 @@ internal object RosieSynth {
         }
     }
 
-    fun render(app: Context, text: String, current: () -> Boolean): ShortArray? {
+    fun prepare(app:Context) { load(app) }
+
+    fun render(app: Context, text: String, options:OrtSession.RunOptions, current: () -> Boolean): ShortArray? {
         if (!current()) return null
         val phones = BundledSynth.phones(text) ?: return null
         val tokens = RosieEnglish.tokens(phones)
@@ -55,7 +57,7 @@ internal object RosieSynth {
         return OnnxTensor.createTensor(env,LongBuffer.wrap(tokens),longArrayOf(1,tokens.size.toLong())).use { ids ->
             OnnxTensor.createTensor(env,FloatBuffer.wrap(style),longArrayOf(1,256)).use { voice ->
                 OnnxTensor.createTensor(env,FloatBuffer.wrap(floatArrayOf(RosieEnglish.SPEED)),longArrayOf(1)).use { speed ->
-                    model.run(mapOf("input_ids" to ids,"style" to voice,"speed" to speed)).use { result ->
+                    model.run(mapOf("input_ids" to ids,"style" to voice,"speed" to speed),options).use { result ->
                         if (!current()) return null
                         val buffer = (result.get(0) as OnnxTensor).floatBuffer
                         require(buffer.remaining() in 2400..RosieEnglish.RATE*60)
