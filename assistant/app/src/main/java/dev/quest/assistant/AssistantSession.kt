@@ -619,6 +619,16 @@ internal object AssistantSession {
         }
     }
 
+    private data class PausedPlayer(val target:PlaybackTarget,val attempt:Long,val epoch:Long,val thread:String,val until:Long)
+    private var pausedPlayer:PausedPlayer?=null
+    private var resumeAttempt=-1L
+    private var resumeUntil=0L
+    fun resuming(now:Long)=resumeAttempt==operation&&now<resumeUntil
+    fun pausedTarget(now:Long):PlaybackTarget?=pausedPlayer?.takeIf{
+        it.attempt==operation&&it.epoch==nativePermissionEpoch&&it.thread==activeThreadId()&&
+            now<it.until&&mediaPreauthorized
+    }?.target
+
     fun controlPlayback(control:PlaybackControl,target:PlaybackTarget,individuallyApproved:Boolean,voiceScope:()->Boolean){
         val approved={mediaPreauthorized||individuallyApproved&&voiceApprovalAllowed}
         runPlayback(control,target,{approved()&&voiceScope()})
@@ -629,18 +639,35 @@ internal object AssistantSession {
         val epoch=nativePermissionEpoch
         val attempt=++operation
         busy=true
+        if(probe==null&&control==PlaybackControl.RESUME&&mediaPreauthorized){
+            resumeAttempt=attempt
+            resumeUntil=SystemClock.elapsedRealtime()+6500L
+        }
         notice("Checking the active media player…")
         val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&scope()}
         val started=MediaNavigation.playback(control,target,permitted){result->
             if(operation==attempt){
                 busy=false
                 checkEvidence=result.evidence
+                if(result.evidence!=MediaEvidence.RESUMED)resumeUntil=0L
                 if(probe!=null){notice(result.detail);finishAcceptanceProbe(probe,result)}
-                else reportLocalReply(result.detail)
+                else when(result.evidence){
+                    MediaEvidence.PAUSED->{
+                        pausedPlayer=PausedPlayer(target,attempt,epoch,activeThreadId(),SystemClock.elapsedRealtime()+600_000L)
+                        publishReply("Paused.")
+                        notice(result.detail)
+                    }
+                    MediaEvidence.RESUMED->{
+                        publishReply(result.detail,episodePlaying=true)
+                        notice(result.detail)
+                    }
+                    else->reportLocalReply(result.detail)
+                }
             }
         }
         if(!started&&operation==attempt){
             busy=false
+            resumeUntil=0L
             if(probe==null)reportLocalReply("Enable the media navigation service to use "+control.title+" on a supported native player.")
         }
         return started
@@ -1195,6 +1222,8 @@ internal object AssistantSession {
     }
     fun cancel(){
         ContinuousChecks.stop()
+        pausedPlayer=null
+        resumeUntil=0L
         playbackQuestion=null
         movieFollowUp=null
         closeToken?.let{it.set(true);closeToken=null;busy=false;operation++}

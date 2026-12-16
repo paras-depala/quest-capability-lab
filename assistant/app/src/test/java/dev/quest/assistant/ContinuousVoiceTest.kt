@@ -5,6 +5,21 @@ import org.junit.Test
 
 class ContinuousVoiceTest {
     private fun heard(text:String)=QuietTranscript(text,.95f,.07f)
+    @Test fun pausedWindowRecoversOnlyExactResumeAndRejectsOtherSpeech(){
+        for(text in listOf("Resume","Résumé.","Please resume playback","Rosie, resume the video","Continue playing")){
+            assertTrue(ContinuousVoice.resumeMatch(QuietTranscript(text,.68f,.17f)))
+            assertEquals(heard(text),ContinuousVoice.recoverPaused(heard("..."),heard(text)))
+        }
+        for(text in listOf("Do not resume","I updated my resume","Resume the download","Skip","Close YouTube","Approve","Play again")){
+            assertFalse(ContinuousVoice.resumeMatch(heard(text)))
+            assertNull(ContinuousVoice.recoverPaused(null,heard(text)))
+        }
+        assertNull(ContinuousVoice.recoverPaused(null,QuietTranscript("Resume",.7f,.15f)))
+        assertFalse(ContinuousVoice.resumeMatch(QuietTranscript("Resume",.96f,.65f)))
+        assertFalse(ContinuousVoice.resumeMatch(QuietTranscript("Resume",Float.NaN,.1f)))
+        assertEquals(heard("Pause"),ContinuousVoice.recoverPaused(heard("Pause"),heard("Resume")))
+        assertNull(ContinuousVoice.recover(null,heard("Resume")))
+    }
     @Test fun noWakeNoIdleExpiryAndImmediateOff(){
         val w=BackgroundVoiceWindow(100,true)
         val later=8*60*60*1000L

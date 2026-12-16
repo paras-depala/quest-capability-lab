@@ -42,7 +42,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
-    private val mediaNearby:Boolean=false,private val continuous:Boolean=false,
+    private val mediaNearby:Boolean=false,private val continuous:Boolean=false,private val pausedPlayer:Boolean=false,
     private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
     companion object {
         fun useAlternate(context:Context)=context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE)
@@ -104,7 +104,7 @@ internal class QuietSpeechCapture(private val context:Context,
     }
     /** Capture stays live while the current clip is decoded. Only two pending clips may
      * exist and a change of owner or operation invalidates the whole capture. */
-    private fun enqueue(clip:ShortArray,early:QuietDecoder.Preview,lastVoice:Long){
+    private fun enqueue(clip:ShortArray,early:QuietDecoder.Preview,lastVoice:Long,brief:Boolean){
         if(!slots.tryAcquire()){
             early.invalidate()
             clip.fill(0)
@@ -116,17 +116,19 @@ internal class QuietSpeechCapture(private val context:Context,
                 val stale={cancelled.get()||android.os.SystemClock.elapsedRealtime()-lastVoice>15_000L}
                 if(!stale()){
                     val value=if(early.pending())early.await() else QuietDecoder.decode(clip,false,false,true,stale)
-                    val retry=ContinuousVoice.needsSearchRetry(value)&&!stale()
+                    val focused=pausedPlayer&&clip.size<=40_000
+                    val retry=(if(focused)ContinuousVoice.retryPaused(value) else ContinuousVoice.needsSearchRetry(value))&&!stale()
                     val answer=if(retry){
-                        // Never reinterpret a weak utterance as a more privileged action.
-                        val second=QuietDecoder.decode(clip,true,false,false,stale)
-                        ContinuousVoice.recover(value,second)
+                        // An unprompted second pass. The only extra action available
+                        // for a verified paused window is an exact local Resume.
+                        val second=QuietDecoder.decode(clip,true,focused,false,stale)
+                        if(focused)ContinuousVoice.recoverPaused(value,second) else ContinuousVoice.recover(value,second)
                     }else value
                     if(!stale()){
                         val kind=ContinuousVoice.kind(answer)
                         android.util.Log.i("QuestContinuous","decoded="+kind+" retry="+retry+
                             " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
-                        postResult(answer)
+                        postResult(if(!brief||AbortWords.recognized(answer)!=null||ContinuousVoice.resumeMatch(answer))answer else null)
                     }
                 }
             }catch(_:Exception){
@@ -155,13 +157,14 @@ internal class QuietSpeechCapture(private val context:Context,
             held=value
             ui.post{if(!cancelled.get())onHold.invoke(value)}
         }
-        val endpoint=if(onHold!=null)QuietEndpoint(40,7,adaptive=true)
+        val endpoint=if(continuous&&pausedPlayer)QuietEndpoint(32,5,adaptive=true)
+            else if(onHold!=null)QuietEndpoint(40,7,adaptive=true)
             else if(practiceInput!=null&&!approval)QuietEndpoint()
             else QuietEndpoint.forTurn(interruptOnly,approval,backgroundCommands)
         val frame=ShortArray(QuietEndpoint.FRAME_SAMPLES)
         val ring=Array(QuietEndpoint.PREROLL_FRAMES){ShortArray(frame.size)}
         val utterance=ShortArray((QuietEndpoint.MAX_FRAMES+QuietEndpoint.PREROLL_FRAMES+2)*frame.size)
-        var index=0;var ringCount=0;var used=0;var noise=30.0;var ticks=0
+        var index=0;var ringCount=0;var used=0;var noise=30.0;var ticks=0;var voicedFrames=0
         var phase="loading the English model"
         var pcm:ShortArray?=null
         try{
@@ -247,12 +250,14 @@ internal class QuietSpeechCapture(private val context:Context,
                         QuietEndpoint.Event.START->{
                             postStage(when{interruptOnly->"Hearing possible interruption…";approval->"Hearing your decision…";else->"Hearing speech…"})
                             used=0
+                            voicedFrames=3
                             for(i in 0 until ringCount){
                                 val b=ring[(index-ringCount+i+ring.size)%ring.size]
                                 b.copyInto(utterance,used);used+=b.size
                             }
                         }
                         QuietEndpoint.Event.CONTINUE->{
+                            if(voiced)voicedFrames++
                             if(endpoint.sustained)hold(true)
                             if(used+frame.size>utterance.size)error("Voice buffer exceeded")
                             frame.copyInto(utterance,used);used+=frame.size
@@ -279,7 +284,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             if(continuous){
                                 val early=preview
                                 preview=QuietDecoder.Preview()
-                                enqueue(clip,early,lastVoice)
+                                enqueue(clip,early,lastVoice,pausedPlayer&&voicedFrames<12)
                                 utterance.fill(0,0,used);used=0
                                 ring.forEach{it.fill(0)};ringCount=0;index=0
                                 lastVoice=0L;decodeStart=0L

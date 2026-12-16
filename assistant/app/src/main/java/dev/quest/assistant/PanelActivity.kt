@@ -951,7 +951,7 @@ class PanelActivity : Activity() {
                 else {dialog.dismiss();ContinuousChecks.start(app)}
             }
         }
-        val checkHint=label("These checks use fixed requests without speech. YouTube searches twice, plays the first video, then pauses it. Stremio plays Overlord S1E1, changes stream, then plays the next episode. Say Stop to cancel. "+ContinuousChecks.report,14f,soft)
+        val checkHint=label("These checks use fixed requests without speech. YouTube searches twice, plays the first video, pauses, resumes and pauses again. Stremio plays Overlord S1E1, changes stream, then plays the next episode. Say Stop to cancel. "+ContinuousChecks.report,14f,soft)
         val checkYouTube=followCheck("Check YouTube follow-ups",MediaApp.YOUTUBE)
         val checkStremio=followCheck("Check stream recovery",MediaApp.STREMIO)
         val scanDetail=label("Open Stremio screens and save an inventory of the controls Android exposes.",14f)

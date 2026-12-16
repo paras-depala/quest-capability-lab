@@ -29,16 +29,34 @@ internal object ContinuousVoice {
         }
         return value.usableForControl() || (!media && value.confidence >= .65f && !request.containsMatchIn(words))
     }
+    // Only after a verified pause in the same player. Never send these short
+    // contextual alternatives to an app or apply them to a different window.
+    fun resumeWords(v:QuietTranscript?):Boolean {
+        if(v==null)return false
+        val words=MediaRules.normalized(clean(v.text)).removePrefix("please ").removeSuffix(" please")
+        return words in setOf("resume","resume playback","resume video","resume the video","resume media",
+            "résumé","résume","resumé","re sume","continue playback","continue playing","keep playing")
+    }
+    fun resumeMatch(v:QuietTranscript?)=v!=null&&resumeWords(v)&&v.confidence in .55f..1f&&v.noSpeech in 0f..0.55f
+    fun retryPaused(v:QuietTranscript?)=needsSearchRetry(v)||v!=null&&
+        (MediaRules.normalized(v.text).isBlank()||resumeWords(v)&&!resumeMatch(v))
+    fun recoverPaused(first:QuietTranscript?,second:QuietTranscript?):QuietTranscript?{
+        if(!retryPaused(first))return first
+        if(AbortWords.recognized(second)!=null||resumeMatch(second)&&second?.usableForControl()==true)return second
+        return recover(first,second)
+    }
     fun kind(v:QuietTranscript?):String=when{
         v==null->"empty"
         AbortWords.recognized(v)!=null->"stop"
+        resumeWords(v)->if(resumeMatch(v))"resume_word" else "weak_resume"
+        MediaRules.normalized(v.text).isBlank()->"nonverbal"
         !v.usableForPrompt()->"unclear"
         incidental.matches(MediaRules.normalized(v.text))->"incidental"
         MediaConversation.searchOnly(v.text)->"search"
         v.usableForControl()->"control_score"
         else->"conversation_score"
     }
-    fun needsSearchRetry(value:QuietTranscript?)=kind(value) in setOf("empty","unclear","incidental")
+    fun needsSearchRetry(value:QuietTranscript?)=kind(value) in setOf("empty","unclear","incidental","nonverbal")
     fun recover(first:QuietTranscript?,second:QuietTranscript?):QuietTranscript?{
         if(!needsSearchRetry(first)||second==null)return first
         if(AbortWords.recognized(second)!=null)return second

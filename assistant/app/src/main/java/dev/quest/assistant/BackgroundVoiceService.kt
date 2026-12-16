@@ -70,10 +70,10 @@ class BackgroundVoiceService : Service() {
             if(!service.canListen()||service.speaking||service.pendingApproval!=null||AssistantSession.busy||
                 !AssistantSession.mediaPreauthorized)return false
             // Only fixed, local media follow-ups from the visible Checks page.
-            if(text=="Pause"){
+            if(text=="Pause"||text=="Resume"){
                 val target=MediaNavigation.playbackTarget()?.takeIf{it.app==MediaApp.YOUTUBE}?:return false
                 service.stopCapture()
-                service.runPlaybackAction(PlaybackControl.PAUSE,target,false)
+                service.runPlaybackAction(if(text=="Pause")PlaybackControl.PAUSE else PlaybackControl.RESUME,target,false)
                 return true
             }
             val step=MediaConversation.parse(text)
@@ -200,8 +200,11 @@ class BackgroundVoiceService : Service() {
             if (session.claimSpokenReply(observedReply)) speak(session.lastReply)
         }
         val approval = pendingApproval?.takeIf { it.ready(now) && !speaking && !session.busy }
-        val interruptOnly = session.busy || pendingApproval != null && approval == null
-        val nearby = !speaking && mediaPlaying()
+        // Open the echo-controlled input immediately on Resume so the next
+        // utterance can start while Android is still verifying the player.
+        val resuming=session.resuming(now)&&pendingApproval==null&&!speaking
+        val interruptOnly = session.busy&&!resuming || pendingApproval != null && approval == null
+        val nearby = !speaking && (resuming||mediaPlaying())
         if (captureForInterrupt != interruptOnly || captureApproval !== approval || captureSpeech!=speaking ||
             mediaAtCapture!=nearby && !interruptOnly) stopCapture()
         if (capture == null && now >= nextCapture) {
@@ -210,6 +213,7 @@ class BackgroundVoiceService : Service() {
             captureSpeech=speaking
             val barge=speaking&&!interruptOnly
             val continuous=!speaking&&!interruptOnly&&approval==null
+            val paused=if(continuous&&!nearby)session.pausedTarget(now) else null
             val epoch=session.nativePermissionEpoch
             val op=session.operationToken()
             val thread=session.activeThreadId()
@@ -219,7 +223,7 @@ class BackgroundVoiceService : Service() {
                     if (canListen()) {
                         HeadsetAcceptance.note(HeadsetAcceptance.Signal.BACKGROUND_MIC)
                         failures=0
-                        trace("ready media="+nearby+" interrupt="+interruptOnly+" speaking="+speaking)
+                        trace("ready media="+nearby+" interrupt="+interruptOnly+" speaking="+speaking+" paused="+(paused!=null))
                         if (approval == null) showListening()
                         else {
                             show("Listening for Approve or Deny")
@@ -234,7 +238,16 @@ class BackgroundVoiceService : Service() {
                         epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         if(AbortWords.recognized(value)!=null)acceptTurn(value,approval,interruptOnly)
-                        else if(!echo&&(!barge||cut&&value?.usableForControl()==true)){
+                        else if(!echo&&paused!=null&&ContinuousVoice.resumeWords(value)){
+                            val time=SystemClock.elapsedRealtime()
+                            if(ContinuousVoice.resumeMatch(value)&&!session.busy&&window.awake(time)&&!mediaPlaying()&&
+                                session.pausedTarget(time)==paused&&MediaNavigation.playbackTarget()==paused){
+                                trace("command=RESUME")
+                                ContinuousChecks.stop()
+                                stopCapture()
+                                runPlaybackAction(PlaybackControl.RESUME,paused,false)
+                            }else trace("ignored media=false kind=resume_scope")
+                        }else if(!echo&&(!barge||cut&&value?.usableForControl()==true)){
                             if(barge)stopSpeech()
                             acceptTurn(value,approval,interruptOnly)
                         }
@@ -256,7 +269,7 @@ class BackgroundVoiceService : Service() {
                 playback = speaking,
                 requireUnsilenced = true,
                 backgroundCommands = false,
-                mediaNearby=nearby,continuous=continuous,
+                mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
                 onHold=if(barge)({value-> if(speaking){held=value;speech.hold(value)}}) else null
             ).also { it.start() }
         }
