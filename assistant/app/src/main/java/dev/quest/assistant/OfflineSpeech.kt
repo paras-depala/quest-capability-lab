@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 
 internal object BundledSynth {
     init { System.loadLibrary("questvoice") }
+    external fun phones(text: String): String?
     external fun render(text: String): ShortArray?
 }
 
@@ -48,6 +49,7 @@ internal class OfflineSpeech(context: Context) {
     private var track: AudioTrack? = null
     private val lock = Any()
     private companion object {
+        val output = Executors.newSingleThreadExecutor { r -> Thread(r, "quest-voice-output") }
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "quest-local-voice") }
     }
 
@@ -124,26 +126,68 @@ internal class OfflineSpeech(context: Context) {
                 }
             }
         }
-        if (useBundled) return fallback()
-        if (ready) return speakAndroid()
-        engine?.shutdown()
-        engine = TextToSpeech(app) { code ->
+        fun legacy() {
+            if (generation != id) return
+            if (useBundled) return fallback()
+            if (ready) return speakAndroid()
+            engine?.shutdown()
+            engine = TextToSpeech(app) { code ->
+                ui.post {
+                    if (generation == id && !useBundled) {
+                        ready = code == TextToSpeech.SUCCESS
+                        if (ready) speakAndroid() else fallback()
+                    }
+                }
+            }
+            ui.postDelayed({ if (generation == id && !useBundled && !ready) fallback() }, 3000)
+        }
+
+        worker.execute {
+            if (generation != id) return@execute
+            var started = false
+            val began = SystemClock.elapsedRealtime()
+            var playing: java.util.concurrent.Future<Boolean>? = null
+            val ok = try {
+                for (part in RosieEnglish.parts(message)) {
+                    if (generation != id) return@execute
+                    val samples = RosieSynth.render(app,part) { generation == id }
+                        ?: error("No local samples")
+                    // Render at most one part ahead of playback. Never enqueue stale audio.
+                    val previousSucceeded = playing?.get() != false
+                    if (!previousSucceeded || generation != id) {
+                        samples.fill(0)
+                        if (generation != id) return@execute
+                        error("Audio output failed")
+                    }
+                    playing = output.submit<Boolean> {
+                        try { play(samples,id,RosieEnglish.RATE) } finally { samples.fill(0) }
+                    }
+                    if (!started) android.util.Log.i("QuestRosie","ready_ms="+(SystemClock.elapsedRealtime()-began))
+                    started = true
+                }
+                playing?.get() == true
+            } catch (ex: Exception) {
+                android.util.Log.w("QuestRosie","Synthesis failed: "+ex.javaClass.simpleName)
+                false
+            } catch (_: LinkageError) {
+                android.util.Log.w("QuestRosie","Engine unavailable")
+                false
+            }
             ui.post {
-                if (generation == id && !useBundled) {
-                    ready = code == TextToSpeech.SUCCESS
-                    if (ready) speakAndroid() else fallback()
+                if (generation == id) {
+                    if (ok) android.util.Log.i("QuestRosie","completed")
+                    if (!ok && !started) legacy() else done(ok)
                 }
             }
         }
-        ui.postDelayed({ if (generation == id && !useBundled && !ready) fallback() }, 3000)
     }
 
-    private fun play(pcm: ShortArray, id: Long): Boolean {
+    private fun play(pcm: ShortArray, id: Long, rate: Int = 16000): Boolean {
         if (id != generation || pcm.isEmpty()) return false
         val audio = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setAudioFormat(AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2).build()
         try {
@@ -153,7 +197,7 @@ internal class OfflineSpeech(context: Context) {
                 track = audio
                 audio.play()
             }
-            val deadline = SystemClock.elapsedRealtime() + pcm.size / 16 + 3000L
+            val deadline = SystemClock.elapsedRealtime() + pcm.size * 1000L / rate + 3000L
             while (generation == id && SystemClock.elapsedRealtime() < deadline) {
                 if (audio.playbackHeadPosition >= pcm.size) return true
                 Thread.sleep(20)

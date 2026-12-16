@@ -297,7 +297,12 @@ class PanelActivity : Activity() {
         stopButton=action("Stop"){stopEverything()}
         row(box,talkButton,action("Voice setup"){calibrateVoice()},stopButton,sendButton)
         root.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
-        row(root,action("Save reply"){saveAnswer()},action("Save reply to Downloads"){saveToDownloads()},action("+ New chat"){session.newConversation()})
+        row(root,action("Hear Rosie"){
+            if(!session.busy&&voicePractice==null&&!voiceApprovals.isActive()){
+                voiceNav.suspendAudio()
+                speak(RosieEnglish.PREVIEW,explicit=true)
+            }
+        },action("Save reply"){saveAnswer()},action("Save reply to Downloads"){saveToDownloads()},action("+ New chat"){session.newConversation()})
         setContentView(shell)
         render()
     }

@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "dev.quest.assistant"
     compileSdk = 35
+    androidResources { noCompress += "onnx" }
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     sourceSets.getByName("main").assets.srcDir(rootProject.layout.buildDirectory.dir("offline-speech/assets"))
@@ -14,8 +15,8 @@ android {
         applicationId = "dev.quest.assistant"
         minSdk = 34
         targetSdk = 34
-        versionCode = 59
-        versionName = "0.12.37"
+        versionCode = 60
+        versionName = "0.12.38"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"); targets += listOf("questquiet", "questvoice", "spake2") } }
     }
@@ -27,6 +28,7 @@ android {
     packaging { resources.excludes.addAll(listOf("META-INF/LICENSE","META-INF/NOTICE","META-INF/versions/9/OSGI-INF/MANIFEST.MF","META-INF/versions/9/module-info.class")) }
 }
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     val sdk = "0.15.0"
     implementation("com.meta.spatial:meta-spatial-sdk:$sdk")
     implementation("com.meta.spatial:meta-spatial-sdk-toolkit:$sdk")

@@ -5,6 +5,13 @@ import android.os.SystemClock
 /** Local, synthetic-only comparison. No Activity, microphone, network or device actions. */
 internal object SpeechTiming {
     @JvmStatic fun main(args:Array<String>){
+        if(args.contentEquals(arrayOf("rosie"))){
+            for(line in listOf(RosieEnglish.PREVIEW, "Your battery is at 52 percent.", "Play the next episode.")){
+                val phones=checkNotNull(BundledSynth.phones(line))
+                println("ROSIE "+line.length+" "+RosieEnglish.tokens(phones).joinToString(","))
+            }
+            return
+        }
         require(args.size==1 && args.single() in listOf("baseline","candidate","profile"))
         val profile=args.single()=="profile"
         val fast=args.single()=="candidate"

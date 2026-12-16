@@ -30,8 +30,10 @@ jobs:
       - name: Cache public pinned English speech model
         uses: actions/cache@v4
         with:
-          path: assistant/build/offline-speech/assets/quiet-speech/model.bin
-          key: quiet-model-${{ hashFiles('assistant/scripts/prepare-quiet-speech.sh') }}
+          path: |
+            assistant/build/offline-speech/assets/quiet-speech/model.bin
+            assistant/build/offline-speech/assets/rosie/mini.onnx
+          key: quiet-model-${{ hashFiles('assistant/scripts/prepare-quiet-speech.sh', 'assistant/scripts/prepare-rosie.py') }}
       - name: Prepare pinned offline speech engine and English model
         run: bash assistant/scripts/prepare-quiet-speech.sh
       - name: Prepare pinned local ADB pairing sources
