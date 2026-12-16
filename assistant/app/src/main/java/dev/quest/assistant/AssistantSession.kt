@@ -29,6 +29,8 @@ internal object AssistantSession {
     private lateinit var accountPreferences: ProtectedStore
     private lateinit var prefs: android.content.SharedPreferences
     private val worker=Executors.newSingleThreadExecutor()
+    // A model tool waits on worker for its episode result. Never queue its lookup behind that wait.
+    private val episodeWorker=Executors.newSingleThreadExecutor()
     private val ui=Handler(Looper.getMainLooper())
     private val watchers=mutableSetOf<()->Unit>()
     @Volatile var mode="Chat"; private set
@@ -630,7 +632,7 @@ internal object AssistantSession {
     fun startMedia(prompt:String,request:MediaRequest,target:AppTarget,
                    probe:AcceptanceMediaChecks.Probe?=null,spokenRequest:Boolean=false,spokenApproval:Boolean=false,
                    launch:()->ActionResult):Boolean =
-        startMediaRequest(prompt,request,target,probe,{true},{true},spokenRequest,spokenApproval,launch)
+        startMediaRequest(prompt,request,target,probe,{true},{true},spokenRequest,spokenApproval,launch=launch)
 
     fun startStremioNext(target:PlaybackTarget,individuallyApproved:Boolean,voiceScope:()->Boolean){
         val cursor=lastStremioEpisode
@@ -660,12 +662,25 @@ internal object AssistantSession {
         busy=false
     }
 
+    fun startToolEpisode(action:DeviceAction,spokenDecision:Boolean,cancelled:AtomicBoolean,
+                         beforeLaunch:()->Boolean,scope:()->Boolean,complete:(ActionResult)->Unit):Boolean{
+        if(!busy||stop!==cancelled||cancelled.get()||!creditsVerified||!scope()||!beforeLaunch()||
+            !DeviceTools.valid(action)||action.name!=EpisodeTool.NAME)return false
+        val target=InstalledApps(app).mediaLauncher(MediaApp.STREMIO,true).target?:return false
+        if(target.packageName!="com.stremio.twod")return false
+        val request=MediaRequest(MediaApp.STREMIO,action.value,true,false,
+            EpisodeSelection.Exact(action.episode?:return false),stremio2DOnly=true)
+        return startMediaRequest(pendingPrompt,request,target,null,
+            {stop===cancelled&&!cancelled.get()&&creditsVerified&&scope()},beforeLaunch,
+            action.spoken,spokenDecision,complete){ActionResult("unavailable","Episode playback unavailable.")}
+    }
+
     private fun startMediaRequest(prompt:String,request:MediaRequest,target:AppTarget,probe:AcceptanceMediaChecks.Probe?,
                                   scope:()->Boolean,beforeLaunch:()->Boolean,spokenRequest:Boolean,
-                                  spokenApproval:Boolean,launch:()->ActionResult):Boolean{
+                                  spokenApproval:Boolean,tool:((ActionResult)->Unit)?=null,launch:()->ActionResult):Boolean{
         val selection=request.episode
         if(selection==null)return runMedia(prompt,request,target,probe,scope,null,launch)
-        if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||
+        if(busy!=(tool!=null)||policy==null||!nativeToolsAllowed||!installedAppsAllowed||
             !MediaNavigation.available()||target.packageName !in MediaApp.STREMIO.packages||!scope()||!beforeLaunch())return false
         if(selection==EpisodeSelection.Incomplete){
             reportLocalReply("Say both the season and episode, for example Play Breaking Bad season one episode one on Stremio.")
@@ -678,8 +693,11 @@ internal object AssistantSession {
         }
         val epoch=nativePermissionEpoch
         val thread=activeThread
-        val token=++operation
-        val lookup=AtomicBoolean(false)
+        val token=if(tool==null)++operation else operation
+        val lookup=if(tool==null)AtomicBoolean(false) else stop?:return false
+        fun failed(detail:String){
+            if(tool==null)reportLocalReply(detail) else tool(ActionResult("unverified",detail))
+        }
         val providers=StremioImport.revision
         val lookupAccount=account?.id
         val installedVersion=runCatching {
@@ -687,12 +705,15 @@ internal object AssistantSession {
         }.getOrNull()
         val check=StremioPlaybackCheck(target.packageName,installedVersion,selection,spokenRequest,spokenApproval)
         check.episode=(selection as? EpisodeSelection.Exact)?.number
-        episodeLookup=lookup
-        episodeLookupCheck=check
+        check.modelTool=tool!=null
+        if(tool==null){
+            episodeLookup=lookup
+            episodeLookupCheck=check
+        }
         busy=true
         saveStremioPlaybackCheck(check,finished=false)
         notice("Checking the Stremio series and episode order…")
-        worker.execute{
+        episodeWorker.execute{
             val match=if(selection==EpisodeSelection.Next){
                 StremioCatalog.get(requireNotNull(cursor).seriesId)?.let{StremioCatalog.Match.Found(it)}
                     ?:StremioCatalog.Match.Unavailable
@@ -711,10 +732,19 @@ internal object AssistantSession {
                 }
             }else StremioBackground.Result("not-applicable")
             ui.post{
-                if(lookup.get()||episodeLookup!==lookup||operation!=token)return@post
-                episodeLookup=null
-                episodeLookupCheck=null
-                busy=false
+                if(tool==null){
+                    if(lookup.get()||episodeLookup!==lookup||operation!=token)return@post
+                    episodeLookup=null
+                    episodeLookupCheck=null
+                    busy=false
+                }else if(lookup.get()||stop!==lookup||operation!=token){
+                    if(operation==token){
+                        check.stopAt="catalogue-cancelled"
+                        saveStremioPlaybackCheck(check)
+                    }
+                    tool(ActionResult("cancelled","Episode lookup was cancelled."))
+                    return@post
+                }
                 check.catalogue=when(match){
                     is StremioCatalog.Match.Found -> "resolved"
                     StremioCatalog.Match.Missing -> "missing"
@@ -726,7 +756,7 @@ internal object AssistantSession {
                     providers!=StremioImport.revision||!scope()||!beforeLaunch()||!acceptanceScreenActive()){
                     check.stopAt="context-changed"
                     saveStremioPlaybackCheck(check)
-                    reportLocalReply("Stremio navigation stopped because the active target or permissions changed.")
+                    failed("Stremio navigation stopped because the active target or permissions changed.")
                     return@post
                 }
                 when(match){
@@ -735,12 +765,12 @@ internal object AssistantSession {
                         saveStremioPlaybackCheck(check)
                         if(selection==EpisodeSelection.EarliestUnwatched)
                             runMedia(prompt,request.copy(episode=null),target,probe,scope,null,launch)
-                        else reportLocalReply("I couldn't find an exact series match in Stremio's public catalogue.")
+                        else failed("I couldn't find an exact series match in Stremio's public catalogue.")
                     }
                     StremioCatalog.Match.Ambiguous,StremioCatalog.Match.Unavailable -> {
                         check.stopAt=if(match==StremioCatalog.Match.Ambiguous)"catalogue-ambiguous" else "catalogue-unavailable"
                         saveStremioPlaybackCheck(check)
-                        reportLocalReply(if(match==StremioCatalog.Match.Ambiguous)
+                        failed(if(match==StremioCatalog.Match.Ambiguous)
                             "The catalogue returned multiple series with that name. Open the intended title in Stremio."
                             else "Stremio's public episode catalogue is unavailable. Try again or open the episode in Stremio.")
                     }
@@ -749,13 +779,13 @@ internal object AssistantSession {
                         if(episode==null&&selection!=EpisodeSelection.EarliestUnwatched){
                             check.stopAt="episode-not-in-catalogue"
                             saveStremioPlaybackCheck(check)
-                            reportLocalReply(if(selection==EpisodeSelection.Next)
+                            failed(if(selection==EpisodeSelection.Next)
                                 "There is no later released episode in the catalogue for "+series.title+"."
                             else "That season and episode are not listed for "+series.title+".")
-                        }else if(!runMedia(prompt,request,target,probe,scope,StremioDestination(series,episode,check,background.choice),launch)){
+                        }else if(!runMedia(prompt,request,target,probe,scope,StremioDestination(series,episode,check,background.choice),launch,tool)){
                             check.stopAt="media-service-unavailable"
                             saveStremioPlaybackCheck(check)
-                            reportLocalReply("The Stremio episode could not be opened. Check media accessibility.")
+                            failed("The Stremio episode could not be opened. Check media accessibility.")
                         }
                     }
                 }
@@ -765,13 +795,14 @@ internal object AssistantSession {
     }
 
     private fun runMedia(prompt:String,request:MediaRequest,target:AppTarget,probe:AcceptanceMediaChecks.Probe?,
-                         scope:()->Boolean,destination:StremioDestination?,launch:()->ActionResult):Boolean{
-        if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!scope()||
+                         scope:()->Boolean,destination:StremioDestination?,launch:()->ActionResult,
+                         tool:((ActionResult)->Unit)?=null):Boolean{
+        if(busy!=(tool!=null)||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!scope()||
             !MediaNavigation.available()||target.packageName !in request.app.packages)return false
         val epoch=nativePermissionEpoch
         val currentAccount=account?.id
         val currentThread=activeThread
-        val attempt=++operation
+        val attempt=if(tool==null)++operation else operation
         val persona=mode
         busy=true;pendingPrompt=prompt;draftAnswer="";status="Starting local media navigation…";changed()
         val permitted={attempt==operation&&policy!=null&&nativeToolsAllowed&&installedAppsAllowed&&
@@ -781,6 +812,19 @@ internal object AssistantSession {
         val started=MediaNavigation.start(request,target.packageName,permitted,{detail->
             if(attempt==operation)notice(detail)
         }){result->
+            if(tool!=null){
+                if(!permitted()){
+                    if(attempt==operation)destination?.let{saveStremioPlaybackCheck(it.check)}
+                    tool(ActionResult("cancelled","Playback check stopped because the request or permissions changed."))
+                }else{
+                    val check=requireNotNull(destination).check
+                    saveStremioPlaybackCheck(check)
+                    val actual=EpisodeTool.outcome(check,(request.episode as EpisodeSelection.Exact).number,result)
+                    if(actual.status=="observed")lastStremioEpisode=result.episode
+                    tool(actual)
+                }
+                return@start
+            }
             if(attempt==operation){
                 busy=false;pendingPrompt="";draftAnswer=""
                 result.episode?.let{lastStremioEpisode=it}
@@ -804,7 +848,10 @@ internal object AssistantSession {
                 notice(answer+if(destination==null)" (Local media navigation; no model/API request.)" else "")
             }
         }
-        if(!started){busy=false;pendingPrompt="";notice("Media navigation could not start. Check the accessibility service.");return false}
+        if(!started){
+            if(tool==null){busy=false;pendingPrompt="";notice("Media navigation could not start. Check the accessibility service.")}
+            return false
+        }
         val actual=try{
             if(destination!=null){
                 if(MediaNavigation.openStremioSeries(request,target,destination.series,destination.episode,destination.check,destination.choice))
@@ -817,7 +864,7 @@ internal object AssistantSession {
         return true
     }
 
-    fun send(text:String,nativeExecutor:NativeExecutor?=null,shellReady:Boolean=false,forceApproval:Boolean=false,vision:ByteArray?=null):Boolean {
+    fun send(text:String,nativeExecutor:NativeExecutor?=null,shellReady:Boolean=false,forceApproval:Boolean=false,vision:ByteArray?=null,spokenRequest:Boolean=false):Boolean {
         val prompt=text.trim()
         if(busy||prompt.isBlank()||prompt.length>24_000)return false
         if(policy==null){notice("Choose a session approval policy first.");return false}
@@ -853,7 +900,13 @@ internal object AssistantSession {
             try {
                 var lastUpdate=0L
                 val stream=StringBuilder()
-                val result=if(directClose!=null){
+                val result=if(useApps&&EpisodeTool.candidate(prompt)){
+                    EpisodeTool.run(prompt,spokenRequest,cancelled,requireNotNull(nativeExecutor)){input,offerTool->
+                        if(!creditsVerified||cancelled.get())throw PlanClient.ClientError("Request ended.")
+                        client.respondTurn(model,selectedEffort,EpisodeTool.INSTRUCTIONS,input,cancelled,
+                            if(offerTool)EpisodeTool.definitions() else null)
+                    }
+                }else if(directClose!=null){
                     if(!useNative||!useApps||!useShell){
                         AgentAnswer("App closing was not attempted. In the main Quest Assistant panel, enable native tools, installed-app tools and device control in session permissions; then check Device control shows Wireless ADB: Ready (or Shizuku: Ready). Shizuku is optional.",false)
                     }else DirectClose.execute(directClose,cancelled,requireNotNull(nativeExecutor)){stage->
@@ -893,7 +946,7 @@ internal object AssistantSession {
                     if(thread.optString("title")=="New conversation")thread.put("title",titleFor(rows))
                     var storageWarning=""
                     if(retainHistory)try{saveThreads()}catch(_:Exception){storageWarning=" History could not be saved."}
-                    notice((if(cancelled.get())"Stopped. Actual device results retained." else if(directClose!=null)"Local app-control request finished." else if(useNative)"Native agent finished using the selected ChatGPT plan connection." else "Completed using the selected ChatGPT plan connection.")+storageWarning)
+                    notice((if(cancelled.get())"Stopped. Actual device results retained." else if(result.episodeReceipt==true)"ChatGPT received the local episode result." else if(result.episodeReceipt==false)"Local episode result. No model follow-up confirmed." else if(directClose!=null)"Local app-control request finished." else if(useNative)"Native agent finished using the selected ChatGPT plan connection." else "Completed using the selected ChatGPT plan connection.")+storageWarning)
                 }
             }catch(e:Exception){ui.post{if(attempt==operation){busy=false;stop=null;draftAnswer="";pendingPrompt="";notice(if(cancelled.get())"Cancelled. Draft retained in the composer." else error(e)+" Draft retained in the composer.")}}}
         }

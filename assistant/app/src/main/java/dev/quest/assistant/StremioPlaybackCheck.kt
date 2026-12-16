@@ -12,6 +12,7 @@ internal class StremioPlaybackCheck(
     private val spokenApproval: Boolean = false
 ) {
     private val attempt = UUID.randomUUID().toString()
+    var modelTool=false
     var episode: EpisodeNumber? = null
     var stopAt = "catalogue"
     var catalogue = "pending"
@@ -62,6 +63,7 @@ internal class StremioPlaybackCheck(
         .put("schema_version", 3)
         .put("attempt", attempt)
         .put("finished", finished)
+        .put("model_episode_tool",modelTool)
         .put("spoken_request", spokenRequest)
         .put("spoken_approval", spokenApproval)
         .put("request_kind", when (selection) {

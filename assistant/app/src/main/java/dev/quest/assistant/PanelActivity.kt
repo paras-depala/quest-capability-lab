@@ -685,7 +685,7 @@ class PanelActivity : Activity() {
                 session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
             }else null
             if(session.nativeToolsAllowed&&exec==null)session.report("Native tools require the active, permitted assistant panel.")
-            else{lastSubmittedPrompt=text;if(!session.send(text,exec,elevated,force.isChecked))lastSubmittedPrompt=""}
+            else{lastSubmittedPrompt=text;if(!session.send(text,exec,elevated,force.isChecked,spokenRequest=spokenDraft==text))lastSubmittedPrompt=""}
         }
         if(SubmissionPolicy.requiresApproval(session.policy,force.isChecked)){
             val d=AlertDialog.Builder(this).setTitle("Approve AI request?")

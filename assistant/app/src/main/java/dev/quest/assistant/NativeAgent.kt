@@ -6,7 +6,7 @@ import org.json.JSONTokener
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The only operations that may be proposed by the model. No arbitrary intents, URLs or code. */
-internal data class DeviceAction(val name:String,val value:String="")
+internal data class DeviceAction(val name:String,val value:String="",val episode:EpisodeNumber?=null,val spoken:Boolean=false)
 
 internal object DeviceTools {
     const val NAMESPACE="quest"
@@ -14,8 +14,9 @@ internal object DeviceTools {
     private val args=mapOf("get_status" to "", "show_message" to "message", "select_avatar" to "avatar",
         "open_website" to "site", "stop_avatar_motion" to "", "find_installed_apps" to "query",
         "launch_installed_app" to "package", "open_app_settings" to "package", "force_stop_app" to "package")
-    fun isAppTool(action:DeviceAction)=action.name in setOf("find_installed_apps","launch_installed_app","open_app_settings","force_stop_app")
+    fun isAppTool(action:DeviceAction)=action.name in setOf(EpisodeTool.NAME,"find_installed_apps","launch_installed_app","open_app_settings","force_stop_app")
     fun valid(action:DeviceAction):Boolean=when(action.name){
+        EpisodeTool.NAME->EpisodeTool.validTitle(action.value)&&action.episode?.let{it.season in 1..9999&&it.episode in 1..9999}==true
         "get_status","stop_avatar_motion"->action.value.isEmpty()
         "show_message"->action.value.isNotBlank()&&action.value.length<=160&&
             action.value.none{it.isISOControl()&&it!='\n'&&it!='\t'}
@@ -30,6 +31,7 @@ internal object DeviceTools {
         DeviceAction(name,value).takeIf{it.name in setOf("show_message","select_avatar","open_website")&&valid(it)}
 
     fun describe(action:DeviceAction):String=when(action.name){
+        EpisodeTool.NAME->"Play "+action.value+" "+action.episode?.label+" in Stremio 2D?"
         "get_status"->"Read battery percentage, current avatar and its movement setting. No screen or account information."
         "show_message"->"Display this message on your headset:\n\n"+action.value
         "select_avatar"->"Select the "+action.value+" avatar mode."
@@ -72,18 +74,20 @@ internal object DeviceTools {
             .put("description","Explicitly permitted local Quest Assistant actions. No screen capture, arbitrary input, payments or arbitrary shell access. Force-stop is available only when its explicit tool is present.")
             .put("tools",functions))
     }
-    fun parse(item:JSONObject):DeviceAction? {
+    fun completedName(item:JSONObject):String? {
         if(item.optString("type")!="function_call")return null
         val namespace=item.optString("namespace","")
         val rawName=item.optString("name")
         // Providers may omit the optional namespace field when the name is unique.
         if(namespace.isNotEmpty()&&namespace!=NAMESPACE)return null
         val name=if(namespace.isEmpty()&&rawName.startsWith("$NAMESPACE."))rawName.removePrefix("$NAMESPACE.") else rawName
-        if(!args.containsKey(name))return null
         if(item.optBoolean("async",false))return null
         if(item.optJSONObject("caller")?.optString("type")?.let{it!="direct"}==true)return null
         val status=item.optString("status","")
         if(status.isNotEmpty()&&status!="completed")return null
+        return name
+    }
+    fun arguments(item:JSONObject):JSONObject? {
         val raw=item.opt("arguments") as? String ?: return null
         if(raw.length>2048)return null
         val arguments=try{
@@ -92,7 +96,12 @@ internal object DeviceTools {
             if(tokener.nextClean()!='\u0000')return null
             obj
         }catch(_:Exception){return null}
-        val key=args.getValue(name)
+        return arguments
+    }
+    fun parse(item:JSONObject):DeviceAction? {
+        val name=completedName(item)?:return null
+        val key=args[name]?:return null
+        val arguments=arguments(item)?:return null
         val value=if(key.isEmpty()){
             if(arguments.length()!=0)return null
             ""
@@ -117,7 +126,7 @@ internal data class ActionResult(val status:String,val detail:String,val data:JS
     }
 }
 internal data class ModelTurn(val text:String,val output:JSONArray)
-internal data class AgentAnswer(val text:String,val hasToolResults:Boolean)
+internal data class AgentAnswer(val text:String,val hasToolResults:Boolean,val episodeReceipt:Boolean?=null)
 internal fun interface NativeExecutor {
     fun execute(action:DeviceAction,cancelled:AtomicBoolean):ActionResult
 }

@@ -1,0 +1,107 @@
+package dev.quest.assistant
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
+
+class EpisodeToolTest {
+    private val first=EpisodeNumber(1,1)
+    private val original="Play Overlord Season 1 Episode 1 on Strem U2D."
+    private fun call(title:String="Overlord",season:Any=1,episode:Any=1)=JSONObject()
+        .put("type","function_call").put("name",EpisodeTool.NAME).put("namespace","quest")
+        .put("status","completed").put("call_id","test_1")
+        .put("arguments",JSONObject().put("title",title).put("season",season).put("episode",episode).toString())
+    private fun turn(vararg calls:JSONObject)=ModelTurn("",JSONArray(calls.toList()))
+
+    @Test fun wordingsAndVoiceRouting(){
+        val phrases=listOf(original,"Could you play episode one of season one of Overlord on Stremio 2D?",
+            "Please put on Overlord S01E01 in Stream IO", "I want to watch Overlord season one episode one",
+            "Start Overlord, season 1, episode 1 in Stremio", "Play Overlord season 1 episode 1")
+        for(text in phrases){
+            assertTrue(text,EpisodeTool.matches(text,"Overlord",first))
+            assertEquals(DeviceAction(EpisodeTool.NAME,"Overlord",first,true),EpisodeTool.parse(call(),text,true))
+        }
+        assertTrue(EpisodeTool.matches("Can you put on Breaking Bad season two episode one please",
+            "Breaking Bad",EpisodeNumber(2,1)))
+        assertTrue(VoiceTurnRouter.route(QuietTranscript(original,.9f,.1f),false,false,true) is VoiceTurn.Prompt)
+        assertTrue(VoiceTurnRouter.route(QuietTranscript(phrases.last(),.9f,.1f),false,false,true) is VoiceTurn.Media)
+        assertNull(DeviceTools.parse(call()))
+        assertNull(DeviceTools.bridgeAction(EpisodeTool.NAME,"Overlord"))
+    }
+
+    @Test fun noInventedTargetOrArguments(){
+        for(text in listOf("Never play Overlord S01E01", "Play Overlord S01E01 on Netflix",
+            "Start Overlord S01E01 and then play another","Play Overlord S01E01 or S01E02",
+            "Play Overlord episode one","Play Overlord season one episode one in another player",
+            "Play Overlord season 1 episode 1 trailer", "Play Overlord season 1 episode 1 and stop",
+            "Show me how to play Overlord S01E01","Play Overlord S01E01 on Stream IO and buy a pass")){
+            assertFalse(text,EpisodeTool.matches(text,"Overlord",first))
+        }
+        for(bad in listOf(call("Breaking Bad"),call("Lord"),call(episode=2),call(season="1"),call(episode=1.1),
+            call().put("namespace","other"),call().put("name","launch_installed_app"),call().put("async",true),
+            call().put("status","in_progress"),call().put("arguments","{}"))){
+            assertNull(EpisodeTool.parse(bad,original,false))
+        }
+    }
+
+    @Test fun onlyVerifiedMatchingEpisodeReturnsSuccess(){
+        val check=StremioPlaybackCheck("com.stremio.twod","test",EpisodeSelection.Exact(first))
+        check.episode=first
+        check.directDispatched=true
+        val result=MediaOutcome("Playing",MediaEvidence.PLAYER_CONTROL,
+            episode=StremioEpisodeCursor("tt1234567","Overlord",first))
+        assertFalse(EpisodeTool.outcome(check,first,result).successful)
+        check.episodeConfirmed=true
+        check.playbackObserved=true
+        check.stopAt="playback-observed"
+        assertTrue(EpisodeTool.outcome(check,first,result).successful)
+        assertFalse(EpisodeTool.outcome(check,first,result.copy(episode=null)).successful)
+        assertFalse(EpisodeTool.outcome(check,first,result.copy(evidence=MediaEvidence.STOPPED)).successful)
+        assertFalse(EpisodeTool.outcome(check,EpisodeNumber(1,2),result).successful)
+    }
+
+    @Test fun resultReturnedWithoutSecondEffectOrFalseSuccess(){
+        for(status in listOf("observed","unverified")){
+            var requests=0
+            var launches=0
+            val result=EpisodeTool.run(original,false,AtomicBoolean(false),NativeExecutor{action,_->
+                assertEquals(first,action.episode)
+                launches++
+                ActionResult(status,"Local verdict")
+            }){items,offer->
+                requests++
+                if(offer)turn(call()) else {
+                    assertEquals(3,items.length())
+                    assertEquals("function_call_output",items.getJSONObject(2).getString("type"))
+                    assertEquals("test_1",items.getJSONObject(2).getString("call_id"))
+                    assertEquals(status,JSONObject(items.getJSONObject(2).getString("output")).getString("status"))
+                    ModelTurn("Invented success",JSONArray().put(call()))
+                }
+            }
+            assertEquals(2,requests)
+            assertEquals(1,launches)
+            assertEquals("Local verdict",result.text)
+            assertEquals(true,result.episodeReceipt)
+        }
+    }
+
+    @Test fun cancellationDenialBatchAndLostContinuation(){
+        val cancel=AtomicBoolean(false)
+        val never=NativeExecutor{_,_->error("Unexpected action")}
+        EpisodeTool.run(original,false,cancel,never){_,_->turn(call(),call())}
+        EpisodeTool.run(original,false,cancel,never){_,_->cancel.set(true);turn(call())}
+        val denied=EpisodeTool.run(original,false,AtomicBoolean(),NativeExecutor{_,_->ActionResult("denied","Denied")}){_,offer->
+            assertTrue(offer);turn(call())
+        }
+        assertEquals("Denied",denied.text)
+        var actions=0
+        val lost=EpisodeTool.run(original,false,AtomicBoolean(),NativeExecutor{_,_->
+            actions++;ActionResult("observed","Verified")
+        }){_,offer->if(offer)turn(call()) else error("disconnected")}
+        assertEquals(1,actions)
+        assertEquals(false,lost.episodeReceipt)
+        assertEquals("Verified",lost.text)
+    }
+}

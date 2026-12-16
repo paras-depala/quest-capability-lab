@@ -46,7 +46,7 @@ internal object StremioEpisodeRules {
         return raw to if (episodeWords.containsMatchIn(raw)) EpisodeSelection.Incomplete else EpisodeSelection.EarliestUnwatched
     }
 
-    private fun number(raw: String): Int? =
+    internal fun number(raw: String): Int? =
         (raw.toIntOrNull() ?: words.indexOf(raw.lowercase(java.util.Locale.ROOT))).takeIf { it in 1..9999 }
 
     fun nextCommand(text: String): Boolean = MediaRules.normalized(text) in setOf(
