@@ -383,10 +383,12 @@ class MediaNavigationService:AccessibilityService(){
                 if(view.hiddenPlayerReveal()!=null)p.revealed=true else p.sidebarDismissed=true
                 if(!fresh[index].info.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                     return finishPlayback(p,"YouTube declined to show the controls.")
-                ui.postDelayed(playbackTick,350L)
+                // The sidebar can disappear from the tree while the player
+                // is still animating. A second action at 350 ms was ignored.
+                ui.postDelayed(playbackTick,if(p.revealed)350L else 1350L)
                 return
             }
-            if((p.revealed||p.sidebarDismissed)&&observedPlaybackControl(nodes,p)==null&&p.deadline-SystemClock.elapsedRealtime()>3500L){
+            if((p.revealed||p.sidebarDismissed)&&observedPlaybackControl(nodes,p)==null&&p.deadline-SystemClock.elapsedRealtime()>2300L){
                 ui.postDelayed(playbackTick,250L)
                 return
             }
