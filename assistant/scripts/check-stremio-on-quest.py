@@ -395,6 +395,8 @@ WORDINGS = {
     "direct-first": "Play episode {e} of season {s} of {series} on Stremio 2D",
     "season-first": "Play season {s} episode {e} of {series} in Stremio",
     "compact": "Please put on {series} S{s:02d}E{e:02d} in Stream IO",
+    "informal": "I wanna watch {series} Season {s} Episode {e}.",
+    "indirect": "Would you mind getting {series} season {s} episode {e} going for me",
     "watch": "I want to watch {series} season {s} episode {e}",
     "polite": "Can you put on {series} season {s} episode {e} please",
 }
