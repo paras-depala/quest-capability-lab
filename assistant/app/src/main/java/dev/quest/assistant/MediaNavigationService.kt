@@ -88,7 +88,7 @@ class MediaNavigationService:AccessibilityService(){
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
         val permitted:()->Boolean,val complete:(MediaOutcome)->Unit,val deadline:Long,
-        var dispatched:Boolean=false,var revealed:Boolean=false
+        var dispatched:Boolean=false,var revealed:Boolean=false,var sidebarDismissed:Boolean=false
     )
     private data class Node(val info:AccessibilityNodeInfo,val text:String,val description:String,val hint:String,val id:String,val parent:Int?){
         val label get()=text.ifBlank{description}.ifBlank{hint}
@@ -363,7 +363,7 @@ class MediaNavigationService:AccessibilityService(){
         val control=p.control
         val youtube=if(app==MediaApp.YOUTUBE)youtubeUi(nodes) else null
         if(youtube!=null){
-            val reveal=youtube.controlReveal(p.target,p.revealed)
+            val reveal=youtube.controlReveal(p.target,p.revealed,p.sidebarDismissed)
             android.util.Log.i("QuestYouTube","control="+control.name+" nodes="+nodes.size+
                 " reveal="+(reveal!=null)+" ad="+youtube.adVisible()+" button="+observedPlaybackControl(nodes,p)?.name+" shape="+youtube.controlShape())
             if(youtube.adVisible())return finishPlayback(p,"YouTube is showing an ad. The video was left unchanged.")
@@ -371,17 +371,22 @@ class MediaNavigationService:AccessibilityService(){
                 val root=getRootInActiveWindow(0)
                 if(!isPlaybackWindow(root,p))return finishPlayback(p,"The YouTube window changed.")
                 val fresh=collect(requireNotNull(root),p.target)
-                val index=youtubeUi(fresh).controlReveal(p.target,p.revealed)
+                val view=youtubeUi(fresh)
+                val index=view.controlReveal(p.target,p.revealed,p.sidebarDismissed)
                 if(index==null||fresh[index].info!=nodes[reveal].info||!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline||
                     !isPlaybackWindow(getRootInActiveWindow(0),p))
                     return finishPlayback(p,"The player changed before its controls could be shown.")
-                p.revealed=true
+                // On Quest the first action with an engagement panel open
+                // dismisses it. Only a newly verified bare player may follow.
+                if((view.hiddenPlayerReveal()!=null)!=(youtube.hiddenPlayerReveal()!=null))
+                    return finishPlayback(p,"YouTube controls changed before the action.")
+                if(view.hiddenPlayerReveal()!=null)p.revealed=true else p.sidebarDismissed=true
                 if(!fresh[index].info.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                     return finishPlayback(p,"YouTube declined to show the controls.")
                 ui.postDelayed(playbackTick,350L)
                 return
             }
-            if(p.revealed&&observedPlaybackControl(nodes,p)==null&&p.deadline-SystemClock.elapsedRealtime()>3500L){
+            if((p.revealed||p.sidebarDismissed)&&observedPlaybackControl(nodes,p)==null&&p.deadline-SystemClock.elapsedRealtime()>3500L){
                 ui.postDelayed(playbackTick,250L)
                 return
             }
