@@ -10,6 +10,13 @@ spec.loader.exec_module(check)
 
 
 class VoiceLatencyTest(unittest.TestCase):
+    def test_explicit_media_baseline(self):
+        self.assertEqual("d3b11c2d26f600762c86fb327621802d26ce54bd439a603c66cef6421cfd74cc", check.baseline_digest(False, True))
+        self.assertEqual(check.BASE, check.baseline_digest(False, False))
+        self.assertEqual(check.PREVIOUS, check.baseline_digest(True, False))
+        with self.assertRaises(ValueError):
+            check.baseline_digest(True, True)
+
     def setUp(self):
         self.rows = [
             f"VOICE round={r} case={i} samples=40000 ms=1200 exact=true prompt=true control=true fallback=false"

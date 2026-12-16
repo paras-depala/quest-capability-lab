@@ -720,7 +720,7 @@ internal object AssistantSession {
         val current=MediaNavigation.playbackTarget()
         when(step){
             MediaConversation.Next->if(current!=null)startStremioNext(current,false,allowed) else reportLocalReply("Focus Stremio first.")
-            is MediaConversation.Control->
+            is MediaConversation.Control->{
                 if(current==null)reportLocalReply("Bring the player to the front first.")
                 else controlPlayback(step.value,current,false,allowed)
             }
