@@ -168,14 +168,15 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return observed
     }
 
+    fun adVisible()=nodes.any{node->node.labels.any{playerAdLabel(it)}}
     fun titleState(title:String):String{
         val labels=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
         return "field="+labels.size+" exact="+(key(title) in labels)+" ad="+
-            nodes.any{node->node.labels.any{playerAdLabel(it)}}
+            adVisible()
     }
     fun hasSelectedTitle(title: String): Boolean {
         val expected = key(title)
-        if (expected.isEmpty() || nodes.any { node -> node.labels.any { playerAdLabel(it) } }) return false
+        if (expected.isEmpty() || adVisible()) return false
         return nodes.indices.any { index ->
             val node = nodes[index]
             node.safe && !MediaRules.suggestion(node.id) &&

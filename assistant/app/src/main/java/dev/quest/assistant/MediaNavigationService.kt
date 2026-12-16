@@ -66,7 +66,7 @@ class MediaNavigationService:AccessibilityService(){
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
         var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,var playerRevealRequested:Boolean=false,
         var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false,
-        var seekTarget:Int?=null,var seekReveals:Int=0,var backedOut:Boolean=false,var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
+        var adSince:Long=0L,var afterAd:Long=0L,var seekTarget:Int?=null,var seekReveals:Int=0,var backedOut:Boolean=false,var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
     )
     private data class StremioAttempt(
         val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,val check:StremioPlaybackCheck,
@@ -125,7 +125,7 @@ class MediaNavigationService:AccessibilityService(){
     internal fun begin(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
                        complete:(MediaOutcome)->Unit):Boolean{
         if(task!=null||playback!=null||stremioDiscovery.active||target !in request.app.packages||!permitted())return false
-        val timeout=if(request.app==MediaApp.STREMIO&&request.episode!=null)200_000L else 75_000L
+        val timeout=if(request.app==MediaApp.STREMIO&&request.episode!=null)200_000L else if(request.app==MediaApp.YOUTUBE&&request.play)145_000L else 75_000L
         task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+timeout)
         if(request.pick!=null)task?.stage=Stage.RESULT else if(request.app==MediaApp.YOUTUBE)gridMemory=null
         if(request.seekSeconds!=null)task?.stage=Stage.SEEK
@@ -563,12 +563,12 @@ class MediaNavigationService:AccessibilityService(){
             check.playerSamples++
             check.playerMaxNodes=maxOf(check.playerMaxNodes,nodes.size)
             val labels=nodes.filter{it.safe&&!it.info.isEditable}.flatMap{it.labels}
-            val clock=StremioPlayer.clock(labels)
+            val identified=if(check.movie)StremioPlayer.matchesMovie(labels,run.series)
+                else episode!=null&&StremioPlayer.matches(labels,run.series,episode)
+            val clock=StremioPlayer.clock(labels,identified)
             val advancing=clock!=null&&run.player.advancing(root.windowId,clock,now)
             check.playerClock=check.playerClock||clock!=null
             check.clockAdvanced=check.clockAdvanced||advancing
-            val identified=if(check.movie)StremioPlayer.matchesMovie(labels,run.series)
-                else episode!=null&&StremioPlayer.matches(labels,run.series,episode)
             if(check.directDispatched&&identified){
                 if(check.movie)check.movieConfirmed=true else check.episodeConfirmed=true
             }
@@ -994,15 +994,15 @@ class MediaNavigationService:AccessibilityService(){
             return
         }
         val labels=nodes.filter{it.safe&&!it.info.isEditable}.flatMap{it.labels}
-        val clock=StremioPlayer.clock(labels)
+        val matches=if(identity.episode==null)StremioPlayer.matchesMovie(labels,identity.series)
+            else StremioPlayer.matches(labels,identity.series,identity.episode)
+        val clock=StremioPlayer.clock(labels,matches)
         val state="check controls="+nodes.size+" clock="+(clock!=null)
         if(t.playerState!=state){
             android.util.Log.i("QuestContinuous",state)
             t.playerState=state
         }
         if(clock==null)return
-        val matches=if(identity.episode==null)StremioPlayer.matchesMovie(labels,identity.series)
-            else StremioPlayer.matches(labels,identity.series,identity.episode)
         if(!matches){cancelTask("The episode or movie changed. I left playback alone.");return}
         val delta=t.request.seekSeconds?:return
         if(delta==0){
@@ -1188,6 +1188,24 @@ class MediaNavigationService:AccessibilityService(){
                         android.util.Log.i("QuestYouTube",state)
                         t.playerState=state
                     }
+                }
+                if(youtube!=null&&youtube.adVisible()){
+                    // The underlying title and Pause may belong to different content.
+                    // Never click the invitation, Skip, ad surface, reveal or playback controls here.
+                    if(t.adSince==0L){
+                        t.adSince=now
+                        t.status("Waiting for the YouTube ad to finish…")
+                    }
+                    if(now-t.adSince>=90_000L)cancelTask("YouTube is still showing an ad. I couldn't verify the video.")
+                    else {t.afterAd=now;t.waitUntil=now+650L}
+                    return
+                }
+                if(t.afterAd!=0L){
+                    t.stageAt=now
+                    t.afterAd=0L
+                    t.playerRevealRequested=false
+                    t.waitUntil=now+500L
+                    return
                 }
                 if(changed&&pausedControl&&(!isYouTube||titlePresent)){
                     cancelTask("The requested result was selected and the player now exposes a Pause control. Playback appears to have started.",

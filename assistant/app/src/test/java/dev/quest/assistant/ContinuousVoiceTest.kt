@@ -95,6 +95,22 @@ class ContinuousVoiceTest {
         assertEquals(1_500_000_000L,StreamRecovery.bytes("1.5 GB"))
         assertNull(StreamRecovery.bytes("1080p 80 seeders"))
     }
+    @Test fun waitForTheAdEvenWhenTitleAndPauseArePresent(){
+        val title=YouTubeUi.Node(labels=listOf("Example title"),id="video_title")
+        val pause=YouTubeUi.Node(labels=listOf("Pause video"),clickable=true)
+        val ad=YouTubeUi(listOf(title,pause,YouTubeUi.Node(labels=listOf("Ad 1 of 2"))))
+        assertTrue(ad.adVisible())
+        assertFalse(ad.hasSelectedTitle("Example title"))
+        assertFalse(ad.canRevealPlayer(30000,false))
+        assertTrue(YouTubeUi(listOf(title,pause)).hasSelectedTitle("Example title"))
+    }
+    @Test fun subtitleFreeClockRequiresSeparateIdentityEvidence(){
+        val labels=listOf("00:10","24:00","Audio Tracks","Playback Speed")
+        assertNull(StremioPlayer.clock(labels))
+        assertEquals(StremioPlayer.Clock(10,1440),StremioPlayer.clock(labels,true))
+        assertNull(StremioPlayer.clock(labels.dropLast(1),true))
+        assertNull(StremioPlayer.clock(labels+"02:40",true))
+    }
     @Test fun onlySeekOnAClockConsistentRange(){
         val clock=StremioPlayer.Clock(120,600)
         assertNull(StremioPlayer.slider(0f,100f,90f,clock,90))

@@ -47,8 +47,11 @@ internal class StremioPlayer {
         private val ordinal = Regex("""\b(?:s(\d{1,4}) ?e(\d{1,4})|(\d{1,4})x(\d{1,4})|season (\d{1,4}) episode (\d{1,4}))\b""")
         private val controls = setOf("subtitles", "audio tracks", "playback speed")
 
-        fun clock(labels: List<String>): Clock? {
-            if (!labels.map(MediaRules::normalized).containsAll(controls)) return null
+        fun clock(labels: List<String>, identified:Boolean=false): Clock? {
+            // Tracks without subtitles omit that control. Only accept the reduced
+            // control set when this snapshot independently matches the requested title.
+            val required=if(identified)controls-"subtitles" else controls
+            if (!labels.map(MediaRules::normalized).containsAll(required)) return null
             val times = labels.mapNotNull {
                 val match = stamp.matchEntire(it.trim()) ?: return@mapNotNull null
                 val (h, m, s) = match.destructured
