@@ -80,7 +80,7 @@ internal class OfflineSpeech(context: Context) {
         ready = false
     }
 
-    fun say(text: String, complete: (Boolean) -> Unit) {
+    fun say(text: String, narration:Narration?=null, complete: (Boolean) -> Unit) {
         stop()
         val id = generation
         val message = text.take(114_000)
@@ -160,7 +160,8 @@ internal class OfflineSpeech(context: Context) {
             val began = SystemClock.elapsedRealtime()
             var playing: java.util.concurrent.Future<Boolean>? = null
             val ok = try {
-                for (part in RosieEnglish.parts(message)) {
+                val clips=narration?.parts { generation == id } ?: Narration.quickParts(message)
+                for (part in clips) {
                     if (generation != id) return@execute
                     val samples = RosieSynth.render(app,part) { generation == id }
                         ?: error("No local samples")

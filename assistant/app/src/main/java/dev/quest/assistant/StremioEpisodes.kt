@@ -8,7 +8,7 @@ internal data class EpisodeNumber(val season: Int, val episode: Int) : Comparabl
 
 internal sealed interface EpisodeSelection {
     data class Exact(val number: EpisodeNumber) : EpisodeSelection
-    data class Movie(val year:Int?=null) : EpisodeSelection
+    data class Movie(val year:Int?=null,val expectedId:String?=null) : EpisodeSelection
     data object EarliestUnwatched : EpisodeSelection
     data object Next : EpisodeSelection
     data object Incomplete : EpisodeSelection

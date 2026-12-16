@@ -160,7 +160,7 @@ internal object NativeAgent {
                     if(audit.isEmpty())throw IllegalStateException("Cancelled")
                     return result("Stopped by you. The actions recorded below have not been undone.")
                 }
-                onStatus(if(round==0)"Native agent is reasoning…" else "Checking actual action result…")
+                onStatus(if(round==0)"Waiting for ChatGPT…" else "Checking actual action result…")
                 val turn=request(input)
                 if(cancelled.get()){
                     if(audit.isEmpty())throw IllegalStateException("Cancelled")

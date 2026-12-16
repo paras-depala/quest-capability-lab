@@ -17,13 +17,39 @@ internal object StremioCatalog {
         data object Unavailable : Match
     }
 
-    fun movie(title:String,year:Int?,cancelled:()->Boolean):Match {
+    fun movie(title:String,year:Int?,cancelled:()->Boolean,expectedId:String?=null,menu:(MovieMenu)->Unit={}):Match {
         if(!EpisodeTool.validTitle(title)||!MovieTool.validYear(year))return Match.Missing
         if(cancelled())return Match.Unavailable
         val query=URLEncoder.encode(title,StandardCharsets.UTF_8).replace("+","%20")
         return try {
             val rows=fetch("/catalog/movie/top/search=$query.json").getJSONArray("metas")
-            resolveMovie(title,year,rows,cancelled){id->fetch("/meta/movie/$id.json")}
+            val candidates=if(expectedId==null)rows else JSONArray().also{subset->
+                if(rows.length()<=500)for(i in 0 until rows.length()){
+                    val row=rows.optJSONObject(i)?:continue
+                    if(row.optString("id")==expectedId)subset.put(row)
+                }
+            }
+            val result=resolveMovie(title,year,candidates,cancelled){id->fetch("/meta/movie/$id.json")}
+            if(result==Match.Ambiguous&&!cancelled()){
+                val options=mutableListOf<MovieMenu.Version>()
+                val seen=mutableSetOf<String>()
+                for(i in 0 until rows.length()){
+                    if(cancelled())return Match.Unavailable
+                    if(options.size>=3||seen.size>=5)break
+                    val row=rows.optJSONObject(i)?:continue
+                    val id=row.optString("id")
+                    if(!StremioEpisodeRules.validId(id)||row.optString("type")!="movie"||
+                        MediaRules.normalized(row.optString("name"))!=MediaRules.normalized(title)||!seen.add(id))continue
+                    val meta=runCatching{fetch("/meta/movie/$id.json").getJSONObject("meta")}.getOrNull()?:continue
+                    val match=resolveMovie(title,year,JSONArray().put(row),cancelled){JSONObject().put("meta",meta)}
+                    val released=(match as? Match.Found)?.series?.movieYear?:continue
+                    fun person(field:String)=meta.optJSONArray(field)?.optString(0)?.replace("&apos;","'")?.trim()
+                        ?.takeIf{it.matches(Regex("""[\p{L}][\p{L} .'\-]{1,42}"""))}
+                    options.add(MovieMenu.Version(id,released,person("director"),person("cast")))
+                }
+                if(options.isNotEmpty())menu(MovieMenu(title,options))
+            }
+            result
         }catch(_:Exception){Match.Unavailable}
     }
 

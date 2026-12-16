@@ -28,6 +28,18 @@ class PanelActivity : Activity() {
     private lateinit var localActions:LocalActionController
     private lateinit var voiceApprovals:VoiceApprovals
     private lateinit var voiceNav:VoiceNavigation
+    private var narration:Narration?=null
+    private var readingToken=-1L
+    private fun streamingStory()=narration!=null&&readingToken==session.operationToken()&&readingToken==session.narrationToken
+    private fun interruptReply(){
+        val token=readingToken
+        stopReplySpeech()
+        if(session.busy&&token>=0L){
+            if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
+            lastSubmittedPrompt="";spokenDraft=null
+            session.interruptNarration(token)
+        }
+    }
     private var replySpeaking=false
     private var replyWords=""
     private var spokenDraft:String?=null
@@ -250,14 +262,14 @@ class PanelActivity : Activity() {
             {message->voiceDetail=message;updateVoiceLine()},::handleVoiceCommand,
             conversation=::submitVoicePrompt,canConverse={session.policy!=null&&session.canChat()},
             media={text,request,review->requestMedia(text,request,review,spoken=true)},
-            busy={session.busy},contextKey={voiceContextKey()},
+            busy={session.busy&&!streamingStory()},contextKey={voiceContextKey()},
             state={message->
                 if(message=="Hearing speech…")voiceDetail=""
                 voiceState=message;voiceMeter="";updateVoiceLine()
             },
             audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()},
             interruptOnly={restrictedTurn()},playback={replySpeaking},
-            spokenText={replyWords},holdReply={speech.hold(it)},cutReply={stopReplySpeech()})
+            spokenText={replyWords},holdReply={speech.hold(it)},cutReply={interruptReply()})
         voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceModeActive&&session.voiceApprovalAllowed&&session.microphoneAllowed},{false},
             {voiceNav.suspendAudio();stopReplySpeech()},{message->voiceDetail=message;updateVoiceLine()},
             {message->voiceState=message;voiceMeter="";updateVoiceLine()},
@@ -480,14 +492,31 @@ class PanelActivity : Activity() {
         updateVoiceLine()
         refreshAcceptanceDialog?.invoke()
         if(session.waitingForAcceptanceMedia&&MediaNavigation.available())window.decorView.post{onMediaSetupFocusReturned()}
+        val canRead=foreground&&(!BackgroundVoiceService.enabled()||VoiceNavigation.reservesMicrophone())&&
+            voicePractice==null&&!voiceApprovals.isActive()&&(session.speakReplies||session.voiceModeActive)
+        if(narration!=null&&(!canRead||!streamingStory()||session.busy&&session.draftAnswer.isBlank()||
+                !session.busy&&session.replySerial==observedReply&&replyInPlayback==0L))stopReplySpeech()
+        if(canRead&&session.busy&&session.narrationToken==session.operationToken()&&session.draftAnswer.isNotBlank()){
+            val text=session.draftAnswer
+            if(narration==null&&Narration.boundary(text,true,false)>0){
+                val feed=Narration().apply{update(text)}
+                speak(text,feed=feed)
+            }else if(streamingStory()){
+                replyWords=text
+                narration?.update(text)
+            }
+        }
         if(session.replySerial!=observedReply){
             observedReply=session.replySerial
             if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
             lastSubmittedPrompt=""
             spokenDraft=null
-            if(foreground&&(!BackgroundVoiceService.enabled()||VoiceNavigation.reservesMicrophone())&&
-                voicePractice==null&&!voiceApprovals.isActive()&&(session.speakReplies||session.voiceModeActive)&&session.claimSpokenReply(observedReply))
-                speak(session.lastReply,serial=observedReply)
+            if(canRead&&session.claimSpokenReply(observedReply)){
+                if(streamingStory()&&!session.busy&&session.lastReply.startsWith(replyWords)){
+                    replyInPlayback=observedReply;replyWords=session.lastReply
+                    narration?.update(session.lastReply,complete=true)
+                }else speak(session.lastReply,serial=observedReply)
+            }
         }
     }
 
@@ -678,7 +707,8 @@ class PanelActivity : Activity() {
             return
         }
         if(session.policy==null){sessionSettings(true);return}
-        MediaRules.parse(text)?.let{requestMedia(text,it);return}
+        session.movieChoice(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
+        MediaRules.parse(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
         if(!session.canChat()){
             session.report("To send, use the setup button above: "+session.connectionStep()+". Your draft is still here.")
             return
@@ -850,13 +880,13 @@ class PanelActivity : Activity() {
     }
 
     private fun interrupting()=replySpeaking||restrictedTurn()
-    private fun restrictedTurn()=session.busy||submitDialog!=null||
+    private fun restrictedTurn()=session.busy&&!streamingStory()||submitDialog!=null||
         (::localActions.isInitialized&&localActions.hasPendingAction())||
         (::bridge.isInitialized&&bridge.hasPendingApproval())
     private fun voiceContextKey():String {
         if(!::composer.isInitialized)return ""
         val base=session.activeThreadId()+"|"+session.account?.id+"|"+session.mode+"|"+session.nativePermissionEpoch+"|"+session.operationToken()
-        return if(restrictedTurn())base+"|stop-only" else base+"|"+replyTicket+"|"+composer.text.toString()
+        return if(restrictedTurn())base+"|stop-only" else base+"|"+replyTicket+"|"+(if(replySpeaking)"" else composer.text.toString())
     }
     private fun showAcceptance():Boolean{
         if(!foreground||submitDialog!=null||voiceApprovals.isActive()||bridge.hasPendingApproval())return false
@@ -1051,6 +1081,7 @@ class PanelActivity : Activity() {
     private fun stopReplySpeech(handoff:Boolean=false){
         if(handoff&&replyInPlayback!=0L)session.yieldSpokenReply(replyInPlayback)
         replyInPlayback=0L
+        narration=null;readingToken=-1L
         replyTicket++;replySpeaking=false;replyWords="";speech.stop()
     }
     private fun stopEverything(){
@@ -1102,12 +1133,14 @@ class PanelActivity : Activity() {
         }
         return false
     }
-    private fun speak(text:String,explicit:Boolean=false,serial:Long=0L){
+    private fun speak(text:String,explicit:Boolean=false,serial:Long=0L,feed:Narration?=null){
         if(!foreground||(!explicit&&!session.speakReplies&&!session.voiceModeActive)||voiceApprovals.isActive())return
-        stopReplySpeech();replyInPlayback=serial;replySpeaking=true;replyWords=text;voiceState=if(session.voiceModeActive)"Speaking — interrupt at any time" else "Speaking";updateVoiceLine()
+        stopReplySpeech()
+        if(feed!=null){readingToken=session.operationToken();narration=feed}
+        replyInPlayback=serial;replySpeaking=true;replyWords=text;voiceState=if(session.voiceModeActive)"Speaking — interrupt at any time" else "Speaking";updateVoiceLine()
         val ticket=++replyTicket
-        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replyInPlayback=0L;replySpeaking=false;replyWords="";render()}}
-        speech.say(text){ok->
+        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replyInPlayback=0L;replySpeaking=false;replyWords="";narration=null;readingToken=-1L;render()}}
+        speech.say(text,feed){ok->
             if(ticket==replyTicket){
                 done()
                 if(!ok&&foreground)session.report("Offline reply playback failed.")
