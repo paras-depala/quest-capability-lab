@@ -70,6 +70,74 @@ class EpisodeToolTest {
         }
     }
 
+    private fun runAgent(text:String,spoken:Boolean,cancelled:AtomicBoolean,executor:NativeExecutor,
+                         request:(JSONArray,Boolean)->ModelTurn):AgentAnswer {
+        val input=JSONArray().put(JSONObject().put("role","user").put("content",text))
+        return NativeAgent.run(input,cancelled,{ request(it,true) },executor,
+            EpisodeTool.Scope(spoken){ request(it,false) })
+    }
+
+    @Test fun modelHasPlaybackOnTheFirstTurnRegardlessOfWording(){
+        val p="I wanna watch Overlord Season 1 Episode 1."
+        assertTrue(VoiceTurnRouter.route(QuietTranscript(p,.91f,.04f),false,false,true) is VoiceTurn.Prompt)
+        assertFalse(EpisodeTool.candidate(p))
+        var dispatched=0
+        val exec=NativeExecutor{a,_->
+            assertTrue(a.spoken)
+            assertEquals("Overlord",a.value)
+            assertEquals(first,a.episode)
+            dispatched++
+            ActionResult("observed","Verified")
+        }
+        val answer=runAgent(p,true,AtomicBoolean(),exec){_,offer->
+            if(offer)turn(call()) else ModelTurn("Confirmed",JSONArray())
+        }
+        assertEquals(1,dispatched)
+        assertEquals(true,answer.episodeReceipt)
+        val old=JSONArray().put(JSONObject().put("role","user").put("content",p))
+        NativeAgent.run(old,AtomicBoolean(),{turn(call())},exec)
+        old.put(JSONObject().put("role","user").put("content","What is my battery level?"))
+        NativeAgent.run(old,AtomicBoolean(),{turn(call())},exec,EpisodeTool.Scope(true){error("no receipt")})
+        assertEquals(1,dispatched)
+        val names=DeviceTools.definitions(true).getJSONObject(0).getJSONArray("tools")
+        assertEquals(1,(0 until names.length()).count{names.getJSONObject(it).getString("name")==EpisodeTool.NAME})
+        assertFalse(DeviceTools.definitions(false).toString().contains(EpisodeTool.NAME))
+    }
+
+    @Test fun modelProposalsStillRequireAnExplicitEpisode(){
+        val reordered="I wanna watch episode one of season one of Overlord on Stremio"
+        assertNull(MediaRules.parse(reordered))
+        assertNotNull(EpisodeTool.parse(call(),reordered,true))
+        for(blocked in listOf("I don't wanna watch Overlord season 1 episode 1",
+            "I wanna know how to watch Overlord season 1 episode 1",
+            "I wanna watch Overlord season one episode one on Netflix",
+            "I wanna watch Overlord season 1 episode 1 or season 2 episode 2",
+            "I wanna watch Overlord season one episode one and then stop")){
+            assertNull(blocked,MediaRules.parse(blocked))
+            assertNull(blocked,EpisodeTool.parse(call(),blocked,true))
+        }
+    }
+
+    @Test fun unfamiliarPhrasingCanReachModelButCannotInventAnEpisode(){
+        for(text in listOf("Would you mind getting Overlord season one episode one going for me?",
+            "Could you play Overlord season one episode one for me right now",
+            "Pop on the first episode of season one of Overlord please",
+            "Overlord S01E01 would be great right now, could you get that playing?",
+            "I'd love to see Overlord season one episode one on Stremio")){
+            assertNull(text,MediaRules.parse(text))
+            assertNotNull(text,EpisodeTool.parse(call(),text,true))
+            assertNull(text,EpisodeTool.parse(call("Breaking Bad"),text,true))
+            assertNull(text,EpisodeTool.parse(call(episode=2),text,true))
+        }
+        for(text in listOf("Who directed Overlord S01E01?", "How can I watch Overlord S01E01",
+            "I saw Overlord S01E01 yesterday", "Don't put on Overlord S01E01",
+            "Pop on Overlord S01E01 on another device","Could you get Overlord S01E01 playing in VLC",
+            "I'd love Overlord S01E01 and open settings","I wonder if Overlord S01E01 is any good",
+            "Play Overlord S01E01 followed by S01E02", "Imagine playing Overlord S01E01")){
+            assertNull(text,EpisodeTool.parse(call(),text,true))
+        }
+    }
+
     @Test fun noInventedTargetOrArguments(){
         for(text in listOf("Never play Overlord S01E01", "Play Overlord S01E01 on Netflix",
             "Start Overlord S01E01 and then play another","Play Overlord S01E01 or S01E02",
@@ -105,7 +173,7 @@ class EpisodeToolTest {
         for(status in listOf("observed","unverified")){
             var requests=0
             var launches=0
-            val result=EpisodeTool.run(original,false,AtomicBoolean(false),NativeExecutor{action,_->
+            val result=runAgent(original,false,AtomicBoolean(false),NativeExecutor{action,_->
                 assertEquals(first,action.episode)
                 launches++
                 ActionResult(status,"Local verdict")
@@ -129,14 +197,14 @@ class EpisodeToolTest {
     @Test fun cancellationDenialBatchAndLostContinuation(){
         val cancel=AtomicBoolean(false)
         val never=NativeExecutor{_,_->error("Unexpected action")}
-        EpisodeTool.run(original,false,cancel,never){_,_->turn(call(),call())}
-        EpisodeTool.run(original,false,cancel,never){_,_->cancel.set(true);turn(call())}
-        val denied=EpisodeTool.run(original,false,AtomicBoolean(),NativeExecutor{_,_->ActionResult("denied","Denied")}){_,offer->
+        runAgent(original,false,cancel,never){_,_->turn(call(),call())}
+        assertTrue(runCatching{runAgent(original,false,cancel,never){_,_->cancel.set(true);turn(call())}}.isFailure)
+        val denied=runAgent(original,false,AtomicBoolean(),NativeExecutor{_,_->ActionResult("denied","Denied")}){_,offer->
             assertTrue(offer);turn(call())
         }
         assertEquals("Denied",denied.text)
         var actions=0
-        val lost=EpisodeTool.run(original,false,AtomicBoolean(),NativeExecutor{_,_->
+        val lost=runAgent(original,false,AtomicBoolean(),NativeExecutor{_,_->
             actions++;ActionResult("observed","Verified")
         }){_,offer->if(offer)turn(call()) else error("disconnected")}
         assertEquals(1,actions)

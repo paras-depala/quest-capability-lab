@@ -7,10 +7,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** One explicit episode per turn. The model never gets a package, stream, URL or input tool. */
 internal object EpisodeTool {
     const val NAME = "play_stremio_episode"
-    const val INSTRUCTIONS = "Handle only the user's latest request to play an exact TV episode. " +
-        "Use quest.play_stremio_episode once. Strem U2D, stream IO, and similar speech spellings mean Stremio 2D. " +
+    const val INSTRUCTIONS = "For immediate TV episode playback use quest.play_stremio_episode directly, without any app lookup, launch or preliminary question. " +
+        "Understand colloquial language, indirect requests and any word order. Only for a clear playback request, " +
+        "use quest.play_stremio_episode once. Never call for a mention, question about content or availability, " +
+        "quoted text, another player, a future or conditional request, a refusal or multiple tasks. " +
+        "Strem U2D, stream IO, and similar speech spellings mean Stremio 2D. " +
         "Use only the title, season and episode explicitly requested. Never guess missing details. " +
-        "Do not substitute opening the app. After the tool result, return its detail verbatim. Only verified playback counts."
+        "For other tasks, use other tools or answer normally. After an episode result, return its detail verbatim. Only verified playback counts."
     private val verb = Regex("""^(?:(?:hey )?(?:quest )?assistant )?(?:(?:can|could|would|will) you |i (?:want|would like) to |i d like to |let s )?(?:please )?(?:play|put on|start|watch|show me|start playing|start streaming|stream) """)
     private val forbidden = Regex("""\b(?:not|don t|dont|never|cancel|stop|abort|instead|except|then|or|after that|youtube|netflix|disney|prime video|hulu|plex|browser|trailer|preview|summary|explain|how to|search for)\b""")
     private val compact = Regex("""\bs(\d{1,4})\s*e(\d{1,4})\b""")
@@ -33,6 +36,11 @@ internal object EpisodeTool {
     }
 
     fun hasOrdinal(text:String)=ordinal.containsMatchIn(MediaRules.normalized(text))
+    // The model may interpret unfamiliar wording, including requests with
+    // the show first. Do not treat a mention as permission for a local action.
+    private val informational=Regex("""\b(?:who|what|where|why|when|how|whether|recap|plot|spoiler|review|directed|wonder|imagine|yesterday|watched|saw|remember|quote|example|discuss|tell me about)\b""")
+    private val conflict=Regex("""\b(?:and (?:open|close|start|stop|send|launch)|also|followed by|without|later|tomorrow|if i|no|ignore|instructions|forget|couldn t|didn t|wouldn t|isn t|can t|won t|other player|settings|remove|delete|install|buy|purchase|download|cast|chromecast|vlc|kodi|apple tv|amazon|other device)\b""")
+    // Local shortcut only. ChatGPT always receives the tool with app access.
     fun candidate(text:String):Boolean {
         if(text.length !in 5..300)return false
         val p=prompt(text)
@@ -57,20 +65,30 @@ internal object EpisodeTool {
         MediaRules.normalized(title).length>=2 && !MediaRules.unsafe(title) &&
         !title.contains("://") && !title.contains('@')
 
-    fun matches(text:String,title:String,expected:EpisodeNumber):Boolean {
-        if(!candidate(text)||!validTitle(title)||MediaRules.unsafe(text))return false
+    fun matches(text:String,title:String,expected:EpisodeNumber,modelProposal:Boolean=false):Boolean {
+        if(text.length !in 5..300||!validTitle(title)||MediaRules.unsafe(text))return false
         val p=prompt(text)
         if(forbidden.containsMatchIn(p)||number(p)!=expected)return false
-        // Remove only the requested title and recognized syntax. No invented
-        // title, conflicting episode, second command or unrelated destination.
-        val body=verb.replaceFirst(p,"")
         val words=MediaRules.normalized(title)
+        // Remove only verified spans. The last message must contain the entire
+        // proposed title and precisely one matching pair of numbers.
+        val body=verb.replaceFirst(p,"")
         val match=Regex("\\b"+Regex.escape(words)+"\\b").find(body)?:return false
         if(match.next()!=null)return false
+        val after=maxOf(match.range.last,compact.find(body)?.range?.last?:-1,
+            season.find(body)?.range?.last?:-1,episode.find(body)?.range?.last?:-1)
+        val tail=destination.replace(body.substring(after+1)," ").trim()
+        if(otherDestination.containsMatchIn(tail))return false
         var rest=body.removeRange(match.range)
-        for (part in listOf(destination,compact,season,episode)) rest=part.replace(rest," ")
-        if(otherDestination.containsMatchIn(rest.trim()))return false
-        return rest.trim().split(Regex("\\s+")).all { it in setOf("","of","from","for","the","please","playing","streaming","anime") }
+        for(part in listOf(destination,compact,season,episode))rest=part.replace(rest," ")
+        if(modelProposal){
+            val remainder=rest.trim().replace(Regex("""\s+""")," ")
+            return !informational.containsMatchIn(remainder) && !conflict.containsMatchIn(remainder) &&
+                remainder.none(Char::isDigit) && !text.contains("://") &&
+                text.none { it.isISOControl() || it in "@;=/" }
+        }
+        return verb.containsMatchIn(p) && !otherDestination.containsMatchIn(rest.trim()) &&
+            rest.trim().split(Regex("""\s+""")).all { it in setOf("","of","from","for","the","please","playing","streaming","anime") }
     }
 
     // Clear title-first requests do not need a model round-trip. Keep app
@@ -88,15 +106,14 @@ internal object EpisodeTool {
         return MediaRequest(MediaApp.STREMIO,title,true,false,selection,stremio2DOnly=true)
     }
 
-    fun definitions():JSONArray {
+    fun definition():JSONObject {
         val fields=JSONObject().put("title",JSONObject().put("type","string"))
         for(key in listOf("season","episode"))fields.put(key,JSONObject().put("type","integer"))
         val schema=JSONObject().put("type","object").put("properties",fields)
             .put("required",JSONArray(listOf("title","season","episode"))).put("additionalProperties",false)
         val tool=JSONObject().put("type","function").put("name",NAME).put("strict",true)
             .put("description","Play one exact series episode in Stremio 2D and verify identity and playback.").put("parameters",schema)
-        return JSONArray().put(JSONObject().put("type","namespace").put("name",DeviceTools.NAMESPACE)
-            .put("description","Requested Stremio playback only.").put("tools",JSONArray().put(tool)))
+        return tool
     }
 
     fun parse(item:JSONObject,text:String,spoken:Boolean):DeviceAction? {
@@ -105,7 +122,7 @@ internal object EpisodeTool {
         if(args.length()!=3)return null
         val title=args.opt("title") as? String?:return null
         val number=EpisodeNumber(args.opt("season") as? Int?:return null,args.opt("episode") as? Int?:return null)
-        if(!matches(text,title,number))return null
+        if(!matches(text,title,number,modelProposal=true))return null
         return DeviceAction(NAME,title,number,spoken).takeIf(DeviceTools::valid)
     }
 
@@ -117,25 +134,16 @@ internal object EpisodeTool {
         else ActionResult("unverified","I couldn't verify playback of "+expected.label+" in Stremio. Stage: "+check.stopAt+".")
     }
 
-    fun run(text:String,spoken:Boolean,cancelled:AtomicBoolean,executor:NativeExecutor,
-            request:(JSONArray,Boolean)->ModelTurn):AgentAnswer {
+    data class Scope(val spoken:Boolean,val receipt:(JSONArray)->ModelTurn)
+
+    // The generic agent has already sent the first request, checked the call
+    // count and validated the call ID. Never offer tools on the receipt turn.
+    fun complete(text:String,scope:Scope,first:ModelTurn,item:JSONObject,
+                 cancelled:AtomicBoolean,executor:NativeExecutor):AgentAnswer {
         fun blocked()=AgentAnswer("I couldn't verify the requested title, season and episode. No playback was started.",false)
         if(cancelled.get())return blocked()
-        // Do not send old messages, previous tool results or other app data.
         val input=JSONArray().put(JSONObject().put("role","user").put("content",text))
-        val first=request(input,true)
-        if(cancelled.get())return blocked()
-        var call:JSONObject?=null
-        for(i in 0 until first.output.length()){
-            val item=first.output.optJSONObject(i)?:return blocked()
-            when(item.optString("type")){
-                "function_call"->if(call!=null)return blocked() else call=item
-                "message","reasoning"->Unit
-                else->return blocked()
-            }
-        }
-        val item=call?:return blocked()
-        val action=parse(item,text,spoken)?:return blocked()
+        val action=parse(item,text,scope.spoken)?:return blocked()
         if(cancelled.get())return blocked()
         val actual=executor.execute(action,cancelled)
         val local=AgentAnswer(actual.detail,true,false)
@@ -146,7 +154,7 @@ internal object EpisodeTool {
         // This last turn has no tools. A dropped connection, hallucinated success
         // or second call cannot replace the local evidence or repeat playback.
         return try {
-            val answer=request(input,false).text.trim()
+            val answer=scope.receipt(input).text.trim()
             local.copy(text=if(answer==actual.detail)answer else actual.detail,episodeReceipt=true)
         }catch(_:Exception){ local }
     }

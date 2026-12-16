@@ -1,0 +1,154 @@
+"""Time only bundled, synthetic English speech on one USB Quest. No microphone or UI access."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+from statistics import median
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+WORK = "/data/local/tmp/quest-voice-bench-v34"
+BASE = "3f3075fa3aa99012f98787e959b57cebc1aefd2e1efd393f6ed30ba7849fafa6"
+MODEL = "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
+ROW = re.compile(r"VOICE round=([12]) case=([0-5]) samples=(\d+) ms=(\d+) "
+                 r"exact=(true|false) prompt=(true|false) control=(true|false) fallback=(true|false)")
+
+
+def summary(output):
+    rows = {}
+    for line in output.splitlines():
+        match = ROW.fullmatch(line.strip())
+        if not match:
+            continue
+        run, case, samples, elapsed, exact, prompt, control, retry = match.groups()
+        key = (run, case)
+        if key in rows or not 32000 <= int(samples) <= 480000 or int(elapsed) <= 0:
+            raise RuntimeError("invalid-measurement")
+        rows[key] = (int(samples), int(elapsed), exact == "true", prompt == "true",
+                     control == "true", retry == "true")
+    if len(rows) != 12:
+        raise RuntimeError("incomplete-measurement")
+    return rows
+
+
+def compare(baseline, candidate):
+    if any(baseline[k][0] != candidate[k][0] for k in baseline):
+        raise RuntimeError("different-clips")
+    def results(data):
+        return dict(median_decode_ms=median(row[1] for row in data.values()),
+                    exact=sum(row[2] for row in data.values()),
+                    prompt=sum(row[3] for row in data.values()),
+                    control=sum(row[4] for row in data.values()),
+                    fallback=sum(row[5] for row in data.values()),
+                    per_case_ms=[median(data[r, str(i)][1] for r in ("1", "2")) for i in range(6)])
+    old, new = results(baseline), results(candidate)
+    regressions = sorted({case for run, case in baseline
+                          if baseline[run, case][2] and not candidate[run, case][2]})
+    return dict(baseline=old, candidate=new, lost_exact_cases=regressions,
+                decode_speedup=round(old["median_decode_ms"] / new["median_decode_ms"], 2))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--profile", action="store_true", help="Measure fixed context windows on v0.12.35+.")
+    p.add_argument("--adb", required=True)
+    p.add_argument("--serial", required=True)
+    p.add_argument("--baseline", type=Path, required=True)
+    p.add_argument("--candidate", type=Path, required=True)
+    p.add_argument("--apk-sha256", required=True, help="Verified candidate CI SHA-256")
+    a = p.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", a.serial):
+        p.error("Use a USB serial.")
+
+    def call(*args, stage, timeout=45):
+        result = subprocess.run([a.adb, "-s", a.serial, *args], capture_output=True,
+                                timeout=timeout, encoding="utf-8", errors="replace")
+        if result.returncode:
+            markers = [s for s in ("UnsatisfiedLinkError", "ClassNotFoundException", "Permission denied",
+                                    "IllegalStateException", "SIGABRT", "SIGILL", "SecurityException")
+                       if s in result.stderr + result.stdout]
+            raise RuntimeError(stage + " " + " ".join(markers))
+        return result.stdout
+
+    def shell(*args, stage="setup", timeout=45):
+        return call("shell", *args, stage=stage, timeout=timeout)
+
+    if shell("getprop", "ro.product.model").strip() != "Quest 3":
+        raise RuntimeError("quest-required")
+    for apk, digest in [(a.baseline, BASE), (a.candidate, a.apk_sha256.lower())]:
+        if hashlib.sha256(apk.read_bytes()).hexdigest() != digest:
+            raise RuntimeError("candidate-mismatch")
+
+    with tempfile.TemporaryDirectory() as host:
+        files = {}
+        def asset(apk, key, name):
+            with zipfile.ZipFile(apk) as z:
+                path = Path(host) / name
+                path.write_bytes(z.read(key))
+                files[name] = path
+        asset(a.candidate, "assets/quiet-speech/model.bin", "model.bin")
+        if hashlib.sha256(files["model.bin"].read_bytes()).hexdigest() != MODEL:
+            raise RuntimeError("model-mismatch")
+        asset(a.candidate, "lib/arm64-v8a/libquestvoice.so", "libquestvoice.so")
+        asset(a.baseline, "lib/arm64-v8a/libquestquiet.so", "old.so")
+        asset(a.candidate, "lib/arm64-v8a/libquestquiet.so", "new.so")
+        files["driver.apk"] = a.candidate
+        # A pre-existing directory never belongs to this invocation.
+        shell("mkdir", "-m", "700", WORK, stage="create-exclusive-test-directory")
+        placed = []
+        try:
+            def put(name, target):
+                dest = WORK + "/" + target
+                placed.append(dest)
+                call("push", str(files[name]), dest, stage="transfer-fixture")
+                shell("chmod", "444", dest)
+                if shell("sha256sum", dest).split()[0] != hashlib.sha256(files[name].read_bytes()).hexdigest():
+                    raise RuntimeError("transfer-hash")
+            for name in ("model.bin", "libquestvoice.so", "driver.apk"):
+                put(name, name)
+            def measure(mode, library):
+                put(library, "libquestquiet.so")
+                output = shell("CLASSPATH=" + WORK + "/driver.apk", "app_process",
+                               "-Djava.library.path=" + WORK, "/system/bin",
+                               "dev.quest.assistant.SpeechTiming", mode, stage="measure-" + mode, timeout=240)
+                if mode == "profile":
+                    samples = [line.strip() for line in output.splitlines() if re.fullmatch(
+                        r"PROFILE case=[0-5] ctx=\d+ ms=\d+ exact=(true|false) control=(true|false)", line.strip())]
+                    if len(samples) < 6:
+                        raise RuntimeError("profile-incomplete")
+                else:
+                    samples = summary(output)
+                shell("rm", placed[-1], stage="remove-test-library")
+                placed.pop()
+                return samples
+            if a.profile:
+                profile = measure("profile", "new.so")
+                for case in range(6):
+                    entries = [line.split() for line in profile if "case=" + str(case) + " " in line]
+                    if not entries:
+                        raise RuntimeError("missing-profile-case")
+                    print("case", case, "window:ms/exact/control", " ".join(
+                        r[2][4:] + ":" + r[3][3:] + "/" + r[4][6] + "/" + r[5][8] for r in entries))
+                return
+            baseline = measure("baseline", "old.so")
+            print('Baseline complete', file=sys.stderr, flush=True)
+            candidate = measure("candidate", "new.so")
+            print(json.dumps(compare(baseline, candidate)))
+        finally:
+            for dest in placed:
+                shell("rm", "-f", dest, stage="remove-test-file")
+            shell("rmdir", WORK, stage="remove-test-directory")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as e:
+        raise SystemExit(str(e)) from None
+    except (subprocess.TimeoutExpired, OSError, zipfile.BadZipFile):
+        raise SystemExit("voice-test-host-or-device-error") from None

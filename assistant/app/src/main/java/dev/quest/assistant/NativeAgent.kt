@@ -65,6 +65,7 @@ internal object DeviceTools {
             .put(tool("open_website","Ask Android to open one of these fixed websites. Does not verify webpage loading. Cannot close other apps.",schema("site",websites.keys.toList())))
             .put(tool("stop_avatar_motion","Set the local avatar movement preference to Stationary.",schema()))
         if(includeApps){
+            functions.put(EpisodeTool.definition())
             functions.put(tool("find_installed_apps","Search the headset's OS-visible installed app launcher entries by specific app name, such as YouTube or StreamYard, or exact package ID. Do not search unrelated applications. Does not reveal running apps, screen or browser tabs. Returns selectable:true only for a unique match.",schema("query")))
                 .put(tool("launch_installed_app","Launch a real installed app using the exact package identifier of a selectable:true match returned by find_installed_apps earlier in THIS request. Never guess a package, choose an ambiguous match, substitute a website or open an app store. Success confirms only that the OS accepted the launcher request.",schema("package")))
                 .put(tool("open_app_settings","Open the system app details/settings for a selectable:true package discovered earlier in THIS request, only when the user explicitly wants app settings or agrees to a manual app-management step. Does NOT close, force stop or change settings.",schema("package")))
@@ -140,7 +141,7 @@ internal object NativeAgent {
     const val MAX_ACTIONS=4
     private val validId=Regex("^[A-Za-z0-9_.-]{1,64}$")
     fun run(initial:JSONArray,cancelled:AtomicBoolean,request:(JSONArray)->ModelTurn,
-            executor:NativeExecutor,onStatus:(String)->Unit={}):AgentAnswer {
+            executor:NativeExecutor,episodeScope:EpisodeTool.Scope?=null,onStatus:(String)->Unit={}):AgentAnswer {
         val input=JSONArray(initial.toString())
         val usedIds=mutableSetOf<String>()
         val audit=mutableListOf<String>()
@@ -175,6 +176,14 @@ internal object NativeAgent {
                 if(calls.size!=1)return result("Stopped: the model proposed simultaneous device calls. No action in that batch was run.")
                 val call=calls.single()
                 val id=call.optString("call_id")
+                if(DeviceTools.completedName(call)==EpisodeTool.NAME){
+                    val user=initial.optJSONObject(initial.length()-1)
+                    val prompt=user?.opt("content") as? String
+                    if(episodeScope==null||round!=0||!validId.matches(id)||prompt==null||user?.optString("role")!="user")
+                        return result("An episode needs its own current, permitted request. No playback was started.")
+                    onStatus("Checking the requested episode…")
+                    return EpisodeTool.complete(prompt,episodeScope,turn,call,cancelled,executor)
+                }
                 val action=DeviceTools.parse(call)
                 if(!validId.matches(id)||!usedIds.add(id)||action==null)
                     return result("Stopped: a device call was invalid or repeated. No action from that call was run.")
