@@ -127,7 +127,8 @@ internal data class ActionResult(val status:String,val detail:String,val data:JS
     }
 }
 internal data class ModelTurn(val text:String,val output:JSONArray)
-internal data class AgentAnswer(val text:String,val hasToolResults:Boolean,val episodeReceipt:Boolean?=null)
+internal data class AgentAnswer(val text:String,val hasToolResults:Boolean,val episodeReceipt:Boolean?=null,
+                               val episodePlaying:Boolean=false)
 internal fun interface NativeExecutor {
     fun execute(action:DeviceAction,cancelled:AtomicBoolean):ActionResult
 }

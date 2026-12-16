@@ -146,7 +146,7 @@ internal object EpisodeTool {
         val action=parse(item,text,scope.spoken)?:return blocked()
         if(cancelled.get())return blocked()
         val actual=executor.execute(action,cancelled)
-        val local=AgentAnswer(actual.detail,true,false)
+        val local=AgentAnswer(actual.detail,true,episodeReceipt=false,episodePlaying=actual.status=="observed")
         if(cancelled.get() || actual.status !in setOf("observed","unverified","unavailable"))return local
         for(i in 0 until first.output.length())input.put(first.output.get(i))
         input.put(JSONObject().put("type","function_call_output").put("call_id",item.getString("call_id"))

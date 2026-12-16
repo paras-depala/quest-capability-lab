@@ -191,6 +191,7 @@ class EpisodeToolTest {
             assertEquals(1,launches)
             assertEquals("Local verdict",result.text)
             assertEquals(true,result.episodeReceipt)
+            assertEquals(status=="observed",result.episodePlaying)
         }
     }
 
@@ -203,12 +204,14 @@ class EpisodeToolTest {
             assertTrue(offer);turn(call())
         }
         assertEquals("Denied",denied.text)
+        assertFalse(denied.episodePlaying)
         var actions=0
         val lost=runAgent(original,false,AtomicBoolean(),NativeExecutor{_,_->
             actions++;ActionResult("observed","Verified")
         }){_,offer->if(offer)turn(call()) else error("disconnected")}
         assertEquals(1,actions)
         assertEquals(false,lost.episodeReceipt)
+        assertTrue(lost.episodePlaying)
         assertEquals("Verified",lost.text)
     }
 }

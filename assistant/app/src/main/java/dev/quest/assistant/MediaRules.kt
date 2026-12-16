@@ -21,7 +21,9 @@ internal data class MediaRequest(val app:MediaApp,val query:String,val play:Bool
 internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED }
 internal data class MediaOutcome(val detail:String,val evidence:MediaEvidence=MediaEvidence.UNVERIFIED,
                                  val player:PlaybackTarget?=null,val searchObserved:Boolean=false,
-                                 val episode:StremioEpisodeCursor?=null)
+                                 val episode:StremioEpisodeCursor?=null){
+    val episodePlaying get()=episode!=null && evidence==MediaEvidence.PLAYER_CONTROL
+}
 internal data class PlaybackTarget(val app:MediaApp,val packageName:String,val windowId:Int)
 internal enum class PlaybackControl(val title:String,val visibleTitle:String) {
     PAUSE("Pause","Pause"), RESUME("Resume","Play or Resume");

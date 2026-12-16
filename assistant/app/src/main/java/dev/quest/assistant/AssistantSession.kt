@@ -74,8 +74,8 @@ internal object AssistantSession {
     var busy=false; private set
     var draftAnswer=""; private set
     var lastReply=""; private set
-    var replySerial=0L; private set
-    var lastReplyCancelled=false; private set
+    private val replySpeech=ReplySpeech()
+    val replySerial get()=replySpeech.serial
     private var history=JSONArray()
     private var threads=JSONObject()
     private var activeThread=""
@@ -421,17 +421,15 @@ internal object AssistantSession {
     fun clearHistory(){deleteConversation(activeThread)}
     fun operationToken():Long=operation
 
-    private var spokenReplySerial=0L
-    fun claimSpokenReply(serial:Long):Boolean{
-        if(serial!=replySerial||serial<=spokenReplySerial||lastReplyCancelled||lastReply.isBlank())return false
-        spokenReplySerial=serial
-        return true
-    }
-    fun yieldSpokenReply(serial:Long){
-        if(serial==replySerial&&serial==spokenReplySerial)spokenReplySerial=serial-1
+    fun claimSpokenReply(serial:Long)=lastReply.isNotBlank()&&replySpeech.claim(serial)
+    fun yieldSpokenReply(serial:Long)=replySpeech.release(serial)
+    private fun publishReply(text:String,episodePlaying:Boolean=false,cancelled:Boolean=false){
+        lastReply=text
+        replySpeech.publish(episodePlaying,cancelled)
+        if(episodePlaying)android.util.Log.i("QuestReplySpeech","episode_result=text_only")
     }
     fun reportLocalReply(detail:String){
-        lastReply=detail;lastReplyCancelled=false;replySerial++
+        publishReply(detail)
         notice(detail)
     }
 
@@ -839,7 +837,7 @@ internal object AssistantSession {
                 for(k in 0 until history.length())rows.put(history.get(k))
                 rows.put(JSONObject().put("role","user").put("content",prompt))
                 rows.put(JSONObject().put("role","assistant").put("avatar",persona).put("content",answer))
-                history=rows;lastReply=answer;lastReplyCancelled=false;replySerial++
+                history=rows;publishReply(answer,result.episodePlaying)
                 if(activeThread.isBlank()||!threads.has(activeThread))activeThread=createThread()
                 val thread=threads.getJSONObject(activeThread)
                 thread.put("messages",rows).put("updated",System.currentTimeMillis())
@@ -937,7 +935,7 @@ internal object AssistantSession {
                     for(i in 0 until history.length())rows.put(history.get(i))
                     rows.put(JSONObject().put("role","user").put("content",prompt+(if(vision!=null)"\n[Reviewed screen image attached; pixels not retained in local history.]" else "")))
                     rows.put(JSONObject().put("role","assistant").put("avatar",persona).put("content",answer))
-                    history=rows;lastReply=answer;lastReplyCancelled=cancelled.get();replySerial++
+                    history=rows;publishReply(answer,result.episodePlaying,cancelled.get())
                     if(activeThread.isBlank()||!threads.has(activeThread))activeThread=createThread()
                     val thread=threads.getJSONObject(activeThread)
                     thread.put("messages",rows).put("updated",System.currentTimeMillis())
