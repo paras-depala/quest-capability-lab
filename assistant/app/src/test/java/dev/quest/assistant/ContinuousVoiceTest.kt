@@ -19,6 +19,15 @@ class ContinuousVoiceTest {
         assertNull(MediaConversation.proposal("do not freeze the video"))
         assertEquals("pause",MediaConversation.proposal("freeze the video")?.first)
     }
+    @Test fun localExcerptUsesOnlyUniqueResult(){
+        val titles=listOf("Green dragons over land","Green dragons over water")
+        val excerpt=MediaConversation.testTitlePick(titles,1)
+        assertEquals("over water",excerpt?.title)
+        assertEquals(1,MediaConversation.choose(titles,requireNotNull(excerpt)))
+        assertNull(MediaConversation.testTitlePick(titles+titles,1))
+        assertNull(MediaConversation.testTitlePick(titles,4))
+        assertNull(MediaConversation.testTitlePick(listOf("One","Two"),1))
+    }
     @Test fun restoreOnlyIdentifiableVideo(){
         val items=listOf("One" to "Creator","Two" to "Other")
         val second=MediaConversation.Pick(1)

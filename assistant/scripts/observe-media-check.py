@@ -11,11 +11,12 @@ device = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(device)
 
 JOBS = {
+    "context": ("CONTEXT", 5, "Check title and ChatGPT pause"),
     "youtube-flow": ("YOUTUBE", 9, "Check YouTube while playing"),
     "youtube": ("YOUTUBE", 6, "Check YouTube follow-ups"),
     "stremio": ("STREMIO", 3, "Check stream recovery"),
 }
-EVENT = re.compile(r"check (YOUTUBE|STREMIO) step=([1-9]) "
+EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT) step=([1-9]) "
                    r"(running|observed|stopped|expired|changed|unverified|unavailable|no_background|lost_focus|unrecognized)")
 
 

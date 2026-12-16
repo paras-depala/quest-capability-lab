@@ -38,6 +38,7 @@ internal object MediaNavigation{
     fun discoverStremio(target:AppTarget,allowed:()->Boolean,finished:(String,String,Boolean)->Unit):Boolean =
         service?.beginStremioDiscovery(target,allowed,finished)==true
     fun leavePlayer(target:PlaybackTarget,allowed:()->Boolean)=service?.leavePlayer(target,allowed)==true
+    fun checkedTitlePick()=service?.checkedTitlePick()
     fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
     fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean =
         service?.beginPlayback(control,target,permitted,complete)==true
@@ -1152,6 +1153,15 @@ class MediaNavigationService:AccessibilityService(){
 
     private class Grid(val target:String,val window:Int,val titles:List<String>,val identities:List<Pair<String,String>>,val query:String,val owner:String?,val epoch:Long,val thread:String,val time:Long,var selected:String?=null)
     private var gridMemory:Grid?=null
+    internal fun checkedTitlePick():MediaConversation.Pick?{
+        val g=gridMemory?:return null
+        val target=activePlaybackTarget()?:return null
+        if(target.app!=MediaApp.YOUTUBE||target.packageName!=g.target||target.windowId!=g.window||
+            g.selected!=g.titles.firstOrNull()||g.owner!=AssistantSession.account?.id||
+            g.epoch!=AssistantSession.nativePermissionEpoch||g.thread!=AssistantSession.activeThreadId()||
+            SystemClock.elapsedRealtime()-g.time !in 0..600_000L)return null
+        return MediaConversation.testTitlePick(g.titles,1)
+    }
     private fun sameGrid(t:Task,nodes:List<Node>,titles:List<String>):Boolean {
         val g=gridMemory?:return false
         return g.owner==AssistantSession.account?.id&&g.target==t.target&&nodes.first().info.windowId==g.window&&t.request.contextWindow==g.window&&

@@ -109,6 +109,20 @@ internal object MediaConversation {
         named.matchEntire(words)?.groupValues?.get(1)?.takeIf(::valid)?.let{return Pick(title=it)}
         return null
     }
+    // Local test fixture. Use a unique excerpt, never expose its content to the model or log.
+    fun testTitlePick(titles:List<String>,index:Int):Pick? {
+        val tokens=MediaRules.normalized(titles.getOrNull(index)?:return null).split(" ")
+        for(n in listOf(2,3,4,1)){
+            if(n>=tokens.size)continue
+            for(part in tokens.windowed(n)){
+                val phrase=part.joinToString(" ")
+                val pick=parse("Play the one with $phrase in the title") as? Pick?:continue
+                if(pick.title==phrase&&choose(titles,pick)==index)return pick
+            }
+        }
+        return null
+    }
+
     fun restore(original:List<Pair<String,String>>,current:List<Pair<String,String>>,pick:Pick):Int? {
         val index=choose(original.map{it.first},pick)?:return null
         if(original==current)return index

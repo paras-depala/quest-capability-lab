@@ -952,6 +952,15 @@ class PanelActivity : Activity() {
             }
         }
         val checkHint=label("These checks use fixed requests without speech. YouTube searches twice, plays the first video, pauses, resumes and pauses again. Stremio plays Overlord S1E1, changes stream, then plays the next episode. Say Stop to cancel. "+ContinuousChecks.report,14f,soft)
+        val checkContext=action("Check title and ChatGPT pause"){
+            if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&session.checkContextAvailable()&&
+                !session.busy&&submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
+                stopReplySpeech()
+                dialog.dismiss()
+                ContinuousChecks.startContext()
+            }
+        }
+        val contextHint=label("With Voice Mode off, play two YouTube results, choose the second by title, send only “Freeze the video” to your existing ChatGPT plan, then check Back. Return here and use Stop to cancel.",14f,soft)
         val checkFlow=followCheck("Check YouTube while playing",MediaApp.YOUTUBE,true)
         val checkYouTube=followCheck("Check YouTube follow-ups",MediaApp.YOUTUBE)
         val checkStremio=followCheck("Check stream recovery",MediaApp.STREMIO)
@@ -979,7 +988,7 @@ class PanelActivity : Activity() {
         }
         val stop=action("Stop checks or discovery"){stopEverything()}.apply{contentDescription="Stop automatic checks"}
         val report=label("")
-        listOf(instructions,checkHint,checkFlow,checkYouTube,checkStremio,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
+        listOf(instructions,contextHint,checkContext,checkHint,checkFlow,checkYouTube,checkStremio,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
             .forEach{content.addView(it)}
         refreshAcceptanceDialog={
             val running=HeadsetAcceptance.media.running()||session.stremioDiscoveryRunning
@@ -996,6 +1005,9 @@ class PanelActivity : Activity() {
             appInfo.visibility=setupDetail.visibility
             accessibility.visibility=setupDetail.visibility
             start.visibility=instructions.visibility
+            checkContext.visibility=if(!running&&!waiting&&session.checkContextAvailable())View.VISIBLE else View.GONE
+            contextHint.visibility=checkContext.visibility
+            checkContext.isEnabled=!session.busy&&MediaNavigation.available()
             for(item in listOf(checkHint,checkFlow,checkYouTube,checkStremio))item.visibility=if(!running&&!waiting&&session.mediaPreauthorized&&BackgroundVoiceService.enabled())View.VISIBLE else View.GONE
             start.text=if(guide&&session.nativeToolsAllowed&&session.installedAppsAllowed)"Set up and run checks" else "Run automatic checks"
             start.isEnabled=!session.busy
@@ -1006,7 +1018,7 @@ class PanelActivity : Activity() {
             testEpisode.visibility=discoverStremio.visibility
             testEpisode.isEnabled=!session.busy
             exportEpisode.visibility=if(session.stremioPlaybackReport()!=null&&!session.busy)View.VISIBLE else View.GONE
-            stop.visibility=if(running||waiting)View.VISIBLE else View.GONE
+            stop.visibility=if(running||waiting||ContinuousChecks.active())View.VISIBLE else View.GONE
             report.text=session.acceptanceReport()
         }
         content.addView(action("Export checks"){
