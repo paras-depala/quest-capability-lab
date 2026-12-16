@@ -15,7 +15,10 @@ internal sealed interface EpisodeSelection {
 }
 
 internal data class StremioEpisode(val number: EpisodeNumber, val title: String)
-internal data class StremioSeries(val id: String, val title: String, val episodes: List<StremioEpisode>, val movieYear:Int?=null)
+internal data class StremioSeries(val id: String, val title: String, val episodes: List<StremioEpisode>, val movieYear:Int?=null) {
+    fun startingSeason(episode:StremioEpisode?):Int? =
+        episode?.number?.season ?: episodes.firstOrNull()?.number?.season
+}
 internal data class StremioEpisodeCursor(val seriesId: String, val seriesTitle: String, val episode: EpisodeNumber)
 
 internal object StremioEpisodeRules {

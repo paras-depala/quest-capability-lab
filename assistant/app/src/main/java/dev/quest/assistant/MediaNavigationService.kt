@@ -67,7 +67,7 @@ class MediaNavigationService:AccessibilityService(){
     )
     private data class StremioAttempt(
         val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,val check:StremioPlaybackCheck,
-        var season:Int=episode?.number?.season ?: series.episodes.first().number.season,
+        var season:Int?=series.startingSeason(episode),
         val watched:MutableMap<EpisodeNumber,StremioEpisodeRules.WatchStatus> = mutableMapOf(),
         var clickedEpisode:Boolean=false,var observed:StremioEpisodeCursor?=null,
         val player:StremioPlayer=StremioPlayer(),

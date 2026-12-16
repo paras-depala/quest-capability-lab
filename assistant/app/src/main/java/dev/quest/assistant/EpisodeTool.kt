@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** One explicit episode per turn. The model never gets a package, stream, URL or input tool. */
 internal object EpisodeTool {
     const val NAME = "play_stremio_episode"
-    const val INSTRUCTIONS = "For immediate movie playback, even without the app name or the word movie, call quest.play_stremio_movie directly. " +
+    const val INSTRUCTIONS = "For immediate film playback, including requests like I wanna watch a film title without any app name or the word movie, call quest.play_stremio_movie directly. " +
         "Supply only the exact requested film title and an explicit numeric release year or null. Do not guess a year. Never use it for TV. " +
         "For immediate TV episode playback use quest.play_stremio_episode directly, without any app lookup, launch or preliminary question. " +
         "Understand colloquial language, indirect requests and any word order. Only for a clear playback request, " +

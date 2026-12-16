@@ -69,6 +69,11 @@ class MovieAndInterruptionTest {
         assertEquals(StremioCatalog.Match.Missing,resolve(2010,old))
         assertEquals(StremioCatalog.Match.Unavailable,resolve(1968,new))
         val film=(resolve(1968,old) as StremioCatalog.Match.Found).series
+        assertNull(film.startingSeason(null))
+        val pilot=StremioEpisode(EpisodeNumber(1,1),"Pilot")
+        val series=StremioSeries("tt1234567","Example",listOf(pilot))
+        assertEquals(1,series.startingSeason(null))
+        assertEquals(2,series.startingSeason(pilot.copy(number=EpisodeNumber(2,1))))
         assertTrue(StremioPlayer.matchesMovie(listOf("Example"),film))
         assertTrue(StremioPlayer.matchesMovie(listOf("Example (1968)"),film))
         assertFalse(StremioPlayer.matchesMovie(listOf("Example (1990)"),film))

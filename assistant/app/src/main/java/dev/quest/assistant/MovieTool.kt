@@ -26,7 +26,9 @@ internal object MovieTool {
     fun local(text:String):MediaRequest? {
         val p=MediaRules.normalized(text).removeSuffix(" please").replace(suffix,"")
         val raw=local.matchEntire(p)?.groupValues?.get(1)?:return null
-        val match=release.findAll(raw).singleOrNull()
+        // A year is a qualifier at the edges. Leave internal digits and
+        // year-only titles intact for exact catalogue matching.
+        val match=release.findAll(raw).singleOrNull()?.takeIf{it.range.first==0||it.range.last==raw.lastIndex}
         val year=match?.groupValues?.get(1)?.toIntOrNull()?.takeIf{validYear(it)&&raw!=it.toString()}
         val title=if(year==null)raw else raw.removeRange(requireNotNull(match).range).trim()
         if(!matches(text,title,year))return null
