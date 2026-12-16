@@ -645,7 +645,7 @@ class PanelActivity : Activity() {
         val allowed={foreground&&!session.busy&&session.nativeToolsAllowed&&session.installedAppsAllowed&&session.nativePermissionEpoch==epoch}
         var spokenDecision=false
         val submit={if(allowed())action(spokenDecision)}
-        if(session.allActionsPreauthorized&&!force.isChecked&&!reviewFirst)submit()
+        if(session.mediaPreauthorized&&!force.isChecked)submit()
         else{
             val title=if(reviewFirst)"Confirm the recognised media request" else "Approve media navigation?"
             val decisionStatus=label("Use the buttons to decide.",16f).apply{
@@ -794,7 +794,7 @@ class PanelActivity : Activity() {
         content.addView(label("Background voice listens locally for Hey Assistant or Stop everything. It can read task results aloud. Allow notifications to see the background voice status and Stop button. Say Stop listening to turn it off, or uncheck this option.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
-        val skipAction=check("Allow ordinary native actions without individual confirmation",!session.nativeConfirmEach,"Skip action confirmation")
+        val skipAction=check("Skip confirmations for media and ordinary device actions this session",!session.nativeConfirmEach,"Skip action confirmation")
         content.addView(label("Voice Mode uses the local English speech model. Nearby speech can be interpreted as a prompt. While working or speaking, only Stop or Abort is accepted. Voice decisions are not speaker authentication. Without Allow all, force-stop requires individual approval. Allow all and skip-action consent are never remembered.",13f,soft))
         val capabilities=listOf(voice,native,apps,room,shell,skipAction)
         var saved=BooleanArray(capabilities.size)
@@ -830,7 +830,7 @@ class PanelActivity : Activity() {
                 session.configure(if(confirmRequests.isChecked)"always" else "optional",
                     voice.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
                     apps.isChecked,voice.isChecked,false,shell.isChecked,voice.isChecked,master.isChecked)
-                if(master.isChecked)force.isChecked=false
+                if(master.isChecked||skipAction.isChecked)force.isChecked=false
                 if(!session.shellToolsAllowed){shellControl.disconnect();LocalWirelessAdb.disconnect()}
                 voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
                 if(voice.isChecked)enableVoiceAfterPermissions()

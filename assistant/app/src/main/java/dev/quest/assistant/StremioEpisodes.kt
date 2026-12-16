@@ -27,7 +27,7 @@ internal object StremioEpisodeRules {
         "nineteen", "twenty"
     )
     private val spelled = Regex(
-        """^(.+?)\s+season\s+(\w+)\s*[,;]?\s+episode\s+(\w+)(?:\s*\([^()\r\n]{1,80}\))?$""",
+        """^(.+?)\s+season\s+(\w+)\s*[,;.]?\s+episode\s+(\w+)(?:\s*\([^()\r\n]{1,80}\))?$""",
         RegexOption.IGNORE_CASE
     )
     private val compact = Regex("""^(.+?)\s+S(\d{1,3})\s*E(\d{1,4})$""", RegexOption.IGNORE_CASE)
@@ -40,7 +40,7 @@ internal object StremioEpisodeRules {
             val (_, title, season, episode) = match.groupValues
             val s = number(season)
             val e = number(episode)
-            return title.trim().trimEnd(',', ';').trimEnd() to if (s != null && e != null) EpisodeSelection.Exact(EpisodeNumber(s, e))
+            return title.trim().trimEnd(',', ';', '.').trimEnd() to if (s != null && e != null) EpisodeSelection.Exact(EpisodeNumber(s, e))
                 else EpisodeSelection.Incomplete
         }
         return raw to if (episodeWords.containsMatchIn(raw)) EpisodeSelection.Incomplete else EpisodeSelection.EarliestUnwatched

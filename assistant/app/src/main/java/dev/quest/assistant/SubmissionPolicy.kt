@@ -8,6 +8,8 @@ internal object SubmissionPolicy {
             modelAvailable && !busy && prompt.isNotBlank() && prompt.trim().length<=24_000
     fun requiresApproval(policy:String?, forced:Boolean):Boolean = policy!="optional"||forced
     fun requiresNativeApproval(confirmEach:Boolean,forced:Boolean):Boolean = confirmEach||forced
+    fun mediaPreauthorized(active:Boolean,native:Boolean,apps:Boolean,confirmEach:Boolean):Boolean =
+        active && native && apps && !confirmEach
     fun requiresDeviceApproval(confirmEach:Boolean,forceStop:Boolean,preauthorized:Boolean):Boolean =
         confirmEach||(forceStop&&!preauthorized)
 }

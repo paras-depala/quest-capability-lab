@@ -52,6 +52,8 @@ internal object AssistantSession {
     @Volatile var creditsVerified=false; private set
     @Volatile var nativeToolsAllowed=false; private set
     var installedAppsAllowed=false; private set
+    val mediaPreauthorized:Boolean get()=SubmissionPolicy.mediaPreauthorized(
+        policy!=null,nativeToolsAllowed,installedAppsAllowed,nativeConfirmEach)
     var nativeConfirmEach=true; private set
     var allActionsPreauthorized=false; private set
     var confirmExplicitRequests=false; private set
@@ -598,7 +600,7 @@ internal object AssistantSession {
     }
 
     fun controlPlayback(control:PlaybackControl,target:PlaybackTarget,individuallyApproved:Boolean,voiceScope:()->Boolean){
-        val approved={allActionsPreauthorized||individuallyApproved&&voiceApprovalAllowed}
+        val approved={mediaPreauthorized||individuallyApproved&&voiceApprovalAllowed}
         runPlayback(control,target,{approved()&&voiceScope()})
     }
     private fun runPlayback(control:PlaybackControl,target:PlaybackTarget,scope:()->Boolean,
@@ -642,7 +644,7 @@ internal object AssistantSession {
             return
         }
         val request=MediaRequest(MediaApp.STREMIO,"",play=true,topic=false,episode=EpisodeSelection.Next)
-        val permitted={(allActionsPreauthorized||individuallyApproved&&voiceApprovalAllowed)&&voiceScope()}
+        val permitted={(mediaPreauthorized||individuallyApproved&&voiceApprovalAllowed)&&voiceScope()}
         val started=startMediaRequest("Play the next episode",request,launcher,null,permitted,
             {MediaNavigation.playbackTarget()==target},true,individuallyApproved){ActionResult("unavailable","The requested Stremio episode link was unavailable.")}
         if(!started)reportLocalReply("Stremio focus or playback permissions changed. Ask again with Stremio active.")

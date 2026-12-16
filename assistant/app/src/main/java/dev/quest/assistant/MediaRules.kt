@@ -34,6 +34,8 @@ internal object MediaRules{
     // Other vowel substitutions need both an explicit 2D target and a specific episode.
     private const val SPOKEN_2D = """str(?:ea|[aeiou])m[iuy]o$TWO_D"""
     private const val APP_NAME = """(?:youtube|$STREMIO_NAME|netflix)"""
+    private val barePlay=Regex("""^(?:please\s+)?play\s+(.+)$""",RegexOption.IGNORE_CASE)
+    private val namedDestination=Regex("""\b(?:on|in)\s+(?:netflix|youtube|stremio|streamio|stromio)\b""",RegexOption.IGNORE_CASE)
     private val stremioName=Regex(STREMIO_NAME,RegexOption.IGNORE_CASE)
     private val commands=Regex("""^(?:please\s+)?(play|find|search\s+for)\s+(.+?)\s+(?:on|in)\s+($APP_NAME|$SPOKEN_2D)[.!?]?$""",RegexOption.IGNORE_CASE)
     private val search=Regex("""^(?:please\s+)?search\s+($APP_NAME)\s+for\s+(.+?)[.!?]?$""",RegexOption.IGNORE_CASE)
@@ -46,7 +48,16 @@ internal object MediaRules{
             return MediaRequest(MediaApp.STREMIO,"",play=true,topic=false,episode=EpisodeSelection.Next)
         val first=commands.matchEntire(cleaned)
         val second=if(first==null)search.matchEntire(cleaned) else null
-        if(first==null&&second==null)return null
+        if(first==null&&second==null){
+            // An exact episode is a local command even without an app suffix.
+            // Never claim an explicit destination belonging to another player.
+            val raw=barePlay.matchEntire(cleaned)?.groupValues?.get(1)?.trimEnd('.', '!', '?')?:return null
+            if(raw.length>160||raw.any{it.isISOControl()}||unsafe(raw)||namedDestination.containsMatchIn(raw)||
+                Regex("""\b(?:then|after that)\b""",RegexOption.IGNORE_CASE).containsMatchIn(raw))return null
+            val (title,episode)=StremioEpisodeRules.parseTitle(raw)
+            if(episode !is EpisodeSelection.Exact||normalized(title).length<2)return null
+            return MediaRequest(MediaApp.STREMIO,title,true,false,episode,stremio2DOnly=true)
+        }
         val verb=first?.groupValues?.get(1)?.lowercase(Locale.ROOT)?:"search"
         val appName=first?.groupValues?.get(3)?:second!!.groupValues[1]
         val app=when {
@@ -66,8 +77,8 @@ internal object MediaRules{
         if(app==MediaApp.STREMIO&&verb=="play"){
             if(!confirmAppName&&normalized(query) in setOf("next episode","the next episode"))
                 return MediaRequest(app,"",true,false,EpisodeSelection.Next,stremio2D)
-            val (title,episode)=StremioEpisodeRules.parseTitle(query)
-            if(confirmAppName&&(episode !is EpisodeSelection.Exact||normalized(title).isBlank()))return null
+            val (title,episode)=StremioEpisodeRules.parseTitle(query.trimEnd(',', '.', ';', ' '))
+            if(unsafe(title)||normalized(title).isBlank()||confirmAppName&&episode !is EpisodeSelection.Exact)return null
             return MediaRequest(app,title,play=true,topic=false,episode=episode,stremio2DOnly=stremio2D,
                 confirmAppName=confirmAppName)
         }

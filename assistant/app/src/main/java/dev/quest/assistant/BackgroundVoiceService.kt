@@ -276,7 +276,7 @@ class BackgroundVoiceService : Service() {
                 else "Focus a supported native player to use " + control.title + ".")
             return
         }
-        if (session.allActionsPreauthorized) {
+        if (session.mediaPreauthorized) {
             runPlaybackAction(control, target, false)
         } else if (session.voiceApprovalAllowed) {
             val approval = PlaybackApproval(control, target, session.nativePermissionEpoch,

@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 class VoiceTurnRouterTest {
     private fun heard(text:String,score:Float=.90f,noSpeech:Float=.10f)=QuietTranscript(text,score,noSpeech)
+    @Test fun exactEpisodeWithoutAppNameStaysLocalEvenWithChatEnabled(){
+        val expected=MediaRequest(MediaApp.STREMIO,"Overlord",true,false,EpisodeSelection.Exact(EpisodeNumber(1,1)),stremio2DOnly=true)
+        for(phrase in listOf("Play Overlord season one episode one.", "Play Overlord, season 1, episode 1, on Stremio 2D.",
+            "Play Overlord. Season 1. Episode 1.", "Play Overlord S01E01")){
+            assertEquals(VoiceTurn.Media(phrase,expected),VoiceTurnRouter.route(heard(phrase),false,false,true))
+        }
+        assertNull(MediaRules.parse("Play buy subscription season 1 episode 1"))
+        assertNull(MediaRules.parse("Play Overlord season 1 episode 1 on another app"))
+        assertNull(MediaRules.parse("Play Overlord on Netflix season 1 episode 1"))
+        assertEquals(MediaApp.NETFLIX,MediaRules.parse("Play Overlord season 1 episode 1 on Netflix")?.app)
+        assertNull(MediaRules.parse("Play Overlord"))
+    }
     @Test fun acceptanceOpensLocallyWithoutAnAccount(){
         val phrase="Open Acceptance Checks"
         assertEquals(VoiceTurn.Control(UiSpeech("click",HeadsetAcceptance.TITLE)),
