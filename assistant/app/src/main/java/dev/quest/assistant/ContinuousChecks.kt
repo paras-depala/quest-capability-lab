@@ -64,6 +64,6 @@ internal object ContinuousChecks {
                 if(j.index==1)"Go back and search for Markiplier" else "Select the first video"
             }else if(j.index==1)"It's buffering" else "Play the next episode"
             dispatch(j,text)
-        },if(j.app==MediaApp.YOUTUBE)10500L else 6500L)
+        },if(j.app==MediaApp.YOUTUBE)7500L else 6500L)
     }
 }

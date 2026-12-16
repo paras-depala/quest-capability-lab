@@ -27,6 +27,14 @@ internal object MediaConversation {
         return if(search.matches(once)||pick.matches(once)||named.matches(once)||
             buffering.matches(once)||change.matches(once)||quality.matches(once)||seek.matches(once))once else words
     }
+    // A well-formed search can only display results. Do not treat it like a
+    // playback, close or selection command when scoring the transcript.
+    fun searchOnly(text:String):Boolean {
+        val step=parse(text)
+        if(step!=null)return step is Search&&!step.closeStremio
+        val request=MediaRules.parse(text)?:return false
+        return !request.play&&!request.confirmAppName&&valid(MediaRules.normalized(request.query))
+    }
     fun parse(text:String):Step? {
         if(text.length>250||text.any{it.isISOControl()||it in "/;=<>@"})return null
         val words=singleRequest(MediaRules.normalized(ContinuousVoice.clean(text))).replace(prefix,"")

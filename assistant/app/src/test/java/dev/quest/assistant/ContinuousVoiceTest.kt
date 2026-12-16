@@ -34,6 +34,19 @@ class ContinuousVoiceTest {
         assertFalse(tools.contains("force_stop_app"))
         assertFalse(tools.contains("open_app_settings"))
     }
+    @Test fun understandableSearchUsesTheFirstTranscript(){
+        val words="Search YouTube for Markiplier"
+        val value=QuietTranscript(words,.54f,.51f)
+        assertTrue(ContinuousVoice.accept(value,true,false,""))
+        assertTrue(VoiceTurnRouter.route(value,false,false,true) is VoiceTurn.Media)
+        assertTrue(ContinuousVoice.accept(value.copy(text="Go back and search for Markiplier"),true,false,""))
+        assertFalse(ContinuousVoice.accept(value.copy(text="Close Stremio and search YouTube for Markiplier"),true,false,""))
+        assertFalse(ContinuousVoice.accept(value.copy(text="Play Overlord season 1 episode 1"),true,false,""))
+        assertFalse(ContinuousVoice.accept(value.copy(text="Select the first video"),true,false,""))
+        assertFalse(ContinuousVoice.accept(value.copy(noSpeech=.95f),false,false,""))
+        assertFalse(ContinuousVoice.accept(value,true,false,words))
+        assertFalse(MediaConversation.searchOnly("Search YouTube for a video and then open settings"))
+    }
     @Test fun scopedCompoundAndFollowUpCommands(){
         assertEquals(MediaConversation.Search("chinese dragons",true),
             MediaConversation.parse("Close Stremio and search YouTube for Chinese dragons."))

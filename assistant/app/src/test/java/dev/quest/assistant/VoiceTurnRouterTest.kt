@@ -42,7 +42,8 @@ class VoiceTurnRouterTest {
         val words="Search YouTube for solar system"
         assertEquals(VoiceTurn.Media(words,MediaRequest(MediaApp.YOUTUBE,"solar system",false,false)),
             VoiceTurnRouter.route(heard(words),false,false,false))
-        assertTrue(VoiceTurnRouter.route(heard(words,.70f),false,false,true) is VoiceTurn.Ignored)
+        assertEquals(VoiceTurn.Media(words,MediaRequest(MediaApp.YOUTUBE,"solar system",false,false)),
+            VoiceTurnRouter.route(heard(words,.70f),false,false,true))
         assertTrue(VoiceTurnRouter.route(heard(words),true,false,true) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(heard(words),false,true,true) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(heard("Open YouTube"),false,false,true,true) is VoiceTurn.Ignored)

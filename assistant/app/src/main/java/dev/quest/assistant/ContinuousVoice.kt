@@ -22,6 +22,7 @@ internal object ContinuousVoice {
         if (words.isEmpty() || words.length > 500 || incidental.matches(words) ||
             ApprovalWords.decisionPhrase(value.text) || AbortWords.command(value.text) != null ||
             previous.isNotEmpty() && VoiceTurnRouter.echo(value.text,previous)) return false
+        if (MediaConversation.searchOnly(value.text))return true
         if (media) {
             if (!value.usableForControl() || value.noSpeech > .35f) return false
             if (!request.containsMatchIn(words) && !addressed.containsMatchIn(words) && !followUp && MediaConversation.parse(value.text)==null) return false

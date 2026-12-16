@@ -45,12 +45,18 @@ internal object VoiceTurnRouter {
             return if(value.usableForControl()) VoiceTurn.Control(UiSpeech("open media",app.name))
                 else VoiceTurn.Ignored("App command recognition uncertain; please repeat.")
         }
+        val explicit=MediaConversation.parse(text)
+        if(explicit is MediaConversation.Search&&!explicit.contextual&&!explicit.closeStremio){
+            val request=MediaRules.parse(text)
+            if(request==null||MediaRules.normalized(request.query)!=explicit.query)
+                return VoiceTurn.Media(text,MediaRequest(MediaApp.YOUTUBE,explicit.query,false,true))
+        }
         MediaRules.parse(text)?.let { request ->
             return when {
-                value.usableForControl() -> VoiceTurn.Media(text,request)
+                value.usableForControl()||!request.play&&MediaConversation.searchOnly(text) -> VoiceTurn.Media(text,request)
                 request.app==MediaApp.STREMIO&&request.episode is EpisodeSelection.Exact ->
                     VoiceTurn.Media(text,request,reviewFirst=true)
-                else -> VoiceTurn.Ignored("Media command recognition uncertain; please repeat.")
+                else -> VoiceTurn.Ignored("I couldn't confirm the playback request.")
             }
         }
         if(!conversation)return VoiceTurn.Ignored("Open the assistant panel to converse.")

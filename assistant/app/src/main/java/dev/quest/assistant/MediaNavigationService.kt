@@ -66,7 +66,7 @@ class MediaNavigationService:AccessibilityService(){
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
         var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,var playerRevealRequested:Boolean=false,
         var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false,
-        var seekTarget:Int?=null,var backedOut:Boolean=false,var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
+        var seekTarget:Int?=null,var seekReveals:Int=0,var backedOut:Boolean=false,var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
     )
     private data class StremioAttempt(
         val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,val check:StremioPlaybackCheck,
@@ -367,8 +367,11 @@ class MediaNavigationService:AccessibilityService(){
         val result=mutableListOf<Node>()
         val queue=java.util.ArrayDeque<PendingNode>()
         queue.add(PendingNode(root,0,null))
+        val player=target=="com.google.android.apps.youtube.vr.oculus"&&task?.let(::watchingYouTubePlayer)==true
+        val maxDepth=if(player)28 else 14
+        val budget=if(player)500 else 320
         var inspected=0
-        while(queue.isNotEmpty()&&inspected<320){
+        while(queue.isNotEmpty()&&inspected<budget){
             val (node,depth,parent)=queue.removeFirst();inspected++
             if(node.packageName?.toString()!=target||!node.isVisibleToUser)continue
             // Password fields are detected but their text is never read.
@@ -380,9 +383,9 @@ class MediaNavigationService:AccessibilityService(){
             val hint=if(password)"" else node.hintText?.toString().orEmpty().take(160)
             val index=result.size
             result.add(Node(node,text,description,hint,node.viewIdResourceName.orEmpty().take(160),parent))
-            if(depth<14){
+            if(depth<maxDepth){
                 for(j in 0 until minOf(node.childCount,60)){
-                    if(queue.size+inspected>=320)break
+                    if(queue.size+inspected>=budget)break
                     node.getChild(j,0)?.let{queue.add(PendingNode(it,depth+1,index))}
                 }
             }
@@ -979,15 +982,25 @@ class MediaNavigationService:AccessibilityService(){
             now-t.stageAt>9000L){
             cancelTask("I couldn't verify the active Stremio player and its position.");return
         }
-        if(!t.playerRevealRequested&&hiddenStremio(nodes)&&guard(t,root)){
-            t.playerRevealRequested=true
+        if(t.seekReveals<3&&hiddenStremio(nodes)&&guard(t,root)){
+            val fresh=getRootInActiveWindow(0)?:return
+            if(fresh.packageName?.toString()!=t.target||fresh.windowId!=root.windowId||
+                !hiddenStremio(collect(fresh,t.target))||!guard(t,fresh))return
             t.actions++
-            performGlobalAction(GLOBAL_ACTION_DPAD_UP)
-            t.waitUntil=now+450L
+            val direction=if(t.seekReveals++%2==0)GLOBAL_ACTION_DPAD_DOWN else GLOBAL_ACTION_DPAD_UP
+            val accepted=performGlobalAction(direction)
+            android.util.Log.i("QuestContinuous","check reveal="+accepted+" count="+t.seekReveals)
+            t.waitUntil=now+900L
             return
         }
         val labels=nodes.filter{it.safe&&!it.info.isEditable}.flatMap{it.labels}
-        val clock=StremioPlayer.clock(labels)?:return
+        val clock=StremioPlayer.clock(labels)
+        val state="check controls="+nodes.size+" clock="+(clock!=null)
+        if(t.playerState!=state){
+            android.util.Log.i("QuestContinuous",state)
+            t.playerState=state
+        }
+        if(clock==null)return
         val matches=if(identity.episode==null)StremioPlayer.matchesMovie(labels,identity.series)
             else StremioPlayer.matches(labels,identity.series,identity.episode)
         if(!matches){cancelTask("The episode or movie changed. I left playback alone.");return}
@@ -1124,7 +1137,7 @@ class MediaNavigationService:AccessibilityService(){
                             AssistantSession.nativePermissionEpoch,AssistantSession.activeThreadId(),now)
                         t.searchObserved=true
                         android.util.Log.i("QuestContinuous","results="+cards.size)
-                        cancelTask("YouTube shows "+cards.size+" playable results. Say which one to play.",MediaEvidence.MATCHING_RESULTS)
+                        cancelTask("Found "+cards.size+(if(cards.size==1)" video." else " videos."),MediaEvidence.MATCHING_RESULTS)
                         return
                     }
                 }
@@ -1169,7 +1182,8 @@ class MediaNavigationService:AccessibilityService(){
                     else nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
                 if(youtube!=null){
                     val state="player changed="+changed+" title="+titlePresent+" pause="+pausedControl+
-                        " hidden="+(youtube.hiddenPlayerReveal()!=null)+" revealed="+t.playerRevealRequested
+                        " hidden="+(youtube.hiddenPlayerReveal()!=null)+" revealed="+t.playerRevealRequested+
+                        " nodes="+nodes.size+" "+youtube.titleState(t.selectedTitle)
                     if(t.playerState!=state){
                         android.util.Log.i("QuestYouTube",state)
                         t.playerState=state

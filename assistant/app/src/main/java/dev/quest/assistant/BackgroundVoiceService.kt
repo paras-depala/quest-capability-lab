@@ -292,7 +292,7 @@ class BackgroundVoiceService : Service() {
         val step=MediaConversation.parse(text)
         val request=session.movieChoice(text)?:MediaRules.parse(text)
         if(step!=null||request!=null){
-            if(!confident||request?.confirmAppName==true){speak("Please repeat that media request.");return}
+            if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Please repeat that media request.");return}
             if(!session.mediaPreauthorized){speak("Enable session media actions in Permissions first.");return}
             trace("media="+(step?.javaClass?.simpleName?:request?.app?.name))
             if(step!=null)session.followMedia(text,step,true,::canListen)
