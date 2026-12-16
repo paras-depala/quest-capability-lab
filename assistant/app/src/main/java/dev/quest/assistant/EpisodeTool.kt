@@ -143,18 +143,26 @@ internal object EpisodeTool {
         else ActionResult("unverified","I couldn't verify playback of "+expected.label+" in Stremio. Stage: "+check.stopAt+".")
     }
 
-    data class Scope(val spoken:Boolean,val receipt:(JSONArray)->ModelTurn)
+    data class Scope(val spoken:Boolean,val clarification:PlaybackClarification?=null,val receipt:(JSONArray)->ModelTurn)
 
     // The generic agent has already sent the first request, checked the call
     // count and validated the call ID. Never offer tools on the receipt turn.
     fun complete(text:String,scope:Scope,first:ModelTurn,item:JSONObject,
                  cancelled:AtomicBoolean,executor:NativeExecutor):AgentAnswer {
+        val youtube=DeviceTools.completedName(item)==YouTubeTool.NAME
         val movie=DeviceTools.completedName(item)==MovieTool.NAME
-        fun blocked()=AgentAnswer(if(movie)"I couldn't verify the requested movie and year. No playback was started."
+        fun blocked()=AgentAnswer(if(youtube)"I couldn't confirm the YouTube video from your request. Which video should I play?"
+            else if(movie)"I couldn't verify the requested movie and year. No playback was started."
             else "I couldn't verify the requested title, season and episode. No playback was started.",false)
         if(cancelled.get())return blocked()
         val input=JSONArray().put(JSONObject().put("role","user").put("content",text))
-        val action=(if(movie)MovieTool.parse(item,text,scope.spoken) else parse(item,text,scope.spoken))?:return blocked()
+        val full=scope.clarification?.combined(text)?:text
+        if(!youtube&&scope.clarification!=null&&Regex("""\b(?:you ?tube|video)\b""").containsMatchIn(MediaRules.normalized(full)))return blocked()
+        val action=when{
+            youtube->YouTubeTool.parse(item,text,scope)
+            movie->MovieTool.parse(item,full,scope.spoken)
+            else->parse(item,full,scope.spoken)
+        }?:return blocked()
         if(cancelled.get())return blocked()
         val actual=executor.execute(action,cancelled)
         val local=AgentAnswer(actual.detail,true,episodeReceipt=false,episodePlaying=actual.status=="observed")

@@ -79,6 +79,8 @@ internal class YouTubeUi(private val nodes: List<Node>) {
             val node = nodes[index]
             if (!node.safe || node.collection || MediaRules.suggestion(node.id)) return@mapNotNull null
             questVideo(index, matchRequest)?.let { return@mapNotNull it }
+            // Never fall through to a title-only match when a creator is required.
+            if(matchRequest.youtube?.creator!=null)return@mapNotNull null
             val title = matchingTitle(matchRequest, node) ?: return@mapNotNull null
             videoAt(index, title, matchRequest)
         }
@@ -89,8 +91,8 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         val card = nodes[index]
         val collection = card.parent?.let { nodes[it] } ?: return null
         if (!collection.collection || resource(collection.id) != questResultGrid) return null
-        val title = card.labels.mapNotNull(::questVideoTitle).distinct().singleOrNull() ?: return null
-        if (!MediaRules.matches(request, title)) return null
+        val (title,channel) = card.labels.mapNotNull(::questVideoTitle).distinct().singleOrNull() ?: return null
+        if (!(request.youtube?.matches(title,channel) ?: MediaRules.matches(request,title)))return null
         val group = branch(index, 18) ?: return null
         if (group.any { nodes[it].collection || nodes[it].editable || nodes[it].password ||
                 isSensitiveResult(nodes[it]) }) return null
@@ -98,13 +100,14 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     }
 
     // Quest's native result tile exposes one title/duration/channel/views/age/Play video description.
-    private fun questVideoTitle(label: String): String? {
+    private fun questVideoTitle(label: String): Pair<String,String>? {
         val parts = label.split(" - ").map(String::trim)
         if (parts.size < 6 || key(parts.last()) != "play video") return null
         val views = parts.lastIndex - 2
         if (!questViews.matches(parts[views]) || !questAge.matches(parts[views + 1])) return null
         val runtime = (1 until views - 1).filter { duration.matches(parts[it]) }.singleOrNull() ?: return null
-        return parts.take(runtime).joinToString(" - ").takeIf { it.isNotBlank() }
+        val title=parts.take(runtime).joinToString(" - ").takeIf { it.isNotBlank() }?:return null
+        return title to parts.subList(runtime+1,views).joinToString(" - ")
     }
 
     private fun videoAt(index: Int, title: String, request: MediaRequest): Video? {

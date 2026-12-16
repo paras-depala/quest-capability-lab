@@ -18,7 +18,7 @@ class NativeAgentTest {
         assertEquals("namespace",ns.getString("type"))
         assertEquals("quest",ns.getString("name"))
         assertEquals(5,ns.getJSONArray("tools").length())
-        assertEquals(10,DeviceTools.definitions(true).getJSONObject(0).getJSONArray("tools").length())
+        assertEquals(11,DeviceTools.definitions(true).getJSONObject(0).getJSONArray("tools").length())
         assertEquals(DeviceAction("find_installed_apps","YouTube"),DeviceTools.parse(call("find_installed_apps","{\"query\":\"YouTube\"}")))
         assertEquals(DeviceAction("launch_installed_app","com.example.video"),DeviceTools.parse(call("launch_installed_app","{\"package\":\"com.example.video\"}")))
         assertNull(DeviceTools.parse(call("launch_installed_app","{\"package\":\"https://example.com\"}")))

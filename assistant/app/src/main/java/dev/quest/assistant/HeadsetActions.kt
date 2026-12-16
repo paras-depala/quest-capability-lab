@@ -120,16 +120,16 @@ internal class LocalActionController(
         if(pending!==r||r.executing)return
         if(!allowed(r)){finish(r,ActionResult("unavailable","Permission ended before execution."));return}
         if(r.action.playback){
-            // Stremio takes foreground on launch. Retain the original panel
+            // The media app takes foreground on launch. Retain the original panel
             // generation until dispatch, then wait for the media service itself.
             r.executing=true
             pending=null
             val previous=dialog;dialog=null;voice.stopFor(previous)
             previous?.setOnCancelListener(null);previous?.setOnDismissListener(null);previous?.dismiss()
-            val started=AssistantSession.startToolEpisode(r.action,r.spokenDecision,r.cancelled,
+            val started=AssistantSession.startToolPlayback(r.action,r.spokenDecision,r.cancelled,
                 {allowed(r)},{!r.result.isDone&&r.permitted()&&!r.cancelled.get()&&SystemClock.elapsedRealtime()<r.deadline}
             ){result->finish(r,result)}
-            if(!started)finish(r,ActionResult("unavailable","Stremio 2D or media navigation is unavailable. Playback was not started."))
+            if(!started)finish(r,ActionResult("unavailable",(if(r.action.name==YouTubeTool.NAME)"YouTube" else "Stremio 2D")+" or media navigation is unavailable. Playback was not started."))
             return
         }
         if(r.action.name=="force_stop_app"){

@@ -17,12 +17,12 @@ internal enum class MediaApp(val title:String,val packages:List<String>,private 
 }
 internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean,
                                  val episode:EpisodeSelection?=null,val stremio2DOnly:Boolean=false,
-                                 val confirmAppName:Boolean=false)
+                                 val confirmAppName:Boolean=false,val youtube:YouTubeTool.Target?=null)
 internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED }
 internal data class MediaOutcome(val detail:String,val evidence:MediaEvidence=MediaEvidence.UNVERIFIED,
                                  val player:PlaybackTarget?=null,val searchObserved:Boolean=false,
                                  val episode:StremioEpisodeCursor?=null,val moviePlaying:Boolean=false){
-    val episodePlaying get()=(episode!=null||moviePlaying) && evidence==MediaEvidence.PLAYER_CONTROL
+    val episodePlaying get()=(episode!=null||moviePlaying||player?.app==MediaApp.YOUTUBE) && evidence==MediaEvidence.PLAYER_CONTROL
 }
 internal data class PlaybackTarget(val app:MediaApp,val packageName:String,val windowId:Int)
 internal enum class PlaybackControl(val title:String,val visibleTitle:String) {
@@ -73,6 +73,9 @@ internal object MediaRules{
         val stremio2D=app==MediaApp.STREMIO&&appName.endsWith("d",ignoreCase=true)
         val raw=(first?.groupValues?.get(2)?:second!!.groupValues[2]).trim()
         val about=if(app==MediaApp.YOUTUBE)topic.matchEntire(raw) else null
+        // A channel or unfinished reference needs interpretation before search.
+        if(app==MediaApp.YOUTUBE&&verb=="play"&&about==null&&
+            Regex("""\b(?:by|from|video|videos|something|that one)\b|['’]s\s""",RegexOption.IGNORE_CASE).containsMatchIn(raw))return null
         val query=(about?.groupValues?.get(1)?:raw).trim().trim('"').trim()
         if(query.length !in 2..160||query.any{it.isISOControl()}||normalized(query).isBlank())return null
         // Do not interpret compound tasks or account/payment commands as media titles.

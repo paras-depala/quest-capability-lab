@@ -63,7 +63,7 @@ class MediaNavigationService:AccessibilityService(){
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
         var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,var playerRevealRequested:Boolean=false,
         var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false,
-        var stremio:StremioAttempt?=null
+        var youtubeCardsLogged:Boolean=false,var stremio:StremioAttempt?=null
     )
     private data class StremioAttempt(
         val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,val check:StremioPlaybackCheck,
@@ -346,6 +346,7 @@ class MediaNavigationService:AccessibilityService(){
         }catch(_:Exception){finishPlayback(p,accepted+"The playback state could not be inspected.")}
     }
     private fun move(t:Task,stage:Stage,detail:String,delay:Long=700L){
+        if(t.request.app==MediaApp.YOUTUBE)android.util.Log.i("QuestYouTube","stage="+stage.name)
         t.stage=stage;t.stageAt=SystemClock.elapsedRealtime();t.waitUntil=t.stageAt+delay
         t.status("Media navigation: "+detail)
     }
@@ -984,6 +985,11 @@ class MediaNavigationService:AccessibilityService(){
             Stage.RESULT->{
                 if(!verifyLinkedSearch(t,nodes,now))return
                 val matches=matchingResults(nodes,t)
+                if(t.request.youtube!=null&&!t.youtubeCardsLogged&&now-t.stageAt>=2000L){
+                    val cards=nodes.count{n->n.labels.any{it.endsWith("play video",true)}}
+                    android.util.Log.i("QuestYouTube","cards="+cards+" matched="+matches.size)
+                    t.youtubeCardsLogged=true
+                }
                 if(matches.isNotEmpty())t.searchObserved=true
                 if(!t.request.play){
                     if(matches.isNotEmpty())cancelTask("Search completed. Matching results are visible in "+t.request.app.title+".",MediaEvidence.MATCHING_RESULTS)

@@ -6,8 +6,9 @@ import org.json.JSONTokener
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The only operations that may be proposed by the model. No arbitrary intents, URLs or code. */
-internal data class DeviceAction(val name:String,val value:String="",val episode:EpisodeNumber?=null,val spoken:Boolean=false,val year:Int?=null){
-    val playback get()=name==EpisodeTool.NAME||name==MovieTool.NAME
+internal data class DeviceAction(val name:String,val value:String="",val episode:EpisodeNumber?=null,val spoken:Boolean=false,val year:Int?=null,
+                                 val creator:String?=null,val exactTitle:Boolean=false){
+    val playback get()=name==EpisodeTool.NAME||name==MovieTool.NAME||name==YouTubeTool.NAME
 }
 
 internal object DeviceTools {
@@ -16,8 +17,9 @@ internal object DeviceTools {
     private val args=mapOf("get_status" to "", "show_message" to "message", "select_avatar" to "avatar",
         "open_website" to "site", "stop_avatar_motion" to "", "find_installed_apps" to "query",
         "launch_installed_app" to "package", "open_app_settings" to "package", "force_stop_app" to "package")
-    fun isAppTool(action:DeviceAction)=action.name in setOf(EpisodeTool.NAME,MovieTool.NAME,"find_installed_apps","launch_installed_app","open_app_settings","force_stop_app")
+    fun isAppTool(action:DeviceAction)=action.name in setOf(EpisodeTool.NAME,MovieTool.NAME,YouTubeTool.NAME,"find_installed_apps","launch_installed_app","open_app_settings","force_stop_app")
     fun valid(action:DeviceAction):Boolean=when(action.name){
+        YouTubeTool.NAME->action.episode==null&&action.year==null&&YouTubeTool.valid(action.value,action.creator)
         MovieTool.NAME->action.episode==null&&MovieTool.validYear(action.year)&&EpisodeTool.validTitle(action.value)
         EpisodeTool.NAME->action.year==null&&EpisodeTool.validTitle(action.value)&&action.episode?.let{it.season in 1..9999&&it.episode in 1..9999}==true
         "get_status","stop_avatar_motion"->action.value.isEmpty()
@@ -34,6 +36,7 @@ internal object DeviceTools {
         DeviceAction(name,value).takeIf{it.name in setOf("show_message","select_avatar","open_website")&&valid(it)}
 
     fun describe(action:DeviceAction):String=when(action.name){
+        YouTubeTool.NAME->"Play "+action.value+(action.creator?.let{" by "+it}?:"")+" on YouTube?"
         MovieTool.NAME->"Play the movie "+action.value+(action.year?.let{" ($it)"}?:"")+" in Stremio 2D?"
         EpisodeTool.NAME->"Play "+action.value+" "+action.episode?.label+" in Stremio 2D?"
         "get_status"->"Read battery percentage, current avatar and its movement setting. No screen or account information."
@@ -69,7 +72,7 @@ internal object DeviceTools {
             .put(tool("open_website","Ask Android to open one of these fixed websites. Does not verify webpage loading. Cannot close other apps.",schema("site",websites.keys.toList())))
             .put(tool("stop_avatar_motion","Set the local avatar movement preference to Stationary.",schema()))
         if(includeApps){
-            functions.put(EpisodeTool.definition()).put(MovieTool.definition())
+            functions.put(EpisodeTool.definition()).put(MovieTool.definition()).put(YouTubeTool.definition())
             functions.put(tool("find_installed_apps","Search the headset's OS-visible installed app launcher entries by specific app name, such as YouTube or StreamYard, or exact package ID. Do not search unrelated applications. Does not reveal running apps, screen or browser tabs. Returns selectable:true only for a unique match.",schema("query")))
                 .put(tool("launch_installed_app","Launch a real installed app using the exact package identifier of a selectable:true match returned by find_installed_apps earlier in THIS request. Never guess a package, choose an ambiguous match, substitute a website or open an app store. Success confirms only that the OS accepted the launcher request.",schema("package")))
                 .put(tool("open_app_settings","Open the system app details/settings for a selectable:true package discovered earlier in THIS request, only when the user explicitly wants app settings or agrees to a manual app-management step. Does NOT close, force stop or change settings.",schema("package")))
@@ -181,7 +184,7 @@ internal object NativeAgent {
                 if(calls.size!=1)return result("Stopped: the model proposed simultaneous device calls. No action in that batch was run.")
                 val call=calls.single()
                 val id=call.optString("call_id")
-                if(DeviceTools.completedName(call) in setOf(EpisodeTool.NAME,MovieTool.NAME)){
+                if(DeviceTools.completedName(call) in setOf(EpisodeTool.NAME,MovieTool.NAME,YouTubeTool.NAME)){
                     val user=initial.optJSONObject(initial.length()-1)
                     val prompt=user?.opt("content") as? String
                     if(episodeScope==null||round!=0||!validId.matches(id)||prompt==null||user?.optString("role")!="user")
@@ -189,6 +192,8 @@ internal object NativeAgent {
                     onStatus("Checking the requested title…")
                     return EpisodeTool.complete(prompt,episodeScope,turn,call,cancelled,executor)
                 }
+                if(episodeScope?.clarification!=null)
+                    return result("I couldn't match that clarification to a playback action. Nothing was opened.")
                 val action=DeviceTools.parse(call)
                 if(!validId.matches(id)||!usedIds.add(id)||action==null)
                     return result("Stopped: a device call was invalid or repeated. No action from that call was run.")
