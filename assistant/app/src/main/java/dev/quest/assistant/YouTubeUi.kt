@@ -11,7 +11,8 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         val enabled: Boolean = true,
         val editable: Boolean = false,
         val password: Boolean = false,
-        val collection: Boolean = false
+        val collection: Boolean = false,
+        val viewClass: String = ""
     ) {
         val safe get() = enabled && !editable && !password && !MediaRules.unsafe(labels.joinToString(" "), id)
     }
@@ -170,8 +171,18 @@ internal class YouTubeUi(private val nodes: List<Node>) {
 
     fun adVisible()=nodes.any{node->node.labels.any{playerAdLabel(it)}}
     // Never infer Skip from a countdown, location, or generic player action.
-    fun skipAd(title:String):Int? {
-        if(!adVisible()||nodes.any{it.editable||it.password||it.collection}||!samePlayer(title))return null
+    fun skipAd(title:String,verifiedWindow:Boolean=false):Int? {
+        if(!adVisible()||nodes.any{it.editable||it.password||it.collection}||!samePlayer(title,verifiedWindow))return null
+        val containers=nodes.indices.filter{resource(nodes[it].id)=="skip_ad_button_container"}
+        if(containers.isNotEmpty()){
+            val i=containers.singleOrNull()?:return null
+            val button=nodes[i]
+            if(!button.safe||!button.clickable||button.labels.any{it.isNotBlank()})return null
+            val labels=children[i].orEmpty()
+            if(labels.size!=2||labels.any{!nodes[it].safe||nodes[it].clickable||!children[it].isNullOrEmpty()})return null
+            val words=labels.flatMap{nodes[it].labels}.map(::key).toSet()
+            return i.takeIf{words==setOf("skip","skip ad")||words==setOf("skip","skip ads")}
+        }
         val exact=setOf("skip ads","skip ad")
         val marked=nodes.any{n->n.labels.any{key(it) in setOf("ad","advertisement","about this ad")||playerAd.matches(key(it))}}
         val choices=nodes.indices.mapNotNull { i->
@@ -187,14 +198,35 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         }
         return choices.distinct().singleOrNull()
     }
-    fun samePlayer(title:String):Boolean {
+    private fun questSurface():Boolean {
+        if(nodes.size<3)return false
+        val root=nodes[0]
+        val sibling=nodes[1]
+        val player=nodes[2]
+        return root.parent==null&&root.viewClass=="android.widget.FrameLayout"&&
+            sibling.parent==0&&sibling.viewClass=="android.view.ViewGroup"&&
+            listOf(root,sibling).all{it.safe&&!it.clickable&&!it.collection&&it.id.isBlank()&&it.labels.all(String::isBlank)}&&
+            player.parent==0&&player.viewClass=="android.view.ViewGroup"&&player.safe&&player.clickable&&!player.collection&&
+            resource(player.id)=="player_ui_container"&&player.labels.map(::key).toSet()==setOf("video player")
+    }
+    fun samePlayer(title:String,verifiedWindow:Boolean=false):Boolean {
         if(title.isBlank())return false
         val fields=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
-        return if(fields.isEmpty())hiddenPlayerReveal()!=null else key(title) in fields
+        if(fields.isNotEmpty())return key(title) in fields
+        return hiddenPlayerReveal()!=null||verifiedWindow&&nodes.size==6&&questSurface()&&
+            nodes[3].parent==2&&resource(nodes[3].id)=="skip_ad_button_container"&&nodes[4].parent==3&&nodes[5].parent==3
     }
-    fun skipState(title:String):String {
+    fun controlShape():String {
+        if(nodes.size !in setOf(3,6))return "other"
+        return nodes.joinToString("_"){n->
+            val type=when(n.viewClass){"android.widget.FrameLayout"->"f";"android.view.ViewGroup"->"v";else->"o"}
+            type+(n.parent?:-1)+(if(n.safe)"s" else "x")+(if(n.clickable)"c" else "")+
+                (if(n.collection)"g" else "")+(if(n.labels.isNotEmpty())"l" else "")+(if(n.id.isNotBlank())"i" else "")
+        }
+    }
+    fun skipState(title:String,verifiedWindow:Boolean):String {
         val labelled=nodes.any{n->n.labels.any{key(it) in setOf("skip","skip ad","skip ads")}}
-        return "skip_label="+labelled+" skip_ready="+(skipAd(title)!=null)
+        return "skip_label="+labelled+" skip_ready="+(skipAd(title,verifiedWindow)!=null)
     }
     fun titleState(title:String):String{
         val labels=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
@@ -222,9 +254,10 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         if (requested || target != "com.google.android.apps.youtube.vr.oculus" || adVisible()) null
         else hiddenPlayerReveal()
 
-    // On Quest the hidden player is a single labelled action inside two empty wrappers.
+    // Quest exposes the empty ViewGroup beside the player or wrapping it.
     fun hiddenPlayerReveal(): Int? {
         if (nodes.size != 3) return null
+        if(questSurface())return 2
         val player = nodes.indices.singleOrNull { index ->
             val node = nodes[index]
             node.safe && node.clickable && !node.collection &&

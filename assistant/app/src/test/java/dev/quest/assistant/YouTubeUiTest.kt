@@ -124,6 +124,23 @@ class YouTubeUiTest {
         assertFalse(YouTubeUi(player + Node(labels = listOf("Ad 1 of 2"))).hasSelectedTitle(title))
     }
 
+    @Test fun questSiblingPlayerAndTwoLabelsShareOneActionOnlyInTheVerifiedWindow(){
+        val player=listOf(Node(viewClass="android.widget.FrameLayout"),Node(parent=0,viewClass="android.view.ViewGroup"),
+            Node(parent=0,id="player_ui_container",labels=listOf("Video player"),clickable=true,viewClass="android.view.ViewGroup"))
+        assertEquals(2,YouTubeUi(player).hiddenPlayerReveal())
+        assertNull(YouTubeUi(player.toMutableList().apply{this[1]=this[1].copy(clickable=true)}).hiddenPlayerReveal())
+        val button=Node(parent=2,id="skip_ad_button_container",clickable=true)
+        val ad=player+button+Node(parent=3,labels=listOf("Skip"))+Node(parent=3,labels=listOf("Skip ad"))
+        assertNull(YouTubeUi(ad).hiddenPlayerReveal())
+        assertNull(YouTubeUi(ad).skipAd(title))
+        assertEquals(3,YouTubeUi(ad).skipAd(title,true))
+        assertEquals(3,YouTubeUi(ad+Node(id="video_title",labels=listOf(title))).skipAd(title))
+        assertNull(YouTubeUi(ad+Node(id="video_title",labels=listOf("another video"))).skipAd(title,true))
+        assertNull(YouTubeUi(ad.toMutableList().apply{this[3]=button.copy(enabled=false)}).skipAd(title,true))
+        assertNull(YouTubeUi(ad.dropLast(1)+Node(parent=3,labels=listOf("Skip in 5"))).skipAd(title,true))
+        assertNull(YouTubeUi(ad+Node(parent=3,labels=listOf("Buy"))).skipAd(title,true))
+    }
+
     @Test fun skipRequiresAnEnabledUnambiguousAdActionOnTheRequestedPlayer() {
         val ad = listOf(Node(id="video_title",labels=listOf(title)),Node(labels=listOf("Ad 1 of 2")))
         val skip = Node(clickable=true,labels=listOf("Skip ads"))
