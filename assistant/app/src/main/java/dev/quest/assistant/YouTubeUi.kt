@@ -87,12 +87,30 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return titles.distinctBy { it.click ?: it.card }
     }
 
+    // Quest groups Shorts under a nested carousel. The visible title is followed
+    // by a localized view count and a dedicated Play short action, without duration.
+    private fun short(index:Int):Video? {
+        val n=nodes[index]
+        if(!n.clickable||!n.safe||n.editable||n.password)return null
+        val path=ancestors(index,7).toList()
+        val grid=path.indexOfFirst{nodes[it].collection&&resource(nodes[it].id)==questResultGrid}
+        if(grid<1||path.take(grid).any{isSensitiveResult(nodes[it])||nodes[it].password||nodes[it].editable})return null
+        val labels=n.labels.filter{it.endsWith(" - Play short",ignoreCase=true)}
+        val description=labels.distinct().singleOrNull()?.dropLast(" - Play short".length)?:return null
+        val comma=description.lastIndexOf(", ")
+        if(comma<1||!questViews.matches(description.substring(comma+2)))return null
+        val title=description.substring(0,comma).trim().takeIf{it.isNotEmpty()}?:return null
+        return Video(title,index,index)
+    }
+
     fun grid():List<Video> = nodes.indices.mapNotNull { index->
         val n=nodes[index]
         if(!n.safe||n.collection||MediaRules.suggestion(n.id))null
-        else questVideo(index,null)?.takeIf{it.click!=null}
+        else questVideo(index,null)?.takeIf{it.click!=null}?:short(index)
     }
     fun searchMatches(query:String):Boolean {
+        val fields=nodes.filter{!it.password&&resource(it.id)=="search_input_field"}
+        if(fields.isNotEmpty()&&fields.none{n->n.labels.any{key(it)==key(query)}})return false
         val terms=key(query).split(" ").filter{it.isNotEmpty()&&it !in setOf("a","the","of","on","and")}
         return terms.isNotEmpty()&&grid().any{v->
             val channel=nodes[v.card].labels.mapNotNull(::questVideoTitle).firstOrNull()?.second.orEmpty()

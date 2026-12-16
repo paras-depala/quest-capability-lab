@@ -1,0 +1,69 @@
+package dev.quest.assistant
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+
+/** User-started, fixed local media actions. Never synthesize a microphone or a voice score. */
+internal object ContinuousChecks {
+    private val ui=Handler(Looper.getMainLooper())
+    private val session=AssistantSession
+    private class Job(val app:MediaApp,val epoch:Long,val thread:String,val started:Long,
+        var index:Int=0,var serial:Long=0)
+    private var job:Job?=null
+    var report=""
+        private set
+    private fun note(value:String){
+        report=value
+        android.util.Log.i("QuestContinuous","check "+value)
+    }
+    private fun end(j:Job,why:String){
+        if(job!==j)return
+        job=null
+        note(j.app.name+" step="+(j.index+1)+" "+why)
+        session.report("Media check "+report)
+    }
+    fun stop(){job?.let{end(it,"stopped")}}
+    fun start(app:MediaApp){
+        if(job!=null||session.busy||!session.mediaPreauthorized||!BackgroundVoiceService.enabled()||
+            !MediaNavigation.available()||app==MediaApp.NETFLIX)return
+        val j=Job(app,session.nativePermissionEpoch,session.activeThreadId(),SystemClock.elapsedRealtime())
+        job=j
+        val text=if(app==MediaApp.YOUTUBE)"Search YouTube for Chinese dragons"
+            else "Play Overlord season one episode one on Stremio 2D"
+        dispatch(j,text)
+    }
+    private fun valid(j:Job)=job===j&&session.nativePermissionEpoch==j.epoch&&session.activeThreadId()==j.thread&&
+        session.mediaPreauthorized&&BackgroundVoiceService.enabled()&&SystemClock.elapsedRealtime()-j.started<480_000L
+    private fun dispatch(j:Job,text:String){
+        if(!valid(j)||session.busy){end(j,"unavailable");return}
+        j.serial=session.replySerial
+        session.resetCheckEvidence()
+        note(j.app.name+" step="+(j.index+1)+" running")
+        if(j.index==0){
+            val request=MediaRules.parse(text)?:return end(j,"unrecognized")
+            session.backgroundMedia(text,request,{valid(j)},false)
+        }else if(!BackgroundVoiceService.runCheckTurn(text))return end(j,"no_background")
+        ui.postDelayed({observe(j)},500L)
+    }
+    private fun observe(j:Job){
+        if(job!==j)return
+        if(!valid(j)){end(j,"expired");return}
+        if(session.busy){ui.postDelayed({observe(j)},500L);return}
+        val expected=if(j.app==MediaApp.YOUTUBE&&j.index<2)MediaEvidence.MATCHING_RESULTS else MediaEvidence.PLAYER_CONTROL
+        if(session.replySerial!=j.serial+1||session.checkEvidence!=expected||
+            MediaNavigation.playbackTarget()?.app!=j.app){end(j,"unverified");return}
+        if(j.index==2){end(j,"observed");return}
+        val token=session.operationToken()
+        note(j.app.name+" step="+(j.index+1)+" observed")
+        ui.postDelayed({
+            if(!valid(j)||session.busy||session.operationToken()!=token||session.replySerial!=j.serial+1||
+                MediaNavigation.playbackTarget()?.app!=j.app){end(j,"changed");return@postDelayed}
+            j.index++
+            val text=if(j.app==MediaApp.YOUTUBE) {
+                if(j.index==1)"Go back and search for Markiplier" else "Select the first video"
+            }else if(j.index==1)"It's buffering" else "Play the next episode"
+            dispatch(j,text)
+        },if(j.app==MediaApp.YOUTUBE)10500L else 6500L)
+    }
+}

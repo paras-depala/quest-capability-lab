@@ -103,6 +103,7 @@ internal class VoiceNavigation(private val activity:Activity,
         val stopOnly=interruptOnly()
         val playing=playback()
         val talkOver=playing&&!stopOnly&&!modal
+        val nearby=!playing&&!modal&&BackgroundVoiceService.enabled()&&ContinuousVoice.playing(activity)
         BackgroundVoiceService.yieldAudio()
         fun valid()=generation==ticket&&resumed&&owner===this@VoiceNavigation&&permitted()&&
             (!timedOut()||stopOnly)&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing
@@ -115,11 +116,13 @@ internal class VoiceNavigation(private val activity:Activity,
             result={value->
                 if(valid()){
                     val echo=talkOver&&value!=null&&AbortWords.recognized(value)==null&&VoiceTurnRouter.echo(value.text,spokenText())
-                    val route=VoiceTurnRouter.route(if(echo)null else value,modal,busy(),canConverse(),stopOnly||playing&&!talkOver)
+                    val filtered=nearby&&value!=null&&AbortWords.recognized(value)==null&&
+                        !ContinuousVoice.accept(value,true,AssistantSession.awaitingPlaybackDetail(value.text),"")
+                    val route=VoiceTurnRouter.route(if(echo||filtered)null else value,modal,busy(),canConverse(),stopOnly||playing&&!talkOver)
                     val cut=talkOver&&holding&&route !is VoiceTurn.Ignored
                     if(cut)holding=false // Do not restart audio just before cancelling it.
                     halt();nextAt=SystemClock.elapsedRealtime()+180L
-                    if(talkOver&&!cut)return@QuietSpeechCapture
+                    if(filtered||talkOver&&!cut)return@QuietSpeechCapture
                     if(value!=null){
                         val pct=(value.confidence*100).toInt().coerceIn(0,100)
                         report("Heard: "+value.text.take(160)+" (recognition score "+pct+"%)")
@@ -141,7 +144,7 @@ internal class VoiceNavigation(private val activity:Activity,
             },
             failure={message->if(generation==ticket){halt();unavailable=true;status("Voice Mode unavailable");report(message)}},
             stage={message->if(valid())status(message)},
-            level={rms,threshold->if(valid())audioLevel(rms,threshold)},interruptOnly=stopOnly||playing&&!talkOver,playback=playing,
+            level={rms,threshold->if(valid())audioLevel(rms,threshold)},interruptOnly=stopOnly||playing&&!talkOver,playback=playing,mediaNearby=nearby,
             onHold=if(talkOver)({value->if(valid())hold(value)})else null)
         recognizer=capture
         capture.start()

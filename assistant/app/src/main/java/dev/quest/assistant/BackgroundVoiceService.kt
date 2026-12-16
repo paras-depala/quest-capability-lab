@@ -20,7 +20,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 
-/** Session-only, local voice while the panel gives up its focused microphone slot. */
+/** Explicit session. The panel and background service share one microphone. */
 class BackgroundVoiceService : Service() {
     companion object {
         private const val CHANNEL = "background_voice"
@@ -56,6 +56,20 @@ class BackgroundVoiceService : Service() {
             context.stopService(Intent(context, BackgroundVoiceService::class.java))
         }
 
+        internal fun runCheckTurn(text:String):Boolean{
+            val service=running?:return false
+            if(!service.canListen()||service.speaking||service.pendingApproval!=null||AssistantSession.busy||
+                !AssistantSession.mediaPreauthorized)return false
+            // Only fixed, local media follow-ups from the visible Checks page.
+            val step=MediaConversation.parse(text)
+            val request=MediaRules.parse(text)
+            if(step==null&&request?.episode!=EpisodeSelection.Next)return false
+            service.stopCapture()
+            if(step!=null)AssistantSession.followMedia(text,step,false,service::canListen)
+            else AssistantSession.backgroundMedia(text,requireNotNull(request),service::canListen,false)
+            return true
+        }
+
         internal fun yieldAudio() { running?.yieldToPanel() }
     }
 
@@ -71,7 +85,7 @@ class BackgroundVoiceService : Service() {
     private var lastSpoken = ""
     private var echoUntil = 0L
     private var held = false
-    private fun mediaPlaying()=getSystemService(android.media.AudioManager::class.java).isMusicActive
+    private fun mediaPlaying()=ContinuousVoice.playing(this)
     private fun trace(event:String)=android.util.Log.i("QuestContinuous",event)
     private var captureApproval: PlaybackApproval? = null
     private var pendingApproval: PlaybackApproval? = null
@@ -274,6 +288,7 @@ class BackgroundVoiceService : Service() {
 
     private fun route(text:String,confident:Boolean){
         if(text.isBlank()||!canListen()||session.busy)return
+        ContinuousChecks.stop()
         val step=MediaConversation.parse(text)
         val request=session.movieChoice(text)?:MediaRules.parse(text)
         if(step!=null||request!=null){
@@ -298,6 +313,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun handle(command: BackgroundVoiceWindow.Command) {
+        ContinuousChecks.stop()
         when (command) {
             BackgroundVoiceWindow.Command.WAKE -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.WAKE)

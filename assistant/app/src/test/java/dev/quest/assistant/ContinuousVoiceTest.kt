@@ -50,6 +50,18 @@ class ContinuousVoiceTest {
         assertEquals(MediaConversation.Faster(),MediaConversation.parse("It's still buffering"))
         assertEquals(MediaConversation.Faster(1080),MediaConversation.parse("Drop to 1080p"))
     }
+    @Test fun questShortsAreOnlySelectableInTheRealResultsGrid(){
+        val grid=YouTubeUi.Node(collection=true,id="results_recycler_view")
+        val heading=YouTubeUi.Node(id="search_input_field",labels=listOf("green dragons"),editable=true)
+        val short=YouTubeUi.Node(parent=2,clickable=true,labels=listOf("The Green Dragon, 4.6 thousand views - Play short"))
+        val rows=listOf(grid,heading,YouTubeUi.Node(parent=0),short,
+            short.copy(labels=listOf("Sponsored Green Dragon, 4.6 thousand views - Play short")),
+            short.copy(parent=null),short.copy(labels=listOf("Green Dragon - Play short")))
+        assertEquals(3,YouTubeUi(rows).grid().single().card)
+        assertTrue(YouTubeUi(rows).searchMatches("green dragons"))
+        assertFalse(YouTubeUi(rows).searchMatches("red dragons"))
+        assertFalse(YouTubeUi(rows).searchMatches("dragon"))
+    }
     @Test fun ambiguousAndMissingTitlesNeverClick(){
         val titles=listOf("Space travel","Space station","Ocean")
         assertNull(MediaConversation.choose(titles,MediaConversation.Pick(title="space")))

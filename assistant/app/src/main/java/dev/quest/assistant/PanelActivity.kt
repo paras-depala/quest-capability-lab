@@ -860,7 +860,7 @@ class PanelActivity : Activity() {
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Skip confirmations for media and ordinary device actions this session",!session.nativeConfirmEach,"Skip action confirmation")
-        content.addView(label("Voice Mode uses the local English speech model. Nearby speech can be interpreted as a prompt. While working or speaking, only Stop or Abort is accepted. Voice decisions are not speaker authentication. Without Allow all, force-stop requires individual approval. Allow all and skip-action consent are never remembered.",13f,soft))
+        content.addView(label("Voice Mode uses the local English speech model. Nearby speech can be interpreted as a prompt. Say Stop to interrupt a task or Stop listening to end Voice Mode. Voice decisions are not speaker authentication. Without Allow all, force-stop requires individual approval. Allow all and skip-action consent are never remembered.",13f,soft))
         val capabilities=listOf(voice,native,apps,room,shell,skipAction)
         var saved=BooleanArray(capabilities.size)
         var savedConfirm=true
@@ -942,6 +942,18 @@ class PanelActivity : Activity() {
                 }
             }
         }.apply{contentDescription="Run automatic checks"}
+        fun followCheck(title:String,app:MediaApp)=action(title){
+            if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&!session.busy&&
+                session.mediaPreauthorized&&BackgroundVoiceService.enabled()&&
+                submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
+                stopReplySpeech()
+                dialog.dismiss()
+                ContinuousChecks.start(app)
+            }
+        }
+        val checkHint=label("These checks use fixed requests without speech. YouTube searches twice and plays the first video. Stremio plays Overlord S1E1, changes stream, then plays the next episode. Say Stop to cancel. "+ContinuousChecks.report,14f,soft)
+        val checkYouTube=followCheck("Check YouTube follow-ups",MediaApp.YOUTUBE)
+        val checkStremio=followCheck("Check stream recovery",MediaApp.STREMIO)
         val scanDetail=label("Open Stremio screens and save an inventory of the controls Android exposes.",14f)
         val discoverStremio=action("Discover Stremio actions"){
             if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&
@@ -966,7 +978,7 @@ class PanelActivity : Activity() {
         }
         val stop=action("Stop checks or discovery"){stopEverything()}.apply{contentDescription="Stop automatic checks"}
         val report=label("")
-        listOf(instructions,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
+        listOf(instructions,setupDetail,appInfo,accessibility,start,checkHint,checkYouTube,checkStremio,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
             .forEach{content.addView(it)}
         refreshAcceptanceDialog={
             val running=HeadsetAcceptance.media.running()||session.stremioDiscoveryRunning
@@ -983,6 +995,7 @@ class PanelActivity : Activity() {
             appInfo.visibility=setupDetail.visibility
             accessibility.visibility=setupDetail.visibility
             start.visibility=instructions.visibility
+            for(item in listOf(checkHint,checkYouTube,checkStremio))item.visibility=if(!running&&!waiting&&session.mediaPreauthorized&&BackgroundVoiceService.enabled()&&state==MediaAccessState.CONNECTED)View.VISIBLE else View.GONE
             start.text=if(guide&&session.nativeToolsAllowed&&session.installedAppsAllowed)"Set up and run checks" else "Run automatic checks"
             start.isEnabled=!session.busy
             discoverStremio.visibility=if(state==MediaAccessState.CONNECTED&&!running&&!waiting)View.VISIBLE else View.GONE

@@ -653,6 +653,9 @@ internal object AssistantSession {
 
     private class RecentStream(val destination:StremioDestination,val player:PlaybackTarget,
         val tried:Set<String>,val epoch:Long,val thread:String,val revision:Long)
+    var checkEvidence=MediaEvidence.UNVERIFIED
+        private set
+    fun resetCheckEvidence(){checkEvidence=MediaEvidence.UNVERIFIED}
     private var recentStream:RecentStream?=null
     private var closeToken:AtomicBoolean?=null
 
@@ -979,6 +982,10 @@ internal object AssistantSession {
         val started=MediaNavigation.start(request,target.packageName,permitted,{detail->
             if(attempt==operation)notice(detail)
         }){result->
+            if(permitted()){
+                checkEvidence=result.evidence
+                android.util.Log.i("QuestContinuous","result="+result.evidence.name)
+            }
             if(permitted()&&destination!=null&&result.player!=null&&result.episodePlaying){
                 val key=destination.choice?.key.orEmpty()
                 val tried=if(key.isEmpty())emptySet() else request.recovery?.excluded.orEmpty()+key
@@ -1173,6 +1180,7 @@ internal object AssistantSession {
         return true
     }
     fun cancel(){
+        ContinuousChecks.stop()
         playbackQuestion=null
         movieFollowUp=null
         closeToken?.let{it.set(true);closeToken=null;busy=false;operation++}

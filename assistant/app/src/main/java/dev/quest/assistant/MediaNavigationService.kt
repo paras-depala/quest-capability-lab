@@ -373,7 +373,9 @@ class MediaNavigationService:AccessibilityService(){
             if(node.packageName?.toString()!=target||!node.isVisibleToUser)continue
             // Password fields are detected but their text is never read.
             val password=node.isPassword
-            val text=if(password||node.isEditable&&!node.isFocused)"" else node.text?.toString().orEmpty().take(240)
+            val searchField=target=="com.google.android.apps.youtube.vr.oculus"&&
+                task?.stage==Stage.RESULT&&node.viewIdResourceName?.endsWith("/search_input_field")==true
+            val text=if(password||node.isEditable&&!node.isFocused&&!searchField)"" else node.text?.toString().orEmpty().take(240)
             val description=if(password)"" else node.contentDescription?.toString().orEmpty().take(240)
             val hint=if(password)"" else node.hintText?.toString().orEmpty().take(160)
             val index=result.size
@@ -1133,7 +1135,7 @@ class MediaNavigationService:AccessibilityService(){
                 }
                 if(matches.isNotEmpty())t.searchObserved=true
                 if(!t.request.play){
-                    if(matches.isNotEmpty())cancelTask("Search completed. Matching results are visible in "+t.request.app.title+".",MediaEvidence.MATCHING_RESULTS)
+                    if(matches.isNotEmpty()&&(t.request.app!=MediaApp.YOUTUBE||youtubeUi(nodes).grid().isEmpty()))cancelTask("Search completed. Matching results are visible in "+t.request.app.title+".",MediaEvidence.MATCHING_RESULTS)
                     else if(now-t.stageAt>15_000L)cancelTask(if(t.linkedQueryObserved)
                         "Stremio opened Search with the requested query. No exact title match could be verified."
                     else "Search was submitted; matching results could not be independently verified.")

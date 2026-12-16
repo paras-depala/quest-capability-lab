@@ -117,9 +117,12 @@ internal object StremioBackground {
             val ids=candidates.keys.toList()
             val normal=StremioEpisodeRules.compareStreams(all.map { it.rank })
             val winner=if(recovery==null)normal.winner ?: return Result(if (all.isEmpty()) "empty" else "ambiguous")
-                else recovery.select(all.indices.map{StreamRecovery.Option(ids[it],all[it].rank,all[it].bytes)}
-                    .mapIndexed{index,o->if(all[index].payload==null)StreamRecovery.Option(o.id,o.rank.copy(seeds=0),o.bytes) else o})
-                    ?:return Result("no-alternative")
+                else {
+                    val usable=all.indices.filter{all[it].payload!=null}
+                    val selected=recovery.select(usable.map{StreamRecovery.Option(ids[it],all[it].rank,all[it].bytes)})
+                        ?:return Result("no-alternative")
+                    usable[selected]
+                }
             val comparison=if(recovery==null)normal else StremioEpisodeRules.compareStreams(listOf(all[winner].rank))
             val best = all[winner]
             return Result("ranked", Choice(player(best.payload ?: return Result("unsupported"), best.host, series, video), best.rank, comparison, all.size,ids[winner]))
