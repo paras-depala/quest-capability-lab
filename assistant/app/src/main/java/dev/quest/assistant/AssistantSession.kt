@@ -966,7 +966,7 @@ internal object AssistantSession {
                     if(thread.optString("title")=="New conversation")thread.put("title",titleFor(rows))
                     var storageWarning=""
                     if(retainHistory)try{saveThreads()}catch(_:Exception){storageWarning=" History could not be saved."}
-                    notice((if(cancelled.get())"Stopped. Actual device results retained." else if(result.episodeReceipt==true)"ChatGPT received the local episode result." else if(result.episodeReceipt==false)"Local episode result. No model follow-up confirmed." else if(directClose!=null)"Local app-control request finished." else if(useNative)"Native agent finished using the selected ChatGPT plan connection." else "Completed using the selected ChatGPT plan connection.")+storageWarning)
+                    notice((if(cancelled.get())"Stopped. Actual device results retained." else if(result.episodeReceipt==true)"ChatGPT received the local playback result." else if(result.episodeReceipt==false)"Local playback result. No model follow-up confirmed." else if(directClose!=null)"Local app-control request finished." else if(useNative)"Native agent finished using the selected ChatGPT plan connection." else "Completed using the selected ChatGPT plan connection.")+storageWarning)
                 }
             }catch(e:Exception){ui.post{if(attempt==operation){busy=false;stop=null;draftAnswer="";pendingPrompt="";notice(if(cancelled.get())"Cancelled. Draft retained in the composer." else error(e)+" Draft retained in the composer.")}}}
         }
@@ -983,7 +983,7 @@ internal object AssistantSession {
         auth?.cancel()
         stop?.set(true);client.cancelResponse()
         if(busy)notice("Stopping current operation…")
-        else if(lookupWasRunning)notice("Stremio episode lookup cancelled.")
+        else if(lookupWasRunning)notice("Stremio lookup cancelled.")
         else if(waiting)notice("Automatic checks cancelled.")
     }
 }

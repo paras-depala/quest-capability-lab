@@ -14,7 +14,7 @@ STREMIO = "com.stremio.twod"
 PANEL = ASSISTANT + "/.PanelActivity"
 REPORT = "files/stremio-playback-check.json"
 JOBS = ("preflight", "panel-readiness", "session-media-setup", "exact",
-        "earliest-unwatched", "next", "next-season")
+        "earliest-unwatched", "next", "next-season", "movie")
 COMPOSER = {"class": "android.widget.EditText", "content-desc": "Message"}
 NUMBER_FIELDS = (
     "episode_season", "episode_number", "maximum_rankable_streams_seen",
@@ -27,7 +27,7 @@ NUMBER_FIELDS = (
     "ties_at_highest_reported_seed_count", "player_reveals", "player_samples", "player_hidden_samples", "player_max_nodes",
 )
 FLAG_FIELDS = (
-    "spoken_request", "spoken_approval", "model_episode_tool",
+    "spoken_request", "spoken_approval", "model_episode_tool", "movie_confirmed", "model_movie_tool",
     "active_window_seen", "episode_confirmed", "stream_container_seen",
     "quality_seen", "seed_counts_seen", "unique_ranked_stream_seen",
     "stream_click_attempted", "stream_click_accepted", "player_controls_seen",
@@ -39,7 +39,9 @@ STAGES = {
     "media-service-unavailable", "launch-player", "launch-episode", "waiting-for-stremio-window",
     "resolve-watch-order", "confirm-episode", "choose-stream", "scan-streams",
     "scroll-streams-forward", "scroll-streams-backward", "select-stream",
-    "verify-playback", "playback-observed",
+    "verify-playback", "playback-observed", "movie-stream-ambiguous", "movie-stream-unavailable",
+    "movie-stream-not-connected", "movie-stream-empty", "movie-stream-inconsistent", "movie-stream-invalid",
+    "movie-stream-incomplete", "movie-stream-cancelled", "movie-stream-unsupported",
 }
 SCAN_ISSUES = {
     "rank-unresolved", "duplicate-winner", "changed-winner", "list-changed", "winner-missing",
@@ -416,7 +418,13 @@ def check_result(report, job, version, episode, rank, require_spoken=False):
             return "spoken-request-unverified"
         if report.get("spoken_approval") is not True:
             return "spoken-approval-unverified"
-    if report.get("episode_confirmed") is not True:
+    if job == "movie":
+        if report.get("movie_confirmed") is not True:
+            return report.get("last_stage") if report.get("last_stage") in STAGES else "confirm-movie"
+        if (report.get("stream_scan") != "background" or report.get("player_clock_advanced") is not True
+                or report.get("last_stage") != "playback-observed"):
+            return "verify-playback"
+    elif report.get("episode_confirmed") is not True:
         return report.get("last_stage") if report.get("last_stage") in STAGES else "confirm-episode"
     if (report.get("episode_season"), report.get("episode_number")) != episode:
         return "unexpected-episode"
@@ -462,7 +470,9 @@ def main():
                         help="Run without an independent expected rank and preserve the failure stage.")
     parser.add_argument("--series")
     parser.add_argument("--wording", choices=WORDINGS, help="Fixed exact-episode composer wording.")
-    parser.add_argument("--expect-route", choices=("local", "model"), help="Verify the episode route in a fresh report.")
+    parser.add_argument("--expect-route", choices=("local", "model"), help="Verify the playback route in a fresh report.")
+    parser.add_argument("--movie-title", help="Permitted film fixture. Letters, digits and spaces only.")
+    parser.add_argument("--year", type=int)
     parser.add_argument("--expect-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
     parser.add_argument("--previous-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
     parser.add_argument("--expect-rank", nargs=2, type=int, metavar=("RESOLUTION", "SEEDS"))
@@ -473,15 +483,22 @@ def main():
             and re.fullmatch(r"[0-9a-fA-F]{64}", args.apk_sha256)):
         parser.error("Use an exact USB serial, app version and CI APK SHA-256.")
     valid_rank = args.expect_rank and args.expect_rank[0] > 0 and args.expect_rank[1] >= 0
-    if playback_job and not (args.permitted_fixture and args.expect_episode and min(args.expect_episode) > 0
+    if args.job == "movie":
+        if not re.fullmatch(r"[A-Za-z0-9]+(?: [A-Za-z0-9]+)*", args.movie_title or "") or len(args.movie_title) > 120:
+            parser.error("Supply the permitted --movie-title in letters, digits and spaces.")
+        if args.year is not None and not 1888 <= args.year <= 2100:
+            parser.error("Supply a valid movie year.")
+        if args.expect_episode or args.series or args.approve_named_playback or args.observe:
+            parser.error("Use the movie composer job only with a pre-authorized session.")
+    if playback_job and not (args.permitted_fixture and (args.job == "movie" or args.expect_episode and min(args.expect_episode) > 0)
                              and (valid_rank or args.diagnose and args.expect_rank is None)):
         parser.error("Playback jobs require an operator-approved fixture and expected episode and rank.")
     if args.job == "session-media-setup" and not args.approve_app_session_media:
         parser.error("Session setup requires the user's explicit consent for native tools and installed-app access.")
     if args.wording and (args.job != "exact" or args.observe):
         parser.error("A fixed wording requires an exact composer job.")
-    if args.expect_route and args.job != "exact":
-        parser.error("Episode route checks require an exact episode job.")
+    if args.expect_route and args.job not in ("exact", "movie"):
+        parser.error("Route checks require an exact episode or movie job.")
     if args.require_spoken and not (playback_job and args.observe):
         parser.error("Spoken decision checks require --observe and a playback job.")
     if args.approve_named_playback and (not playback_job or args.observe):
@@ -520,7 +537,13 @@ def main():
                 or [prior.get("episode_season"), prior.get("episode_number")] != args.previous_episode
             ):
                 raise Blocked("previous-episode-unverified")
-            if args.job == "exact":
+            if args.job == "movie":
+                if STREMIO in quest.call("shell", "ps", "-A", "-o", "NAME", stage="player-idle").split():
+                    raise Blocked("player-already-running")
+                prefix = "I wanna watch " if args.expect_route == "model" else "Play the movie "
+                phrase = prefix + args.movie_title + (f" {args.year}" if args.year else "")
+                summary = None
+            elif args.job == "exact":
                 season, episode = args.expect_episode
                 phrase = exact_phrase(args.wording or "standard", args.series, season, episode)
                 if not args.observe:
@@ -547,11 +570,12 @@ def main():
                     evidence.update(redacted(report))
                     pending = "request-did-not-finish"
                     if report.get("finished") is True:
-                        episode = tuple(args.expect_episode)
+                        episode = tuple(args.expect_episode or (None, None))
                         rank = tuple(args.expect_rank) if args.expect_rank else None
                         failed = check_result(report, args.job, args.version, episode, rank, args.require_spoken)
-                        if args.expect_route and report.get("model_episode_tool") is not (args.expect_route == "model"):
-                            failed = failed or "episode-route-unverified"
+                        route = "model_movie_tool" if args.job == "movie" else "model_episode_tool"
+                        if args.expect_route and report.get(route) is not (args.expect_route == "model"):
+                            failed = failed or ("movie-route-unverified" if args.job == "movie" else "episode-route-unverified")
                         if (report.get("stream_click_accepted") is True or report.get("direct_dispatched") is True) and (
                                 report.get("episode_season"), report.get("episode_number")) == episode:
                             try:
@@ -561,7 +585,18 @@ def main():
                                 evidence["android_playing_session_verified"] = False
                             # A PLAYING session can be stale during buffering. Always
                             # corroborate it with concurrent audio and moving frames.
-                            evidence["independent_audio_video"] = quest.independent_player(evidence)
+                            try:
+                                evidence["independent_audio_video"] = quest.independent_player(evidence)
+                            finally:
+                                if (args.job == "movie" and report.get("request_kind") == "movie"
+                                        and report.get("assistant_version") == args.version
+                                        and report.get("stremio_package") == STREMIO
+                                        and report.get("spoken_request") is False and report.get("direct_dispatched") is True
+                                        and quest.read_report().get("attempt") == report.get("attempt")):
+                                    quest.call("shell", "am", "force-stop", STREMIO, stage="close-test-player")
+                                    if STREMIO in quest.call("shell", "ps", "-A", "-o", "NAME", stage="player-exit").split():
+                                        raise Blocked("close-test-player")
+                                    evidence["test_player_closed"] = True
                             if not evidence["independent_audio_video"]:
                                 failed = failed or "device-playback-unverified"
                         if failed:

@@ -27,7 +27,7 @@ internal object MovieTool {
         val p=MediaRules.normalized(text).removeSuffix(" please").replace(suffix,"")
         val raw=local.matchEntire(p)?.groupValues?.get(1)?:return null
         val match=release.findAll(raw).singleOrNull()
-        val year=match?.groupValues?.get(1)?.toIntOrNull()?.takeIf{validYear(it)&&raw!=it}
+        val year=match?.groupValues?.get(1)?.toIntOrNull()?.takeIf{validYear(it)&&raw!=it.toString()}
         val title=if(year==null)raw else raw.removeRange(requireNotNull(match).range).trim()
         if(!matches(text,title,year))return null
         return MediaRequest(MediaApp.STREMIO,title,true,false,EpisodeSelection.Movie(year),stremio2DOnly=true)

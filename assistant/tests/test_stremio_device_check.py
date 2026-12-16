@@ -40,6 +40,21 @@ class StremioDeviceReportTest(unittest.TestCase):
     def result(self, **change):
         return check.check_result({**self.report, **change}, "next-season", "0.12.13", (2, 1), (2160, 48))
 
+    def test_movie_requires_matching_player_clock_without_episode(self):
+        report = dict(request_kind="movie", assistant_version="0.12.39", stremio_package=check.STREMIO,
+                      movie_confirmed=True, player_clock_advanced=True, playback_observed=True,
+                      stream_scan="background", direct_dispatched=True, background_lookup="ranked",
+                      unique_ranked_stream_seen=True, stream_scrolls_attempted=0, stream_click_attempted=False,
+                      active_window_seen=True, selected_resolution=1080, selected_seed_count=5,
+                      last_stage="playback-observed")
+        def result(**changes):
+            return check.check_result({**report, **changes}, "movie", "0.12.39", (None, None), (1080, 5))
+        self.assertIsNone(result())
+        self.assertEqual("verify-playback", result(player_clock_advanced=False))
+        self.assertEqual("unexpected-episode", result(episode_season=1))
+        self.assertEqual("catalogue-ambiguous", result(movie_confirmed=False, last_stage="catalogue-ambiguous"))
+        self.assertNotIn("title", check.redacted({**report, "title": "private"}))
+
     def test_season_transition_must_match_expected_episode_and_rank(self):
         self.assertIsNone(self.result())
         self.assertEqual("unexpected-episode", self.result(episode_season=1))
