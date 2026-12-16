@@ -119,7 +119,7 @@ internal class LocalActionController(
     private fun perform(r:Request){
         if(pending!==r||r.executing)return
         if(!allowed(r)){finish(r,ActionResult("unavailable","Permission ended before execution."));return}
-        if(r.action.name==EpisodeTool.NAME){
+        if(r.action.playback){
             // Stremio takes foreground on launch. Retain the original panel
             // generation until dispatch, then wait for the media service itself.
             r.executing=true
@@ -170,12 +170,12 @@ internal class LocalActionController(
         dialog=d
         d.setOnDismissListener{if(pending===r)finish(r,ActionResult("denied","Approval was closed."))}
         try{voice.show(d,description,{pending===r&&allowed(r)},{r.cancelled.set(true);AssistantSession.cancel();finish(r,ActionResult("cancelled","Stopped by voice."))},
-            speakFirst=r.action.name==EpisodeTool.NAME,markSpoken={r.spokenDecision=true})}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
+            speakFirst=r.action.playback,markSpoken={r.spokenDecision=true})}catch(_:Exception){finish(r,ActionResult("unavailable","Could not show local approval."))}
     }
     private fun awaitAction(action:DeviceAction,g:Long,confirm:Boolean,permitted:()->Boolean,appScope:AppActionScope?,cancelled:AtomicBoolean,allowForceStop:Boolean,preauthorized:Boolean):ActionResult {
         check(Looper.myLooper()!=Looper.getMainLooper())
         if(!DeviceTools.valid(action)||cancelled.get())return ActionResult("cancelled","Action not started.")
-        val timeout=if(action.name==EpisodeTool.NAME)300_000L else 90_000L
+        val timeout=if(action.playback)300_000L else 90_000L
         val r=Request(action,g,confirm,permitted,appScope,cancelled,SystemClock.elapsedRealtime()+timeout,CompletableFuture(),allowForceStop,preauthorized)
         ui.post{present(r)}
         var stopPosted=false

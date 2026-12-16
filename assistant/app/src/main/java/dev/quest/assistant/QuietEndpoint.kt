@@ -26,6 +26,7 @@ internal class QuietEndpoint(val silenceFrames:Int=SILENT_FRAMES,private val min
     private var quiet=0
     private var frames=0
     private var paused=false
+    val sustained get()=active && voicedCount>=7
     var completedSilence=0
         private set
     val previewDue get()=adaptive && quiet==PREVIEW_AT && voicedCount>=minVoicedFrames && frames<=500

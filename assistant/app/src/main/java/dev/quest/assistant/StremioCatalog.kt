@@ -1,5 +1,6 @@
 package dev.quest.assistant
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URL
 import java.net.URLEncoder
@@ -14,6 +15,37 @@ internal object StremioCatalog {
         data object Missing : Match
         data object Ambiguous : Match
         data object Unavailable : Match
+    }
+
+    fun movie(title:String,year:Int?,cancelled:()->Boolean):Match {
+        if(!EpisodeTool.validTitle(title)||!MovieTool.validYear(year))return Match.Missing
+        if(cancelled())return Match.Unavailable
+        val query=URLEncoder.encode(title,StandardCharsets.UTF_8).replace("+","%20")
+        return try {
+            val rows=fetch("/catalog/movie/top/search=$query.json").getJSONArray("metas")
+            resolveMovie(title,year,rows,cancelled){id->fetch("/meta/movie/$id.json")}
+        }catch(_:Exception){Match.Unavailable}
+    }
+
+    internal fun resolveMovie(title:String,year:Int?,rows:JSONArray,cancelled:()->Boolean,
+                              fetchMeta:(String)->JSONObject):Match {
+        if(rows.length()>500||cancelled())return Match.Unavailable
+        fun exact(row:JSONObject)=row.optString("type")=="movie" &&
+            MediaRules.normalized(row.optString("name"))==MediaRules.normalized(title)
+        fun release(row:JSONObject)=row.optString("releaseInfo").toIntOrNull()?:row.optString("year").toIntOrNull()
+        val ids=(0 until rows.length()).mapNotNull{i->
+            val row=rows.optJSONObject(i)?:return@mapNotNull null
+            row.optString("id").takeIf{StremioEpisodeRules.validId(it)&&exact(row)&&(year==null||release(row)==year)}
+        }.distinct()
+        val id=ids.singleOrNull()?:return if(ids.isEmpty())Match.Missing else Match.Ambiguous
+        if(cancelled())return Match.Unavailable
+        val row=fetchMeta(id).optJSONObject("meta")?:return Match.Unavailable
+        if(row.optString("id")!=id||!exact(row))return Match.Unavailable
+        val released=release(row)?:return Match.Unavailable
+        if(year!=null&&year!=released)return Match.Unavailable
+        val date=runCatching{Instant.parse(row.optString("released"))}.getOrNull()
+        if(released>java.time.Year.now().value||date!=null&&date>Instant.now())return Match.Missing
+        return Match.Found(StremioSeries(id,row.getString("name"),emptyList(),released))
     }
 
     fun find(title: String, episode: EpisodeNumber?, cancelled: () -> Boolean): Match {
@@ -82,7 +114,7 @@ internal object StremioCatalog {
     private const val LIVE = "https://cinemeta-live.strem.io"
 
     internal fun liveMetadataRedirect(path: String, location: String?): Boolean =
-        path.matches(Regex("""/meta/series/tt[0-9]{6,12}\.json""")) && location == LIVE + path
+        path.matches(Regex("""/meta/(?:series|movie)/tt[0-9]{6,12}\.json""")) && location == LIVE + path
 
     private fun fetch(path: String, origin: String = CATALOGUE): JSONObject {
         val connection = URL(origin + path).openConnection() as HttpsURLConnection

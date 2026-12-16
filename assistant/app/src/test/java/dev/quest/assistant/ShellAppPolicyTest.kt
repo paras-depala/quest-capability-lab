@@ -16,8 +16,8 @@ class ShellAppPolicyTest{
     }
     @Test fun forceStopOnlyAdvertisedWithBothPermissions(){
         assertEquals(5,DeviceTools.definitions(false,true).getJSONObject(0).getJSONArray("tools").length())
-        assertEquals(9,DeviceTools.definitions(true,false).getJSONObject(0).getJSONArray("tools").length())
-        assertEquals(10,DeviceTools.definitions(true,true).getJSONObject(0).getJSONArray("tools").length())
+        assertEquals(10,DeviceTools.definitions(true,false).getJSONObject(0).getJSONArray("tools").length())
+        assertEquals(11,DeviceTools.definitions(true,true).getJSONObject(0).getJSONArray("tools").length())
         assertNull(DeviceTools.bridgeAction("force_stop_app","com.example.stremio"))
     }
 }

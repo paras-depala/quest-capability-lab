@@ -26,7 +26,7 @@ internal object StremioImport {
         return (0 until array.length()).map { requireNotNull(StremioBackground.manifest(array.getString(it))) }
     }
 
-    fun lookup(context: Context, series: String, episode: EpisodeNumber, stop: () -> Boolean): StremioBackground.Result {
+    fun lookup(context: Context, series: String, episode: EpisodeNumber?, stop: () -> Boolean): StremioBackground.Result {
         val deadline = System.nanoTime() + 18_000_000_000L
         val cancelled = { stop() || System.nanoTime() >= deadline }
         return try {

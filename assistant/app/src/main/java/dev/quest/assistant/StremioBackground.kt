@@ -63,17 +63,18 @@ internal object StremioBackground {
     class Result(val status: String, val choice: Choice? = null)
     private class Candidate(val payload: JSONObject?, val rank: StremioEpisodeRules.StreamRank, val host: String = "")
 
-    fun resolve(links: List<String>, series: String, episode: EpisodeNumber,
+    fun resolve(links: List<String>, series: String, episode: EpisodeNumber?,
                 cancelled: () -> Boolean, fetch: (String) -> JSONObject): Result {
         if (links.isEmpty()) return Result("not-connected")
         if (links.size > 6 || StremioEpisodeRules.detailUri(series, episode) == null) return Result("invalid")
-        val video = "$series:${episode.season}:${episode.episode}"
+        val type = if (episode == null) "movie" else "series"
+        val video = if (episode == null) series else "$series:${episode.season}:${episode.episode}"
         val candidates = linkedMapOf<String, Candidate>()
         try {
             for (link in links.distinct()) {
                 if (cancelled()) return Result("cancelled")
                 if (manifest(link) != link) return Result("invalid")
-                val response = fetch(link.removeSuffix("manifest.json") + "stream/series/$video.json")
+                val response = fetch(link.removeSuffix("manifest.json") + "stream/$type/$video.json")
                 val streams = response.getJSONArray("streams")
                 if (streams.length() > 500) return Result("incomplete")
                 for (i in 0 until streams.length()) {
@@ -93,7 +94,7 @@ internal object StremioBackground {
                     if (!hash.matches(info) || stream.has("url") || stream.has("externalUrl") ||
                         stream.has("ytId") || stream.has("nzbUrl") ||
                         (index != null && index != JSONObject.NULL && (index !is Int || index !in 0..100000)) ||
-                        (index !is Int && markers != setOf(episode))) {
+                        (episode != null && index !is Int && markers != setOf(episode))) {
                         // An unsupported leader must prevent a lower-ranked direct launch.
                         candidates["unsupported:" + candidates.size] = Candidate(null, rank)
                         continue
@@ -129,7 +130,7 @@ internal object StremioBackground {
         }
         // Stremio's contextual route fetches episode metadata. Keep configured paths off the intent.
         val parts = listOf(Base64.getEncoder().encodeToString(bytes.toByteArray()), "https://$host/manifest.json",
-            "https://v3-cinemeta.strem.io/manifest.json", "series", series, video)
+            "https://v3-cinemeta.strem.io/manifest.json", if (series == video) "movie" else "series", series, video)
         return "stremio:///player/" + parts.joinToString("/") { URLEncoder.encode(it, "UTF-8") }
     }
 }

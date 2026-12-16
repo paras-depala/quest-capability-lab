@@ -8,6 +8,17 @@ internal sealed class VoiceTurn {
     data class Ignored(val reason:String):VoiceTurn()
 }
 internal object VoiceTurnRouter {
+    // Reject fragments of the spoken answer before any control or submission.
+    fun echo(text:String,reply:String):Boolean {
+        val words=MediaRules.normalized(text)
+        if(words.isBlank())return true
+        val spoken=" "+MediaRules.normalized(reply)+" "
+        if(" $words " in spoken)return true
+        val tokens=words.split(" ")
+        if(tokens.size<4)return false
+        return tokens.zipWithNext().count{(a,b)->" $a $b " in spoken}*4 >= (tokens.size-1)*3
+    }
+
     fun route(value:QuietTranscript?,modal:Boolean,busy:Boolean,conversation:Boolean,interruptOnly:Boolean=false):VoiceTurn {
         AbortWords.recognized(value)?.let{return VoiceTurn.Control(it)}
         if(interruptOnly||busy)return VoiceTurn.Ignored("Listening only for Stop or Abort while the assistant is working or speaking.")

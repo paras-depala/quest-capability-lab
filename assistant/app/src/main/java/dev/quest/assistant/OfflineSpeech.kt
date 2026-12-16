@@ -53,10 +53,22 @@ internal class OfflineSpeech(context: Context) {
         val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "quest-local-voice") }
     }
 
+    // Hold both the current clip and any clip being rendered ahead. A false
+    // start can resume the same track without repeating a sentence.
+    private var held = false
+    fun hold(value: Boolean) {
+        synchronized(lock) {
+            if (held == value) return
+            held = value
+            track?.let { runCatching { if (value) it.pause() else it.play() } }
+        }
+    }
+
     fun stop() {
         generation++
         engine?.stop()
         synchronized(lock) {
+            held = false
             track?.let { runCatching { it.pause(); it.flush() } }
         }
     }
@@ -195,10 +207,15 @@ internal class OfflineSpeech(context: Context) {
             synchronized(lock) {
                 if (generation != id) return false
                 track = audio
-                audio.play()
+                if (!held) audio.play()
             }
-            val deadline = SystemClock.elapsedRealtime() + pcm.size * 1000L / rate + 3000L
-            while (generation == id && SystemClock.elapsedRealtime() < deadline) {
+            var deadline = SystemClock.elapsedRealtime() + pcm.size * 1000L / rate + 3000L
+            var last = SystemClock.elapsedRealtime()
+            while (generation == id) {
+                val now = SystemClock.elapsedRealtime()
+                if (synchronized(lock) { held }) deadline += now - last
+                last = now
+                if (now >= deadline) return false
                 if (audio.playbackHeadPosition >= pcm.size) return true
                 Thread.sleep(20)
             }

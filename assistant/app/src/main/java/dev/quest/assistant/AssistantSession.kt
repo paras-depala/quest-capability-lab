@@ -663,11 +663,12 @@ internal object AssistantSession {
     fun startToolEpisode(action:DeviceAction,spokenDecision:Boolean,cancelled:AtomicBoolean,
                          beforeLaunch:()->Boolean,scope:()->Boolean,complete:(ActionResult)->Unit):Boolean{
         if(!busy||stop!==cancelled||cancelled.get()||!creditsVerified||!scope()||!beforeLaunch()||
-            !DeviceTools.valid(action)||action.name!=EpisodeTool.NAME)return false
+            !DeviceTools.valid(action)||!action.playback)return false
         val target=InstalledApps(app).mediaLauncher(MediaApp.STREMIO,true).target?:return false
         if(target.packageName!="com.stremio.twod")return false
         val request=MediaRequest(MediaApp.STREMIO,action.value,true,false,
-            EpisodeSelection.Exact(action.episode?:return false),stremio2DOnly=true)
+            if(action.name==MovieTool.NAME)EpisodeSelection.Movie(action.year)
+            else EpisodeSelection.Exact(action.episode?:return false),stremio2DOnly=true)
         return startMediaRequest(pendingPrompt,request,target,null,
             {stop===cancelled&&!cancelled.get()&&creditsVerified&&scope()},beforeLaunch,
             action.spoken,spokenDecision,complete){ActionResult("unavailable","Episode playback unavailable.")}
@@ -710,12 +711,19 @@ internal object AssistantSession {
         }
         busy=true
         saveStremioPlaybackCheck(check,finished=false)
-        notice("Checking the Stremio series and episode order…")
+        notice(if(selection is EpisodeSelection.Movie)"Checking the movie title and release year…" else "Checking the Stremio series and episode order…")
         episodeWorker.execute{
-            val match=if(selection==EpisodeSelection.Next){
+            val initial=if(selection is EpisodeSelection.Movie){
+                StremioCatalog.movie(request.query,selection.year,lookup::get)
+            }else if(selection==EpisodeSelection.Next){
                 StremioCatalog.get(requireNotNull(cursor).seriesId)?.let{StremioCatalog.Match.Found(it)}
                     ?:StremioCatalog.Match.Unavailable
             }else StremioCatalog.find(request.query,(selection as? EpisodeSelection.Exact)?.number,lookup::get)
+            // Preserve bare series commands. Try a movie only after a definitive series miss.
+            val movieFallback=selection==EpisodeSelection.EarliestUnwatched&&initial==StremioCatalog.Match.Missing&&
+                target.packageName=="com.stremio.twod"&&request.play
+            val match=if(movieFallback)StremioCatalog.movie(request.query,null,lookup::get) else initial
+            val movie=selection is EpisodeSelection.Movie||movieFallback
             val resolved=(match as? StremioCatalog.Match.Found)?.series
             val episode=resolved?.let{series->
                 when(selection){
@@ -724,8 +732,8 @@ internal object AssistantSession {
                     else -> null
                 }
             }
-            val background=if(resolved!=null&&episode!=null&&target.packageName=="com.stremio.twod"&&request.play){
-                StremioImport.lookup(app,resolved.id,episode.number){
+            val background=if(resolved!=null&&(episode!=null||movie)&&target.packageName=="com.stremio.twod"&&request.play){
+                StremioImport.lookup(app,resolved.id,episode?.number){
                     lookup.get()||nativePermissionEpoch!=epoch||providers!=StremioImport.revision
                 }
             }else StremioBackground.Result("not-applicable")
@@ -743,6 +751,7 @@ internal object AssistantSession {
                     tool(ActionResult("cancelled","Episode lookup was cancelled."))
                     return@post
                 }
+                check.movie=movie
                 check.catalogue=when(match){
                     is StremioCatalog.Match.Found -> "resolved"
                     StremioCatalog.Match.Missing -> "missing"
@@ -761,20 +770,34 @@ internal object AssistantSession {
                     StremioCatalog.Match.Missing -> {
                         check.stopAt="catalogue-missing"
                         saveStremioPlaybackCheck(check)
-                        if(selection==EpisodeSelection.EarliestUnwatched)
+                        if(selection is EpisodeSelection.Movie)
+                            failed("No released movie matched that exact title and year in Stremio.")
+                        else if(selection==EpisodeSelection.EarliestUnwatched)
                             runMedia(prompt,request.copy(episode=null),target,probe,scope,null,launch)
                         else failed("I couldn't find an exact series match in Stremio's public catalogue.")
                     }
                     StremioCatalog.Match.Ambiguous,StremioCatalog.Match.Unavailable -> {
                         check.stopAt=if(match==StremioCatalog.Match.Ambiguous)"catalogue-ambiguous" else "catalogue-unavailable"
                         saveStremioPlaybackCheck(check)
-                        failed(if(match==StremioCatalog.Match.Ambiguous)
+                        failed(if(movie&&match==StremioCatalog.Match.Ambiguous)
+                            "Several movies have that title. Please repeat the title with its release year."
+                            else if(movie)"Stremio's movie catalogue is unavailable. Please try again."
+                            else if(match==StremioCatalog.Match.Ambiguous)
                             "The catalogue returned multiple series with that name. Open the intended title in Stremio."
                             else "Stremio's public episode catalogue is unavailable. Try again or open the episode in Stremio.")
                     }
                     is StremioCatalog.Match.Found -> {
                         val series=match.series
-                        if(episode==null&&selection!=EpisodeSelection.EarliestUnwatched){
+                        if(movie&&background.choice==null){
+                            check.stopAt="movie-stream-"+background.status
+                            saveStremioPlaybackCheck(check)
+                            failed(when(background.status){
+                                "not-connected"->"Link your Stremio add-ons before playing a movie."
+                                "empty"->"The connected add-ons returned no ranked streams for this movie."
+                                "ambiguous"->"I couldn't identify a single best movie stream."
+                                else->"I couldn't verify a playable movie stream from the connected add-ons."
+                            })
+                        }else if(!movie&&episode==null&&selection!=EpisodeSelection.EarliestUnwatched){
                             check.stopAt="episode-not-in-catalogue"
                             saveStremioPlaybackCheck(check)
                             failed(if(selection==EpisodeSelection.Next)
@@ -783,7 +806,7 @@ internal object AssistantSession {
                         }else if(!runMedia(prompt,request,target,probe,scope,StremioDestination(series,episode,check,background.choice),launch,tool)){
                             check.stopAt="media-service-unavailable"
                             saveStremioPlaybackCheck(check)
-                            failed("The Stremio episode could not be opened. Check media accessibility.")
+                            failed("The Stremio player could not be opened. Check media accessibility.")
                         }
                     }
                 }
@@ -817,7 +840,8 @@ internal object AssistantSession {
                 }else{
                     val check=requireNotNull(destination).check
                     saveStremioPlaybackCheck(check)
-                    val actual=EpisodeTool.outcome(check,(request.episode as EpisodeSelection.Exact).number,result)
+                    val actual=if(check.movie)MovieTool.outcome(check,result)
+                        else EpisodeTool.outcome(check,(request.episode as EpisodeSelection.Exact).number,result)
                     if(actual.status=="observed")lastStremioEpisode=result.episode
                     tool(actual)
                 }
@@ -825,7 +849,7 @@ internal object AssistantSession {
             }
             if(attempt==operation){
                 busy=false;pendingPrompt="";draftAnswer=""
-                result.episode?.let{lastStremioEpisode=it}
+                if(result.moviePlaying)lastStremioEpisode=null else result.episode?.let{lastStremioEpisode=it}
                 destination?.let{saveStremioPlaybackCheck(it.check)}
                 if(probe!=null){
                     notice(result.detail)
@@ -853,8 +877,8 @@ internal object AssistantSession {
         val actual=try{
             if(destination!=null){
                 if(MediaNavigation.openStremioSeries(request,target,destination.series,destination.episode,destination.check,destination.choice))
-                    ActionResult("executed","Android accepted the Stremio episode link.")
-                else ActionResult("unavailable","Stremio did not accept the requested episode or series link.")
+                    ActionResult("executed","Android accepted the Stremio link.")
+                else ActionResult("unavailable","Stremio did not accept the requested playback link.")
             }else if(MediaNavigation.openStremioSearch(request,target))ActionResult("executed","Android accepted the Stremio search link.")
             else launch()
         }catch(_:Exception){ActionResult("failed","Android rejected the media app launch.")}

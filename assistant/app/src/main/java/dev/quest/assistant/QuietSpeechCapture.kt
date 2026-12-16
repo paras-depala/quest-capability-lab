@@ -42,7 +42,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
-    private val practiceInput:Boolean?=null){
+    private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
     companion object {
         fun useAlternate(context:Context)=context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE)
             .getBoolean("alternate_input",false)
@@ -110,7 +110,14 @@ internal class QuietSpeechCapture(private val context:Context,
         val preview=QuietDecoder.Preview()
         var lastVoice=0L
         var decodeStart=0L
-        val endpoint=if(practiceInput!=null&&!approval)QuietEndpoint()
+        var held=false
+        fun hold(value:Boolean){
+            if(onHold==null||value==held)return
+            held=value
+            ui.post{if(!cancelled.get())onHold.invoke(value)}
+        }
+        val endpoint=if(onHold!=null)QuietEndpoint(40,7,adaptive=true)
+            else if(practiceInput!=null&&!approval)QuietEndpoint()
             else QuietEndpoint.forTurn(interruptOnly,approval,backgroundCommands)
         val frame=ShortArray(QuietEndpoint.FRAME_SAMPLES)
         val ring=Array(QuietEndpoint.PREROLL_FRAMES){ShortArray(frame.size)}
@@ -146,7 +153,7 @@ internal class QuietSpeechCapture(private val context:Context,
                     else error("Practice input unavailable")
             var echo:AcousticEchoCanceler?=null
             try{
-                if((interruptOnly||backgroundCommands)&&AcousticEchoCanceler.isAvailable()){
+                if((playback||interruptOnly||backgroundCommands)&&AcousticEchoCanceler.isAvailable()){
                     echo=runCatching{AcousticEchoCanceler.create(r.audioSessionId)}.getOrNull()
                     runCatching{echo?.let{if(it.hasControl())it.setEnabled(true)}}
                 }
@@ -207,6 +214,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             }
                         }
                         QuietEndpoint.Event.CONTINUE->{
+                            if(endpoint.sustained)hold(true)
                             if(used+frame.size>utterance.size)error("Voice buffer exceeded")
                             frame.copyInto(utterance,used);used+=frame.size
                             if(ordinary&&endpoint.previewDue){
@@ -215,6 +223,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             }
                         }
                         QuietEndpoint.Event.DROP->{
+                            hold(false)
                             preview.invalidate()
                             // Ambiguous/noisy/overlong recordings never become commands.
                             utterance.fill(0,0,used);used=0

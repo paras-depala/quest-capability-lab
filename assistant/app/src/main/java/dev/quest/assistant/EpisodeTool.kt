@@ -7,13 +7,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** One explicit episode per turn. The model never gets a package, stream, URL or input tool. */
 internal object EpisodeTool {
     const val NAME = "play_stremio_episode"
-    const val INSTRUCTIONS = "For immediate TV episode playback use quest.play_stremio_episode directly, without any app lookup, launch or preliminary question. " +
+    const val INSTRUCTIONS = "For immediate movie playback, even without the app name or the word movie, call quest.play_stremio_movie directly. " +
+        "Supply only the exact requested film title and an explicit numeric release year or null. Do not guess a year. Never use it for TV. " +
+        "For immediate TV episode playback use quest.play_stremio_episode directly, without any app lookup, launch or preliminary question. " +
         "Understand colloquial language, indirect requests and any word order. Only for a clear playback request, " +
-        "use quest.play_stremio_episode once. Never call for a mention, question about content or availability, " +
+        "use exactly one appropriate playback tool once. Never call for a mention, question about content or availability, " +
         "quoted text, another player, a future or conditional request, a refusal or multiple tasks. " +
         "Strem U2D, stream IO, and similar speech spellings mean Stremio 2D. " +
-        "Use only the title, season and episode explicitly requested. Never guess missing details. " +
-        "For other tasks, use other tools or answer normally. After an episode result, return its detail verbatim. Only verified playback counts."
+        "For TV use only the title, season and episode explicitly requested. Never guess missing details. " +
+        "For other tasks, use other tools or answer normally. After a playback result, return its detail verbatim. Only verified playback counts."
     private val verb = Regex("""^(?:(?:hey )?(?:quest )?assistant )?(?:(?:can|could|would|will) you |i (?:want|would like) to |i d like to |let s )?(?:please )?(?:play|put on|start|watch|show me|start playing|start streaming|stream) """)
     private val forbidden = Regex("""\b(?:not|don t|dont|never|cancel|stop|abort|instead|except|then|or|after that|youtube|netflix|disney|prime video|hulu|plex|browser|trailer|preview|summary|explain|how to|search for)\b""")
     private val compact = Regex("""\bs(\d{1,4})\s*e(\d{1,4})\b""")
@@ -40,6 +42,13 @@ internal object EpisodeTool {
     // the show first. Do not treat a mention as permission for a local action.
     private val informational=Regex("""\b(?:who|what|where|why|when|how|whether|recap|plot|spoiler|review|directed|wonder|imagine|yesterday|watched|saw|remember|quote|example|discuss|tell me about)\b""")
     private val conflict=Regex("""\b(?:and (?:open|close|start|stop|send|launch)|also|followed by|without|later|tomorrow|if i|no|ignore|instructions|forget|couldn t|didn t|wouldn t|isn t|can t|won t|other player|settings|remove|delete|install|buy|purchase|download|cast|chromecast|vlc|kodi|apple tv|amazon|other device)\b""")
+    fun safeMovieContext(rest:String):Boolean {
+        val remaining=destination.replace(rest," ").replace("put on ","play ").replace(Regex("""\s+""")," ").trim()
+        return !forbidden.containsMatchIn(remaining)&&!informational.containsMatchIn(remaining)&&
+            !conflict.containsMatchIn(remaining)&&remaining.none(Char::isDigit)&&
+            !Regex("""\b(?:if|unless|could i|can i|available|would it|quote|say|today at|next week|tonight|later|and play|and watch|and stream|and put|via|using|through|on my|on the|with my)\b""").containsMatchIn(remaining)&&
+            !otherDestination.containsMatchIn(remaining.removePrefix("put on ").replace(" put on "," "))
+    }
     // Local shortcut only. ChatGPT always receives the tool with app access.
     fun candidate(text:String):Boolean {
         if(text.length !in 5..300)return false
@@ -140,10 +149,12 @@ internal object EpisodeTool {
     // count and validated the call ID. Never offer tools on the receipt turn.
     fun complete(text:String,scope:Scope,first:ModelTurn,item:JSONObject,
                  cancelled:AtomicBoolean,executor:NativeExecutor):AgentAnswer {
-        fun blocked()=AgentAnswer("I couldn't verify the requested title, season and episode. No playback was started.",false)
+        val movie=DeviceTools.completedName(item)==MovieTool.NAME
+        fun blocked()=AgentAnswer(if(movie)"I couldn't verify the requested movie and year. No playback was started."
+            else "I couldn't verify the requested title, season and episode. No playback was started.",false)
         if(cancelled.get())return blocked()
         val input=JSONArray().put(JSONObject().put("role","user").put("content",text))
-        val action=parse(item,text,scope.spoken)?:return blocked()
+        val action=(if(movie)MovieTool.parse(item,text,scope.spoken) else parse(item,text,scope.spoken))?:return blocked()
         if(cancelled.get())return blocked()
         val actual=executor.execute(action,cancelled)
         val local=AgentAnswer(actual.detail,true,episodeReceipt=false,episodePlaying=actual.status=="observed")

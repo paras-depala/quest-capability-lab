@@ -29,6 +29,7 @@ class PanelActivity : Activity() {
     private lateinit var voiceApprovals:VoiceApprovals
     private lateinit var voiceNav:VoiceNavigation
     private var replySpeaking=false
+    private var replyWords=""
     private var spokenDraft:String?=null
     private var replyTicket=0L
     private var replyInPlayback=0L
@@ -255,7 +256,8 @@ class PanelActivity : Activity() {
                 voiceState=message;voiceMeter="";updateVoiceLine()
             },
             audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()},
-            interruptOnly={interrupting()},playback={replySpeaking})
+            interruptOnly={restrictedTurn()},playback={replySpeaking},
+            spokenText={replyWords},holdReply={speech.hold(it)},cutReply={stopReplySpeech()})
         voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceModeActive&&session.voiceApprovalAllowed&&session.microphoneAllowed},{false},
             {voiceNav.suspendAudio();stopReplySpeech()},{message->voiceDetail=message;updateVoiceLine()},
             {message->voiceState=message;voiceMeter="";updateVoiceLine()},
@@ -634,6 +636,7 @@ class PanelActivity : Activity() {
             if(!session.startMedia(text,request,target,spokenRequest=spoken,spokenApproval=spokenDecision){apps.launch(target)})lastSubmittedPrompt=""
         }
         val summary=when(val episode=request.episode){
+            is EpisodeSelection.Movie -> "Play the movie "+request.query+(episode.year?.let{" ($it)"}?:"")+" in Stremio?"
             is EpisodeSelection.Exact -> "Play "+request.query+" "+episode.number.label+" in Stremio?"
             EpisodeSelection.Next -> "Play the next episode for the last identified Stremio series?"
             EpisodeSelection.EarliestUnwatched -> "Play the earliest unwatched episode of "+request.query+" in Stremio?"
@@ -846,13 +849,14 @@ class PanelActivity : Activity() {
         sessionDialog=d;owned(d)
     }
 
-    private fun interrupting()=session.busy||replySpeaking||submitDialog!=null||
+    private fun interrupting()=replySpeaking||restrictedTurn()
+    private fun restrictedTurn()=session.busy||submitDialog!=null||
         (::localActions.isInitialized&&localActions.hasPendingAction())||
         (::bridge.isInitialized&&bridge.hasPendingApproval())
     private fun voiceContextKey():String {
         if(!::composer.isInitialized)return ""
         val base=session.activeThreadId()+"|"+session.account?.id+"|"+session.mode+"|"+session.nativePermissionEpoch+"|"+session.operationToken()
-        return if(interrupting())base+"|stop-only" else base+"|"+composer.text.toString()
+        return if(restrictedTurn())base+"|stop-only" else base+"|"+replyTicket+"|"+composer.text.toString()
     }
     private fun showAcceptance():Boolean{
         if(!foreground||submitDialog!=null||voiceApprovals.isActive()||bridge.hasPendingApproval())return false
@@ -1047,7 +1051,7 @@ class PanelActivity : Activity() {
     private fun stopReplySpeech(handoff:Boolean=false){
         if(handoff&&replyInPlayback!=0L)session.yieldSpokenReply(replyInPlayback)
         replyInPlayback=0L
-        replyTicket++;replySpeaking=false;speech.stop()
+        replyTicket++;replySpeaking=false;replyWords="";speech.stop()
     }
     private fun stopEverything(){
         voicePractice?.close()
@@ -1100,9 +1104,9 @@ class PanelActivity : Activity() {
     }
     private fun speak(text:String,explicit:Boolean=false,serial:Long=0L){
         if(!foreground||(!explicit&&!session.speakReplies&&!session.voiceModeActive)||voiceApprovals.isActive())return
-        stopReplySpeech();replyInPlayback=serial;replySpeaking=true;voiceState=if(session.voiceModeActive)"Speaking — say Stop or Abort" else "Speaking";updateVoiceLine()
+        stopReplySpeech();replyInPlayback=serial;replySpeaking=true;replyWords=text;voiceState=if(session.voiceModeActive)"Speaking — interrupt at any time" else "Speaking";updateVoiceLine()
         val ticket=++replyTicket
-        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replyInPlayback=0L;replySpeaking=false;render()}}
+        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replyInPlayback=0L;replySpeaking=false;replyWords="";render()}}
         speech.say(text){ok->
             if(ticket==replyTicket){
                 done()

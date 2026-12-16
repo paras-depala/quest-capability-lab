@@ -8,13 +8,14 @@ internal data class EpisodeNumber(val season: Int, val episode: Int) : Comparabl
 
 internal sealed interface EpisodeSelection {
     data class Exact(val number: EpisodeNumber) : EpisodeSelection
+    data class Movie(val year:Int?=null) : EpisodeSelection
     data object EarliestUnwatched : EpisodeSelection
     data object Next : EpisodeSelection
     data object Incomplete : EpisodeSelection
 }
 
 internal data class StremioEpisode(val number: EpisodeNumber, val title: String)
-internal data class StremioSeries(val id: String, val title: String, val episodes: List<StremioEpisode>)
+internal data class StremioSeries(val id: String, val title: String, val episodes: List<StremioEpisode>, val movieYear:Int?=null)
 internal data class StremioEpisodeCursor(val seriesId: String, val seriesTitle: String, val episode: EpisodeNumber)
 
 internal object StremioEpisodeRules {

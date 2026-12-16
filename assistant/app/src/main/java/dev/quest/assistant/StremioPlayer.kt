@@ -52,6 +52,15 @@ internal class StremioPlayer {
             return Clock(times[0], times[1])
         }
 
+        fun matchesMovie(labels:List<String>,movie:StremioSeries):Boolean {
+            val year=movie.movieYear?:return false
+            val title=MediaRules.normalized(movie.title)
+            val values=labels.map(MediaRules::normalized)
+            if(values.any{ordinal.containsMatchIn(it)})return false
+            if(values.any{it.startsWith("$title ")&&it.removePrefix("$title ").matches(Regex("[0-9]{4}"))&&it!="$title $year"})return false
+            return values.any{it==title||it=="$title $year"}
+        }
+
         fun matches(labels: List<String>, series: StremioSeries, episode: StremioEpisode): Boolean {
             val values = labels.map(MediaRules::normalized)
             val title = MediaRules.normalized(series.title)
