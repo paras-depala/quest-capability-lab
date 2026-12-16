@@ -100,6 +100,19 @@ class YouTubeToolTest {
         assertFalse(YouTubeTool.outcome(MediaOutcome("title only",MediaEvidence.MATCHING_RESULTS)).successful)
     }
 
+    @Test fun questChannelFollowsTheExtraAccessibilityLabel(){
+        val action=requireNotNull(parse("Yes, the lunar speedrun video.",call("lunar speedrun"),question()))
+        val request=YouTubeTool.request(action)
+        val grid=YouTubeUi.Node(collection=true,id="results_recycler_view")
+        fun card(channel:String,extra:String="From the channel",title:String="Lunar speed run (1:23)")=
+            YouTubeUi.Node(parent=0,clickable=true,labels=listOf(
+                "$title - 3 minutes, 29 seconds - $extra - $channel - 2.3 million views - 4 years ago - Play video"))
+        val bad=listOf(grid,card("Other","Orion Team"),card("","Orion Team"),card("Orion Team","Sponsored"),
+            card("Orion Team",title="Lunar landing"))
+        assertTrue(YouTubeUi(bad).videos(request).isEmpty())
+        assertEquals(bad.size,YouTubeUi(bad+card("Orion Team TV  ")).videos(request).single().click)
+    }
+
     @Test fun sameTileMustHaveTheCreatorAndAllRequestedTerms(){
         val action=requireNotNull(parse(prompt))
         val request=YouTubeTool.request(action)

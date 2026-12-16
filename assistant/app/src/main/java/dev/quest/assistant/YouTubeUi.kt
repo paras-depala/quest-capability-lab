@@ -107,7 +107,10 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         if (!questViews.matches(parts[views]) || !questAge.matches(parts[views + 1])) return null
         val runtime = (1 until views - 1).filter { duration.matches(parts[it]) }.singleOrNull() ?: return null
         val title=parts.take(runtime).joinToString(" - ").takeIf { it.isNotBlank() }?:return null
-        return title to parts.subList(runtime+1,views).joinToString(" - ")
+        // YouTube VR can insert a separate label between the duration and the creator.
+        // The channel itself is the field immediately before the view count.
+        val channel = parts[views - 1].takeIf { it.isNotBlank() } ?: return null
+        return title to channel
     }
 
     private fun videoAt(index: Int, title: String, request: MediaRequest): Video? {
