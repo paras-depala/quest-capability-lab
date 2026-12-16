@@ -16,6 +16,8 @@ internal object ContinuousChecks {
         "Play the first video" to MediaEvidence.PLAYER_CONTROL,
         "Select by verified title" to MediaEvidence.PLAYER_CONTROL,
         "Freeze the video" to MediaEvidence.PAUSED,
+        "Carry on" to MediaEvidence.RESUMED,
+        "Pause" to MediaEvidence.PAUSED,
         "Go back" to MediaEvidence.MATCHING_RESULTS)
     private var job:Job?=null
     var report=""

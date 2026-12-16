@@ -960,7 +960,7 @@ class PanelActivity : Activity() {
                 ContinuousChecks.startContext()
             }
         }
-        val contextHint=label("With Voice Mode off, play two YouTube results, choose the second by title, send only “Freeze the video” to your existing ChatGPT plan, then check Back. Return here and use Stop to cancel.",14f,soft)
+        val contextHint=label("With Voice Mode off, play two YouTube results, choose the second by title, send only “Freeze the video” to your existing ChatGPT plan, then check Resume, Pause and Back. Return here and use Stop to cancel.",14f,soft)
         val checkFlow=followCheck("Check YouTube while playing",MediaApp.YOUTUBE,true)
         val checkYouTube=followCheck("Check YouTube follow-ups",MediaApp.YOUTUBE)
         val checkStremio=followCheck("Check stream recovery",MediaApp.STREMIO)

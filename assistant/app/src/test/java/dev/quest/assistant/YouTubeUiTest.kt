@@ -180,6 +180,28 @@ class YouTubeUiTest {
         assertNull(YouTubeUi(ad.take(1)+skip.copy(labels=listOf("Skip"))).skipAd(title))
     }
 
+    @Test fun changingControlsOnlyAllowOneFreshObservationBeforeDispatch(){
+        val vr="com.google.android.apps.youtube.vr.oculus"
+        val hidden=listOf(Node(),Node(parent=0),Node(parent=1,id="player_ui_container",
+            labels=listOf("Video player"),clickable=true))
+        val title=Node(id="video_title",labels=listOf("Current"))
+        val visible=YouTubeUi(listOf(title,Node(labels=listOf("Pause"),clickable=true)))
+        val prior=visible.playerHeading()
+        fun retry(nodes:List<Node>,remaining:Long=4500,used:Boolean=false,clicked:Boolean=false)=
+            YouTubeUi(nodes).canReobserve(vr,prior,remaining,used,clicked)
+        assertTrue(retry(hidden))
+        assertTrue(retry(listOf(title,Node(labels=listOf("Resume")))))
+        assertFalse(retry(hidden,used=true))
+        assertFalse(retry(hidden,clicked=true))
+        assertFalse(retry(hidden,remaining=100))
+        assertFalse(retry(hidden+Node(labels=listOf("Ad 1 of 2"))))
+        assertFalse(retry(listOf(title.copy(labels=listOf("Changed")))))
+        assertFalse(retry(listOf(title,Node(password=true))))
+        assertFalse(retry(listOf(title,Node(editable=true))))
+        assertFalse(retry(emptyList()))
+        assertFalse(YouTubeUi(hidden).canReobserve("other",prior,5000,false,false))
+    }
+
     @Test fun playbackControlRevealsOnlyOnceAndNeverOnAnAdOrAnotherPackage() {
         val target = "com.google.android.apps.youtube.vr.oculus"
         val nodes = listOf(Node(), Node(parent = 0), Node(parent = 1,

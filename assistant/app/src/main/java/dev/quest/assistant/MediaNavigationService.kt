@@ -89,7 +89,8 @@ class MediaNavigationService:AccessibilityService(){
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
         val permitted:()->Boolean,val complete:(MediaOutcome)->Unit,val deadline:Long,
-        var dispatched:Boolean=false,var revealed:Boolean=false,var sidebarDismissed:Boolean=false
+        var dispatched:Boolean=false,var revealed:Boolean=false,var sidebarDismissed:Boolean=false,
+        var reobserved:Boolean=false,var heading:String?=null
     )
     private data class Node(val info:AccessibilityNodeInfo,val text:String,val description:String,val hint:String,val id:String,val parent:Int?){
         val label get()=text.ifBlank{description}.ifBlank{hint}
@@ -360,6 +361,16 @@ class MediaNavigationService:AccessibilityService(){
         }
         return true
     }
+    // A button may disappear between the two observations. One fresh look is
+    // allowed before any playback click, within the original time and reveal limits.
+    private fun reobserve(p:PlaybackTask,view:YouTubeUi):Boolean {
+        if(playback!==p||!p.permitted()||!isPlaybackWindow(getRootInActiveWindow(0),p)||
+            !view.canReobserve(p.target,p.heading,p.deadline-SystemClock.elapsedRealtime(),p.reobserved,p.dispatched))return false
+        p.reobserved=true
+        android.util.Log.i("QuestYouTube","control_reobserve=true")
+        ui.postDelayed(playbackTick,180L)
+        return true
+    }
     // The verification path only reveals controls. It never replays Pause or Resume.
     private fun revealPlayer(p:PlaybackTask,nodes:List<Node>,youtube:YouTubeUi,reveal:Int){
         val root=getRootInActiveWindow(0)
@@ -367,7 +378,8 @@ class MediaNavigationService:AccessibilityService(){
         val fresh=collect(requireNotNull(root),p.target)
         val view=youtubeUi(fresh)
         val index=view.controlReveal(p.target,p.revealed,p.sidebarDismissed)
-        if(index==null||fresh[index].info!=nodes[reveal].info||!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline||
+        if((index==null||fresh[index].info!=nodes[reveal].info)&&reobserve(p,view))return
+        if(index==null||view.conflictsWith(p.heading)||fresh[index].info!=nodes[reveal].info||!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline||
             !isPlaybackWindow(getRootInActiveWindow(0),p))
             return finishPlayback(p,"The player changed before its controls could be shown.")
         // On Quest the first action with an engagement panel open
@@ -387,6 +399,8 @@ class MediaNavigationService:AccessibilityService(){
         val control=p.control
         val youtube=if(app==MediaApp.YOUTUBE)youtubeUi(nodes) else null
         if(youtube!=null){
+            if(youtube.conflictsWith(p.heading))return finishPlayback(p,"The YouTube title changed.")
+            if(p.heading==null)p.heading=youtube.playerHeading()
             val reveal=youtube.controlReveal(p.target,p.revealed,p.sidebarDismissed)
             android.util.Log.i("QuestYouTube","control="+control.name+" nodes="+nodes.size+
                 " reveal="+(reveal!=null)+" ad="+youtube.adVisible()+" button="+observedPlaybackControl(nodes,p)?.name+" shape="+youtube.controlShape())
@@ -412,13 +426,19 @@ class MediaNavigationService:AccessibilityService(){
         val current=getRootInActiveWindow(0)
         val fresh=if(isPlaybackWindow(current,p))collect(requireNotNull(current),p.target) else emptyList()
         val button=playbackTarget(fresh,p,control).singleOrNull()
+        val updated=if(app==MediaApp.YOUTUBE)youtubeUi(fresh) else null
+        val observed=observedPlaybackControl(fresh,p)
+        if(updated!=null&&observed==null&&reobserve(p,updated))return
         if(!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline||
-            app==MediaApp.YOUTUBE&&youtubeUi(fresh).adVisible()||!hasPlayerEvidence(fresh)||observedPlaybackControl(fresh,p)!=control||
-            button==null||!isPlaybackWindow(getRootInActiveWindow(0),p)){
+            updated!=null&&(updated.adVisible()||updated.conflictsWith(p.heading))||
+            !hasPlayerEvidence(fresh)||observed!=control||button==null||!isPlaybackWindow(getRootInActiveWindow(0),p)){
+            if(updated!=null)android.util.Log.i("QuestYouTube","control_guard_changed=true button="+observed?.name+
+                " ad="+updated.adVisible()+" heading_changed="+updated.conflictsWith(p.heading))
             finishPlayback(p,"The player, control or permission changed before "+control.title+".")
             return
         }
         if(!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
+            if(updated!=null)android.util.Log.i("QuestYouTube","control_rejected=true")
             finishPlayback(p,"Android rejected "+control.title+" in "+app.title+".")
             return
         }
@@ -469,6 +489,7 @@ class MediaNavigationService:AccessibilityService(){
             if(!p.dispatched)return dispatchPlayback(p,nodes)
             if(p.app==MediaApp.YOUTUBE){
                 val view=youtubeUi(nodes)
+                if(view.conflictsWith(p.heading))return finishPlayback(p,"The YouTube title changed during verification.")
                 if(view.adVisible())return finishPlayback(p,"An ad appeared before playback could be verified.")
                 val reveal=view.controlReveal(p.target,p.revealed,p.sidebarDismissed)
                 if(reveal!=null&&observedPlaybackControl(nodes,p)==null&&p.deadline-SystemClock.elapsedRealtime()>650L){

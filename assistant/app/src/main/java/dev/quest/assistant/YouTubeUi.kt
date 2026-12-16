@@ -228,6 +228,18 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return direct.ifEmpty{fields}.mapNotNull{nodes[it].labels.firstOrNull{label->label.isNotBlank()}}
             .map(::key).distinct()
     }
+    fun playerHeading():String?=headings().singleOrNull()
+    fun conflictsWith(heading:String?):Boolean {
+        if(heading==null)return false
+        val current=headings()
+        return current.isNotEmpty()&&current.singleOrNull()!=heading
+    }
+    fun canReobserve(target:String,heading:String?,remaining:Long,used:Boolean,clicked:Boolean):Boolean {
+        if(used||clicked||remaining<1500L||target!="com.google.android.apps.youtube.vr.oculus"||
+            adVisible()||nodes.any{it.password||it.editable}||conflictsWith(heading))return false
+        // Never infer a different destination from a transient loss of controls.
+        return hiddenPlayerReveal()!=null||heading!=null&&playerHeading()==heading
+    }
     fun samePlayer(title:String,verifiedWindow:Boolean=false):Boolean {
         if(title.isBlank())return false
         val fields=headings()
