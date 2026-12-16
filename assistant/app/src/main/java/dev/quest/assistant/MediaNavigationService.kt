@@ -66,7 +66,7 @@ class MediaNavigationService:AccessibilityService(){
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
         var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,var playerRevealRequested:Boolean=false,
         var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false,
-        var adSince:Long=0L,var afterAd:Long=0L,var seekTarget:Int?=null,var seekReveals:Int=0,var backedOut:Boolean=false,var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
+        var skipAttempted:Boolean=false,var adSince:Long=0L,var afterAd:Long=0L,var seekTarget:Int?=null,var seekReveals:Int=0,var backedOut:Boolean=false,var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
     )
     private data class StremioAttempt(
         val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,val check:StremioPlaybackCheck,
@@ -88,7 +88,7 @@ class MediaNavigationService:AccessibilityService(){
     private data class PlaybackTask(
         val control:PlaybackControl,val app:MediaApp,val target:String,val window:Int,
         val permitted:()->Boolean,val complete:(MediaOutcome)->Unit,val deadline:Long,
-        var dispatched:Boolean=false
+        var dispatched:Boolean=false,var revealed:Boolean=false
     )
     private data class Node(val info:AccessibilityNodeInfo,val text:String,val description:String,val hint:String,val id:String,val parent:Int?){
         val label get()=text.ifBlank{description}.ifBlank{hint}
@@ -98,6 +98,74 @@ class MediaNavigationService:AccessibilityService(){
     private data class PendingNode(val info:AccessibilityNodeInfo,val depth:Int,val parent:Int?)
     private data class SearchMatch(val title:String,val control:AccessibilityNodeInfo?)
     private val ui=Handler(Looper.getMainLooper())
+    // Scoped to the single verified YouTube video, with no ambient window inspection.
+    private class AdWatch(val window:Int,val title:String,val epoch:Long,val thread:String,val until:Long){
+        var clicks=0
+        var waiting=false
+        var unseen=0
+    }
+    private val vr="com.google.android.apps.youtube.vr.oculus"
+    private var adWatch:AdWatch?=null
+    private val adTick=Runnable{watchAd()}
+    private fun endAds(){
+        ui.removeCallbacks(adTick)
+        adWatch=null
+    }
+    private fun allowedAds()=AssistantSession.mediaPreauthorized&&BackgroundVoiceService.enabled()&&
+        getSystemService(android.os.PowerManager::class.java).isInteractive
+    private fun armAds(t:Task,window:Int){
+        if(t.target!=vr||!allowedAds()||t.selectedTitle.isBlank())return
+        adWatch=AdWatch(window,t.selectedTitle,AssistantSession.nativePermissionEpoch,
+            AssistantSession.activeThreadId(),SystemClock.elapsedRealtime()+4*60*60_000L)
+        ui.postDelayed(adTick,2000L)
+    }
+    private fun live(w:AdWatch)=adWatch===w&&allowedAds()&&w.clicks<24&&SystemClock.elapsedRealtime()<w.until&&
+        w.epoch==AssistantSession.nativePermissionEpoch&&w.thread==AssistantSession.activeThreadId()
+    private fun skip(nodes:List<Node>,title:String,window:Int,valid:()->Boolean):Boolean{
+        val choice=youtubeUi(nodes).skipAd(title)?:return false
+        if(!valid())return false
+        clearCache()
+        val root=getRootInActiveWindow(0)?:return false
+        if(root.packageName?.toString()!=vr||root.windowId!=window)return false
+        val fresh=collect(root,vr)
+        val index=youtubeUi(fresh).skipAd(title)?:return false
+        val button=fresh[index].info
+        if(nodes[choice].info!=button||!eligible(button,vr)||!supports(button,AccessibilityNodeInfo.ACTION_CLICK))return false
+        val current=getRootInActiveWindow(0)?:return false
+        if(current.packageName?.toString()!=vr||current.windowId!=window||!valid())return false
+        val accepted=button.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        android.util.Log.i("QuestYouTube","skip_accepted="+accepted)
+        // A rejected or slow action is never retried on the same ad.
+        return true
+    }
+    private fun watchAd(){
+        val w=adWatch?:return
+        try{
+            if(!live(w)||task!=null)return endAds()
+            if(playback!=null||AssistantSession.busy){ui.postDelayed(adTick,1000L);return}
+            clearCache()
+            val root=getRootInActiveWindow(0)?:return endAds()
+            if(root.packageName?.toString()!=vr||root.windowId!=w.window)return endAds()
+            val nodes=collect(root,vr)
+            if(nodes.any{it.info.isPassword||it.info.isEditable})return endAds()
+            val screen=youtubeUi(nodes)
+            if(!screen.samePlayer(w.title)){
+                if(++w.unseen>=3)return endAds()
+            }else{
+                w.unseen=0
+                if(screen.adVisible()){
+                    if(!w.waiting&&skip(nodes,w.title,w.window){live(w)&&!AssistantSession.busy}){
+                        w.clicks++
+                        w.waiting=true
+                    }
+                }else if(screen.hasSelectedTitle(w.title)&&w.waiting){
+                    android.util.Log.i("QuestYouTube","skip_returned=true")
+                    w.waiting=false
+                }
+            }
+            ui.postDelayed(adTick,if(screen.adVisible())750L else 2000L)
+        }catch(_:Exception){endAds()}
+    }
     private var task:Task?=null
     private var playback:PlaybackTask?=null
     private val stremioDiscovery=StremioActionDiscovery(this,ui){getRootInActiveWindow(0)}
@@ -125,6 +193,7 @@ class MediaNavigationService:AccessibilityService(){
     internal fun begin(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
                        complete:(MediaOutcome)->Unit):Boolean{
         if(task!=null||playback!=null||stremioDiscovery.active||target !in request.app.packages||!permitted())return false
+        endAds()
         val timeout=if(request.app==MediaApp.STREMIO&&request.episode!=null)200_000L else if(request.app==MediaApp.YOUTUBE&&request.play)145_000L else 75_000L
         task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+timeout)
         if(request.pick!=null)task?.stage=Stage.RESULT else if(request.app==MediaApp.YOUTUBE)gridMemory=null
@@ -136,6 +205,7 @@ class MediaNavigationService:AccessibilityService(){
     }
     internal fun beginStremioDiscovery(target:AppTarget,allowed:()->Boolean,finished:(String,String,Boolean)->Unit):Boolean{
         if(task!=null||playback!=null||stremioDiscovery.active)return false
+        endAds()
         val started=stremioDiscovery.start(target,allowed){report,status,show->
             filter(null)
             finished(report,status,show)
@@ -178,6 +248,7 @@ class MediaNavigationService:AccessibilityService(){
         cancelTask("Media accessibility access ended.",MediaEvidence.INTERRUPTED);MediaNavigation.detach(this);super.onDestroy()
     }
     internal fun cancelTask(reason:String,evidence:MediaEvidence=MediaEvidence.UNVERIFIED,player:PlaybackTarget?=null,clock:StremioPlayer.Clock?=null){
+        endAds()
         stremioDiscovery.cancel(reason)
         playback?.let{p->finishPlayback(p,reason+if(p.dispatched)" Android accepted the playback command before stopping." else "",evidence)}
         val t=task?:return
@@ -237,6 +308,7 @@ class MediaNavigationService:AccessibilityService(){
         return true
     }
     internal fun cancelByUser(){
+        endAds()
         stremioDiscovery.cancel("Stremio discovery stopped by you. Partial results were saved.")
         playback?.let{p->
             HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STOPPED)
@@ -268,6 +340,7 @@ class MediaNavigationService:AccessibilityService(){
     internal fun beginPlayback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean{
         if(task!=null||playback!=null||stremioDiscovery.active||!permitted())return false
         try {
+            if(target.app==MediaApp.YOUTUBE)clearCache()
             val root=getRootInActiveWindow(0)
             val app=target.app
             if(root==null||root.packageName?.toString()!=target.packageName||root.windowId!=target.windowId||
@@ -277,40 +350,70 @@ class MediaNavigationService:AccessibilityService(){
             }
             val p=PlaybackTask(control,app,target.packageName,target.windowId,permitted,complete,SystemClock.elapsedRealtime()+6_000L)
             playback=p
-            val nodes=collect(root,target.packageName)
-            if(!hasPlayerEvidence(nodes)){
-                finishPlayback(p,"The active "+app.title+" window did not expose identifiable player controls.")
-                return true
-            }
-            val available=observedPlaybackControl(nodes,p)
-            if(available!=control){
-                val detail=if(available!=null)
-                    app.title+" already shows "+available.visibleTitle+"."
-                else "No unique "+control.title+" control is available in the active "+app.title+" player."
-                finishPlayback(p,detail)
-                return true
-            }
-            val current=getRootInActiveWindow(0)
-            val fresh=if(isPlaybackWindow(current,p))collect(requireNotNull(current),p.target) else emptyList()
-            val button=playbackTarget(fresh,p,control).singleOrNull()
-            if(!p.permitted()||!hasPlayerEvidence(fresh)||observedPlaybackControl(fresh,p)!=control||
-                button==null||!isPlaybackWindow(getRootInActiveWindow(0),p)){
-                finishPlayback(p,"The player, control or permission changed before "+control.title+".")
-                return true
-            }
-            if(!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
-                finishPlayback(p,"Android rejected "+control.title+" in "+app.title+".")
-                return true
-            }
-            p.dispatched=true
-            filter(target.packageName)
-            ui.postDelayed(playbackTick,400L)
+            dispatchPlayback(p,collect(root,target.packageName))
         }catch(_:Exception){
             val p=playback
             if(p!=null)finishPlayback(p,"The player could not be checked."+if(p.dispatched)" Android accepted "+control.title+"." else "")
             else complete(MediaOutcome("The active player could not be inspected."))
         }
         return true
+    }
+    private fun dispatchPlayback(p:PlaybackTask,nodes:List<Node>){
+        val app=p.app
+        val control=p.control
+        val youtube=if(app==MediaApp.YOUTUBE)youtubeUi(nodes) else null
+        if(youtube!=null){
+            val reveal=youtube.controlReveal(p.target,p.revealed)
+            android.util.Log.i("QuestYouTube","control="+control.name+" nodes="+nodes.size+
+                " reveal="+(reveal!=null)+" ad="+youtube.adVisible()+" button="+observedPlaybackControl(nodes,p)?.name)
+            if(youtube.adVisible())return finishPlayback(p,"YouTube is showing an ad. The video was left unchanged.")
+            if(reveal!=null){
+                val root=getRootInActiveWindow(0)
+                if(!isPlaybackWindow(root,p))return finishPlayback(p,"The YouTube window changed.")
+                val fresh=collect(requireNotNull(root),p.target)
+                val index=youtubeUi(fresh).controlReveal(p.target,p.revealed)
+                if(index==null||!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline||
+                    !isPlaybackWindow(getRootInActiveWindow(0),p))
+                    return finishPlayback(p,"The player changed before its controls could be shown.")
+                p.revealed=true
+                if(!fresh[index].info.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    return finishPlayback(p,"YouTube declined to show the controls.")
+                ui.postDelayed(playbackTick,350L)
+                return
+            }
+            if(p.revealed&&observedPlaybackControl(nodes,p)==null&&p.deadline-SystemClock.elapsedRealtime()>3500L){
+                ui.postDelayed(playbackTick,250L)
+                return
+            }
+        }
+        if(!hasPlayerEvidence(nodes)){
+            finishPlayback(p,"The active "+app.title+" window did not expose identifiable player controls.")
+            return
+        }
+        val available=observedPlaybackControl(nodes,p)
+        if(available!=control){
+            val detail=if(available!=null)
+                app.title+" already shows "+available.visibleTitle+"."
+            else "No unique "+control.title+" control is available in the active "+app.title+" player."
+            finishPlayback(p,detail)
+            return
+        }
+        val current=getRootInActiveWindow(0)
+        val fresh=if(isPlaybackWindow(current,p))collect(requireNotNull(current),p.target) else emptyList()
+        val button=playbackTarget(fresh,p,control).singleOrNull()
+        if(!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline||
+            app==MediaApp.YOUTUBE&&youtubeUi(fresh).adVisible()||!hasPlayerEvidence(fresh)||observedPlaybackControl(fresh,p)!=control||
+            button==null||!isPlaybackWindow(getRootInActiveWindow(0),p)){
+            finishPlayback(p,"The player, control or permission changed before "+control.title+".")
+            return
+        }
+        if(!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
+            finishPlayback(p,"Android rejected "+control.title+" in "+app.title+".")
+            return
+        }
+        p.dispatched=true
+        filter(p.target)
+        ui.postDelayed(playbackTick,400L)
     }
     private fun hasPlayerEvidence(nodes:List<Node>)=
         nodes.none{it.info.isPassword||it.info.isEditable&&MediaRules.unsafe(it.hint+" "+it.description,it.id)}&&
@@ -328,23 +431,28 @@ class MediaNavigationService:AccessibilityService(){
         playback=null
         ui.removeCallbacks(playbackTick)
         filter(null)
+        if(p.app==MediaApp.YOUTUBE)android.util.Log.i("QuestYouTube","control_result="+evidence.name+" dispatched="+p.dispatched)
         p.complete(MediaOutcome(detail,evidence))
     }
     private fun verifyPlayback(){
         val p=playback?:return
-        val accepted="Android accepted "+p.control.title+" in "+p.app.title+". "
+        val accepted=if(p.dispatched)"Android accepted "+p.control.title+" in "+p.app.title+". " else ""
         if(!p.permitted()||SystemClock.elapsedRealtime()>=p.deadline){
             finishPlayback(p,accepted+"Playback state was not verified.",
                 if(!p.permitted())MediaEvidence.INTERRUPTED else MediaEvidence.UNVERIFIED)
             return
         }
         try{
+            if(p.app==MediaApp.YOUTUBE)clearCache()
             val root=getRootInActiveWindow(0)
             if(!isPlaybackWindow(root,p)){
                 finishPlayback(p,accepted+"The player lost focus before verification.",MediaEvidence.INTERRUPTED)
                 return
             }
             val nodes=collect(requireNotNull(root),p.target)
+            if(!p.dispatched)return dispatchPlayback(p,nodes)
+            if(p.app==MediaApp.YOUTUBE&&youtubeUi(nodes).adVisible())
+                return finishPlayback(p,"An ad appeared before playback could be verified.")
             val opposite=p.control.opposite()
             if(hasPlayerEvidence(nodes)&&observedPlaybackControl(nodes,p)==opposite){
                 HeadsetAcceptance.note(if(p.control==PlaybackControl.PAUSE)HeadsetAcceptance.Signal.PAUSED
@@ -367,7 +475,8 @@ class MediaNavigationService:AccessibilityService(){
         val result=mutableListOf<Node>()
         val queue=java.util.ArrayDeque<PendingNode>()
         queue.add(PendingNode(root,0,null))
-        val player=target=="com.google.android.apps.youtube.vr.oculus"&&task?.let(::watchingYouTubePlayer)==true
+        val player=target=="com.google.android.apps.youtube.vr.oculus"&&
+            (task?.let(::watchingYouTubePlayer)==true||playback!=null||adWatch!=null)
         val maxDepth=if(player)28 else 14
         val budget=if(player)500 else 320
         var inspected=0
@@ -1183,7 +1292,8 @@ class MediaNavigationService:AccessibilityService(){
                 if(youtube!=null){
                     val state="player changed="+changed+" title="+titlePresent+" pause="+pausedControl+
                         " hidden="+(youtube.hiddenPlayerReveal()!=null)+" revealed="+t.playerRevealRequested+
-                        " nodes="+nodes.size+" "+youtube.titleState(t.selectedTitle)
+                        " nodes="+nodes.size+" "+youtube.titleState(t.selectedTitle)+
+                        if(youtube.adVisible())" "+youtube.skipState(t.selectedTitle) else ""
                     if(t.playerState!=state){
                         android.util.Log.i("QuestYouTube",state)
                         t.playerState=state
@@ -1191,7 +1301,14 @@ class MediaNavigationService:AccessibilityService(){
                 }
                 if(youtube!=null&&youtube.adVisible()){
                     // The underlying title and Pause may belong to different content.
-                    // Never click the invitation, Skip, ad surface, reveal or playback controls here.
+                    // Only the explicit Skip action can be used. Never interact with the ad itself.
+                    if(t.target==vr&&allowedAds()&&!t.skipAttempted&&t.selected&&t.actions<7&&
+                        skip(nodes,t.selectedTitle,nodes.first().info.windowId){
+                            task===t&&t.permitted()&&allowedAds()&&SystemClock.elapsedRealtime()<t.deadline
+                        }){
+                        t.skipAttempted=true
+                        t.actions++
+                    }
                     if(t.adSince==0L){
                         t.adSince=now
                         t.status("Waiting for the YouTube ad to finish…")
@@ -1208,8 +1325,13 @@ class MediaNavigationService:AccessibilityService(){
                     return
                 }
                 if(changed&&pausedControl&&(!isYouTube||titlePresent)){
+                    val window=nodes.first().info.windowId
+                    val watch=isYouTube&&t.target==vr&&t.permitted()&&allowedAds()
+                    if(t.skipAttempted)android.util.Log.i("QuestYouTube","skip_returned=true")
                     cancelTask("The requested result was selected and the player now exposes a Pause control. Playback appears to have started.",
-                        MediaEvidence.PLAYER_CONTROL,PlaybackTarget(t.request.app,t.target,nodes.first().info.windowId));return
+                        MediaEvidence.PLAYER_CONTROL,PlaybackTarget(t.request.app,t.target,window))
+                    if(watch&&task==null)armAds(t,window)
+                    return
                 }
                 if(changed&&t.selected&&t.target=="com.google.android.apps.youtube.vr.oculus"&&
                     youtube?.canRevealPlayer(now-t.stageAt,t.playerRevealRequested)==true){

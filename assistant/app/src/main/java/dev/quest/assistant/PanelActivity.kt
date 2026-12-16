@@ -856,7 +856,7 @@ class PanelActivity : Activity() {
         val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Fresh consent — this session only",18f))
         val background=check("Keep listening in other apps until I say Stop listening",BackgroundVoiceService.enabled(),"Background voice")
-        content.addView(label("No wake word. Speech is recognized locally. Conversation and recent context can go to your approved ChatGPT plan. Nearby voices may trigger actions. Use earphones for media. Closing this panel keeps voice on. Screen off pauses listening. Say Stop listening or use the notification to end it.",13f,soft))
+        content.addView(label("No wake word. Speech is recognized locally. Conversation and recent context can go to your approved ChatGPT plan. Nearby voices may trigger actions. Use earphones for media. With session media actions enabled, Rosie uses available Skip ad buttons in YouTube videos she starts. Closing this panel keeps voice on. Screen off pauses listening. Say Stop listening or use the notification to end it.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Skip confirmations for media and ordinary device actions this session",!session.nativeConfirmEach,"Skip action confirmation")
@@ -951,7 +951,7 @@ class PanelActivity : Activity() {
                 else {dialog.dismiss();ContinuousChecks.start(app)}
             }
         }
-        val checkHint=label("These checks use fixed requests without speech. YouTube searches twice and plays the first video. Stremio plays Overlord S1E1, changes stream, then plays the next episode. Say Stop to cancel. "+ContinuousChecks.report,14f,soft)
+        val checkHint=label("These checks use fixed requests without speech. YouTube searches twice, plays the first video, then pauses it. Stremio plays Overlord S1E1, changes stream, then plays the next episode. Say Stop to cancel. "+ContinuousChecks.report,14f,soft)
         val checkYouTube=followCheck("Check YouTube follow-ups",MediaApp.YOUTUBE)
         val checkStremio=followCheck("Check stream recovery",MediaApp.STREMIO)
         val scanDetail=label("Open Stremio screens and save an inventory of the controls Android exposes.",14f)

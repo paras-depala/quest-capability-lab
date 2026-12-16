@@ -634,6 +634,7 @@ internal object AssistantSession {
         val started=MediaNavigation.playback(control,target,permitted){result->
             if(operation==attempt){
                 busy=false
+                checkEvidence=result.evidence
                 if(probe!=null){notice(result.detail);finishAcceptanceProbe(probe,result)}
                 else reportLocalReply(result.detail)
             }

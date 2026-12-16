@@ -70,6 +70,12 @@ class BackgroundVoiceService : Service() {
             if(!service.canListen()||service.speaking||service.pendingApproval!=null||AssistantSession.busy||
                 !AssistantSession.mediaPreauthorized)return false
             // Only fixed, local media follow-ups from the visible Checks page.
+            if(text=="Pause"){
+                val target=MediaNavigation.playbackTarget()?.takeIf{it.app==MediaApp.YOUTUBE}?:return false
+                service.stopCapture()
+                service.runPlaybackAction(PlaybackControl.PAUSE,target,false)
+                return true
+            }
             val step=MediaConversation.parse(text)
             val request=MediaRules.parse(text)
             if(step==null&&request?.episode!=EpisodeSelection.Next)return false

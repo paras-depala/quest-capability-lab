@@ -124,6 +124,34 @@ class YouTubeUiTest {
         assertFalse(YouTubeUi(player + Node(labels = listOf("Ad 1 of 2"))).hasSelectedTitle(title))
     }
 
+    @Test fun skipRequiresAnEnabledUnambiguousAdActionOnTheRequestedPlayer() {
+        val ad = listOf(Node(id="video_title",labels=listOf(title)),Node(labels=listOf("Ad 1 of 2")))
+        val skip = Node(clickable=true,labels=listOf("Skip ads"))
+        assertEquals(2,YouTubeUi(ad+skip).skipAd(title))
+        assertEquals(2,YouTubeUi(ad+skip.copy(labels=listOf("Skip"))).skipAd(title))
+        assertEquals(2,YouTubeUi(ad+Node(clickable=true)+Node(parent=2,labels=listOf("Skip ad"))).skipAd(title))
+        assertNull(YouTubeUi(ad+skip).skipAd("other title"))
+        assertNull(YouTubeUi(ad+skip+skip).skipAd(title))
+        assertNull(YouTubeUi(ad+skip.copy(enabled=false)).skipAd(title))
+        assertNull(YouTubeUi(ad+skip+Node(password=true)).skipAd(title))
+        assertNull(YouTubeUi(ad+skip+Node(collection=true)).skipAd(title))
+        assertNull(YouTubeUi(ad+skip.copy(id="player_ui_container")).skipAd(title))
+        for(label in listOf("Skip in 5","Skip intro","Skip to next","Visit advertiser","Buy","Next"))
+            assertNull(YouTubeUi(ad+skip.copy(labels=listOf(label))).skipAd(title))
+        assertNull(YouTubeUi(ad.take(1)+skip.copy(labels=listOf("Skip"))).skipAd(title))
+    }
+
+    @Test fun playbackControlRevealsOnlyOnceAndNeverOnAnAdOrAnotherPackage() {
+        val target = "com.google.android.apps.youtube.vr.oculus"
+        val nodes = listOf(Node(), Node(parent = 0), Node(parent = 1,
+            id = "$target:id/player_ui_container", labels = listOf("Video player"), clickable = true))
+        assertEquals(2, YouTubeUi(nodes).controlReveal(target, false))
+        assertNull(YouTubeUi(nodes).controlReveal(target, true))
+        assertNull(YouTubeUi(nodes).controlReveal("com.google.android.youtube", false))
+        assertNull(YouTubeUi(nodes + Node(labels = listOf("Ad 1 of 2"))).controlReveal(target, false))
+        assertNull(YouTubeUi(nodes + Node(labels = listOf("Pause"))).controlReveal(target, false))
+    }
+
     @Test fun questCanRevealOnlyTheUnobstructedHiddenPlayer() {
         val root = Node()
         val wrapper = Node(parent = 0)

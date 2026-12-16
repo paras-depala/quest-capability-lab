@@ -50,20 +50,25 @@ internal object ContinuousChecks {
         if(job!==j)return
         if(!valid(j)){end(j,"expired");return}
         if(session.busy){ui.postDelayed({observe(j)},500L);return}
-        val expected=if(j.app==MediaApp.YOUTUBE&&j.index<2)MediaEvidence.MATCHING_RESULTS else MediaEvidence.PLAYER_CONTROL
+        val expected=when{
+            j.app==MediaApp.YOUTUBE&&j.index<2->MediaEvidence.MATCHING_RESULTS
+            j.app==MediaApp.YOUTUBE&&j.index==3->MediaEvidence.PAUSED
+            else->MediaEvidence.PLAYER_CONTROL
+        }
         if(session.replySerial!=j.serial+1||session.checkEvidence!=expected||
             MediaNavigation.playbackTarget()?.app!=j.app){end(j,"unverified");return}
-        if(j.index==2){end(j,"observed");return}
+        if(j.index==(if(j.app==MediaApp.YOUTUBE)3 else 2)){end(j,"observed");return}
+        val target=MediaNavigation.playbackTarget()?:return end(j,"lost_focus")
         val token=session.operationToken()
         note(j.app.name+" step="+(j.index+1)+" observed")
         ui.postDelayed({
             if(!valid(j)||session.busy||session.operationToken()!=token||session.replySerial!=j.serial+1||
-                MediaNavigation.playbackTarget()?.app!=j.app){end(j,"changed");return@postDelayed}
+                MediaNavigation.playbackTarget()!=target){end(j,"changed");return@postDelayed}
             j.index++
             val text=if(j.app==MediaApp.YOUTUBE) {
-                if(j.index==1)"Go back and search for Markiplier" else "Select the first video"
+                when(j.index){1->"Go back and search for Markiplier";2->"Select the first video";else->"Pause"}
             }else if(j.index==1)"It's buffering" else "Play the next episode"
             dispatch(j,text)
-        },if(j.app==MediaApp.YOUTUBE)7500L else 6500L)
+        },if(j.index==2)11000L else if(j.app==MediaApp.YOUTUBE)7500L else 6500L)
     }
 }

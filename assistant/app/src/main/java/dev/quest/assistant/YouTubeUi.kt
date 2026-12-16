@@ -169,6 +169,33 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     }
 
     fun adVisible()=nodes.any{node->node.labels.any{playerAdLabel(it)}}
+    // Never infer Skip from a countdown, location, or generic player action.
+    fun skipAd(title:String):Int? {
+        if(!adVisible()||nodes.any{it.editable||it.password||it.collection}||!samePlayer(title))return null
+        val exact=setOf("skip ads","skip ad")
+        val marked=nodes.any{n->n.labels.any{key(it) in setOf("ad","advertisement","about this ad")||playerAd.matches(key(it))}}
+        val choices=nodes.indices.mapNotNull { i->
+            val n=nodes[i]
+            val labels=n.labels.map(::key).filter{it.isNotEmpty()}
+            if(!n.safe||labels.isEmpty()||labels.any{it !in exact&&!(marked&&it=="skip")})return@mapNotNull null
+            val owner=if(n.clickable)i else n.parent?:return@mapNotNull null
+            val action=nodes[owner]
+            if(!action.clickable||!action.safe||action.labels.any{key(it).isNotEmpty()&&key(it) !in labels}||
+                resource(action.id) in setOf("player_ui_container","video_title","video_thumbnail","video_card")||
+                owner!=i&&children[owner]?.size!=1)return@mapNotNull null
+            owner
+        }
+        return choices.distinct().singleOrNull()
+    }
+    fun samePlayer(title:String):Boolean {
+        if(title.isBlank())return false
+        val fields=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
+        return if(fields.isEmpty())hiddenPlayerReveal()!=null else key(title) in fields
+    }
+    fun skipState(title:String):String {
+        val labelled=nodes.any{n->n.labels.any{key(it) in setOf("skip","skip ad","skip ads")}}
+        return "skip_label="+labelled+" skip_ready="+(skipAd(title)!=null)
+    }
     fun titleState(title:String):String{
         val labels=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
         return "field="+labels.size+" exact="+(key(title) in labels)+" ad="+
@@ -189,6 +216,11 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     // but reserve the single reveal for controls that are still hidden after loading.
     fun canRevealPlayer(elapsedMs: Long, requested: Boolean) =
         !requested && elapsedMs >= 3_500L && hiddenPlayerReveal() != null
+
+    // A direct Pause or Resume request can reveal once, only on the verified VR surface.
+    fun controlReveal(target: String, requested: Boolean): Int? =
+        if (requested || target != "com.google.android.apps.youtube.vr.oculus" || adVisible()) null
+        else hiddenPlayerReveal()
 
     // On Quest the hidden player is a single labelled action inside two empty wrappers.
     fun hiddenPlayerReveal(): Int? {
