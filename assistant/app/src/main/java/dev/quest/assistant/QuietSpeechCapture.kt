@@ -42,7 +42,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
-    private val mediaNearby:Boolean=false,
+    private val mediaNearby:Boolean=false,private val continuous:Boolean=false,
     private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
     companion object {
         fun useAlternate(context:Context)=context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE)
@@ -54,6 +54,8 @@ internal class QuietSpeechCapture(private val context:Context,
         private const val MODEL_SHA256="4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
         private const val MODEL_SIZE=59721011L
         private val worker=Executors.newSingleThreadExecutor{r->Thread(r,"quest-quiet-speech")}
+        private val decoder=Executors.newSingleThreadExecutor{r->Thread(r,"quest-live-decoder")}
+        private val slots=java.util.concurrent.Semaphore(2)
         private var modelReady=false // accessed only by worker
         private fun modelPath(context:Context):String{
             val dir=File(context.noBackupFilesDir,"quiet-speech").apply{mkdirs()}
@@ -100,6 +102,42 @@ internal class QuietSpeechCapture(private val context:Context,
             runCatching{r.release()}
         }
     }
+    /** Capture stays live while the current clip is decoded. Only two pending clips may
+     * exist and a change of owner or operation invalidates the whole capture. */
+    private fun enqueue(clip:ShortArray,early:QuietDecoder.Preview,lastVoice:Long){
+        if(!slots.tryAcquire()){
+            early.invalidate()
+            clip.fill(0)
+            android.util.Log.i("QuestContinuous","queue_full")
+            return
+        }
+        decoder.execute{
+            try{
+                val stale={cancelled.get()||android.os.SystemClock.elapsedRealtime()-lastVoice>15_000L}
+                if(!stale()){
+                    val value=if(early.pending())early.await() else QuietDecoder.decode(clip,false,false,true,stale)
+                    val retry=ContinuousVoice.needsSearchRetry(value)&&!stale()
+                    val answer=if(retry){
+                        // Never reinterpret a weak utterance as a more privileged action.
+                        val second=QuietDecoder.decode(clip,true,false,false,stale)
+                        ContinuousVoice.recover(value,second)
+                    }else value
+                    if(!stale()){
+                        val kind=ContinuousVoice.kind(answer)
+                        android.util.Log.i("QuestContinuous","decoded="+kind+" retry="+retry+
+                            " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
+                        postResult(answer)
+                    }
+                }
+            }catch(_:Exception){
+                if(!cancelled.get())android.util.Log.i("QuestContinuous","decode_failed")
+            }finally{
+                clip.fill(0)
+                early.invalidate()
+                slots.release()
+            }
+        }
+    }
     @SuppressLint("MissingPermission")
     private fun run(){
         if(cancelled.get())return
@@ -108,7 +146,7 @@ internal class QuietSpeechCapture(private val context:Context,
             postFailure("Microphone permission has not been granted.");return
         }
         val ordinary=!interruptOnly&&!approval&&!backgroundCommands&&practiceInput==null
-        val preview=QuietDecoder.Preview()
+        var preview=QuietDecoder.Preview()
         var lastVoice=0L
         var decodeStart=0L
         var held=false
@@ -232,12 +270,21 @@ internal class QuietSpeechCapture(private val context:Context,
                             postStage("Incomplete or overlong audio discarded. Listening…")
                         }
                         QuietEndpoint.Event.COMPLETE->{
-                            if(preview.pending())break
+                            if(!continuous&&preview.pending())break
                             // Preserve a little trailing silence; discard the rest.
                             val kept=if(interruptOnly||approval||backgroundCommands)used.coerceAtLeast(frame.size)
                                 else (used-(endpoint.completedSilence-QuietEndpoint.PREVIEW_AT)*frame.size).coerceAtLeast(frame.size)
                             val clip=ShortArray(maxOf(kept,rate*2))
                             utterance.copyInto(clip,0,0,kept)
+                            if(continuous){
+                                val early=preview
+                                preview=QuietDecoder.Preview()
+                                enqueue(clip,early,lastVoice)
+                                utterance.fill(0,0,used);used=0
+                                ring.forEach{it.fill(0)};ringCount=0;index=0
+                                lastVoice=0L;decodeStart=0L
+                                continue
+                            }
                             pcm=clip
                             break
                         }

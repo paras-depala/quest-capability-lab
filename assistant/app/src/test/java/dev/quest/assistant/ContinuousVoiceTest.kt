@@ -34,6 +34,17 @@ class ContinuousVoiceTest {
         assertFalse(tools.contains("force_stop_app"))
         assertFalse(tools.contains("open_app_settings"))
     }
+    @Test fun silentRetryNeverUpgradesAnUnclearTurnToPlaybackOrClose(){
+        val filler=heard("Thank you")
+        val clear=heard("Search YouTube for weather")
+        assertTrue(ContinuousVoice.needsSearchRetry(null))
+        assertTrue(ContinuousVoice.needsSearchRetry(filler))
+        assertEquals(clear,ContinuousVoice.recover(filler,clear))
+        assertEquals(filler,ContinuousVoice.recover(filler,heard("Close Stremio and search YouTube for weather")))
+        assertNull(ContinuousVoice.recover(null,heard("Play a video on YouTube")))
+        assertEquals(clear,ContinuousVoice.recover(clear,heard("Search YouTube for something else")))
+        assertEquals("stop",ContinuousVoice.kind(ContinuousVoice.recover(null,heard("Stop listening"))))
+    }
     @Test fun understandableSearchUsesTheFirstTranscript(){
         val words="Search YouTube for Markiplier"
         val value=QuietTranscript(words,.54f,.51f)

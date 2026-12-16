@@ -29,5 +29,20 @@ internal object ContinuousVoice {
         }
         return value.usableForControl() || (!media && value.confidence >= .65f && !request.containsMatchIn(words))
     }
+    fun kind(v:QuietTranscript?):String=when{
+        v==null->"empty"
+        AbortWords.recognized(v)!=null->"stop"
+        !v.usableForPrompt()->"unclear"
+        incidental.matches(MediaRules.normalized(v.text))->"incidental"
+        MediaConversation.searchOnly(v.text)->"search"
+        v.usableForControl()->"control_score"
+        else->"conversation_score"
+    }
+    fun needsSearchRetry(value:QuietTranscript?)=kind(value) in setOf("empty","unclear","incidental")
+    fun recover(first:QuietTranscript?,second:QuietTranscript?):QuietTranscript?{
+        if(!needsSearchRetry(first)||second==null)return first
+        if(AbortWords.recognized(second)!=null)return second
+        return if(second.usableForPrompt()&&MediaConversation.searchOnly(second.text))second else first
+    }
     fun clean(text:String) = text.trim().replace(Regex("""^(?:hey\s+)?rosie[,\s:]+""",RegexOption.IGNORE_CASE),"").trim()
 }

@@ -194,6 +194,7 @@ class BackgroundVoiceService : Service() {
             mediaAtCapture=nearby
             captureSpeech=speaking
             val barge=speaking&&!interruptOnly
+            val continuous=!speaking&&!interruptOnly&&approval==null
             val epoch=session.nativePermissionEpoch
             val op=session.operationToken()
             val thread=session.activeThreadId()
@@ -213,8 +214,7 @@ class BackgroundVoiceService : Service() {
                 },
                 result = { value ->
                     val cut=held
-                    stopCapture()
-                    nextCapture = SystemClock.elapsedRealtime() + 120
+                    if(!continuous){stopCapture();nextCapture = SystemClock.elapsedRealtime() + 120}
                     if (canListen() && (AbortWords.recognized(value)!=null ||
                         epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
@@ -224,6 +224,8 @@ class BackgroundVoiceService : Service() {
                             acceptTurn(value,approval,interruptOnly)
                         }
                     }
+                    if(continuous&&(session.busy||session.operationToken()!=op||session.nativePermissionEpoch!=epoch||
+                        session.activeThreadId()!=thread||speaking||!canListen()))stopCapture()
                 },
                 failure = {
                     stopCapture()
@@ -239,7 +241,7 @@ class BackgroundVoiceService : Service() {
                 playback = speaking,
                 requireUnsilenced = true,
                 backgroundCommands = false,
-                mediaNearby=nearby,
+                mediaNearby=nearby,continuous=continuous,
                 onHold=if(barge)({value-> if(speaking){held=value;speech.hold(value)}}) else null
             ).also { it.start() }
         }
@@ -281,7 +283,7 @@ class BackgroundVoiceService : Service() {
                 val follow=session.awaitingPlaybackDetail(value.text)
                 if(ContinuousVoice.accept(value,nearby,follow,if(now<echoUntil)lastSpoken else "")){
                     route(ContinuousVoice.clean(value.text),value.usableForControl())
-                }else trace("ignored media="+nearby)
+                }else trace("ignored media="+nearby+" kind="+ContinuousVoice.kind(value))
             }
         }
     }
