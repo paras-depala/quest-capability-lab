@@ -9,8 +9,19 @@ internal object ContinuousChecks {
     private val ui=Handler(Looper.getMainLooper())
     private val session get()=AssistantSession
     private class Job(val app:MediaApp,val epoch:Long,val thread:String,val started:Long,
-        val flow:Boolean=false,val context:Boolean=false,var index:Int=0,var serial:Long=0)
-    private val Job.label get()=if(context)"CONTEXT" else app.name
+        val flow:Boolean=false,val context:Boolean=false,val player:Boolean=false,var index:Int=0,var serial:Long=0)
+    private val Job.label get()=if(player)"PLAYER" else if(context)"CONTEXT" else app.name
+    private val playerSequence=listOf(
+        "Play Wistoria Wand and Sword season one episode one on Stremio 2D" to MediaEvidence.PLAYER_CONTROL,
+        "Pause" to MediaEvidence.PAUSED,
+        "Play" to MediaEvidence.RESUMED,
+        "Show the controls" to MediaEvidence.MENU,
+        "Audio tracks" to MediaEvidence.MENU,
+        "Close this menu" to MediaEvidence.MENU,
+        "Subtitles" to MediaEvidence.MENU,
+        "Scroll down" to MediaEvidence.MOVED,
+        "Scroll up" to MediaEvidence.MOVED,
+        "Back to the video" to MediaEvidence.MENU)
     private val contextSequence=listOf(
         "Search YouTube for Chinese dragons" to MediaEvidence.MATCHING_RESULTS,
         "Play the first video" to MediaEvidence.PLAYER_CONTROL,
@@ -54,6 +65,13 @@ internal object ContinuousChecks {
             else "Play Overlord season one episode one on Stremio 2D"
         dispatch(j,text)
     }
+    fun startPlayer(){
+        if(job!=null||session.busy||!session.playerCheckAvailable()||!MediaNavigation.available())return
+        val j=Job(MediaApp.STREMIO,session.nativePermissionEpoch,session.activeThreadId(),
+            SystemClock.elapsedRealtime(),player=true)
+        job=j
+        dispatch(j,playerSequence.first().first)
+    }
     fun startContext(){
         if(job!=null||session.busy||!session.checkContextAvailable()||!MediaNavigation.available())return
         val j=Job(MediaApp.YOUTUBE,session.nativePermissionEpoch,session.activeThreadId(),
@@ -62,14 +80,17 @@ internal object ContinuousChecks {
         dispatch(j,contextSequence.first().first)
     }
     private fun valid(j:Job)=job===j&&session.nativePermissionEpoch==j.epoch&&session.activeThreadId()==j.thread&&
-        session.mediaPreauthorized&&(if(j.context)session.checkContextAvailable() else BackgroundVoiceService.enabled())&&
+        session.mediaPreauthorized&&(if(j.player)session.playerCheckAvailable() else if(j.context)session.checkContextAvailable() else BackgroundVoiceService.enabled())&&
         SystemClock.elapsedRealtime()-j.started<480_000L
     private fun dispatch(j:Job,text:String){
         if(!valid(j)||session.busy){end(j,"unavailable");return}
         j.serial=session.replySerial
         session.resetCheckEvidence()
         note(j.label+" step="+(j.index+1)+" running")
-        if(j.context){
+        if(j.player&&j.index>0){
+            val step=MediaConversation.parse(text)?:return end(j,"unrecognized")
+            session.followMedia(text,step,false){valid(j)}
+        }else if(j.context){
             when(j.index){
                 3->if(!session.checkModelPause{valid(j)})return end(j,"unavailable")
                 else->{
@@ -89,6 +110,7 @@ internal object ContinuousChecks {
         if(!valid(j)){end(j,"expired");return}
         if(session.busy){ui.postDelayed({observe(j)},500L);return}
         val expected=when{
+            j.player->playerSequence[j.index].second
             j.context->contextSequence[j.index].second
             j.flow->sequence[j.index].second
             j.app==MediaApp.YOUTUBE&&j.index<2->MediaEvidence.MATCHING_RESULTS
@@ -98,7 +120,7 @@ internal object ContinuousChecks {
         }
         if(session.replySerial!=j.serial+1||session.checkEvidence!=expected||
             MediaNavigation.playbackTarget()?.app!=j.app){end(j,"unverified");return}
-        if(j.index==(if(j.context)contextSequence.lastIndex else if(j.flow)sequence.lastIndex else if(j.app==MediaApp.YOUTUBE)5 else 2)){end(j,"observed");return}
+        if(j.index==(if(j.player)playerSequence.lastIndex else if(j.context)contextSequence.lastIndex else if(j.flow)sequence.lastIndex else if(j.app==MediaApp.YOUTUBE)5 else 2)){end(j,"observed");return}
         val target=MediaNavigation.playbackTarget()?:return end(j,"lost_focus")
         val token=session.operationToken()
         note(j.label+" step="+(j.index+1)+" observed")
@@ -106,10 +128,10 @@ internal object ContinuousChecks {
             if(!valid(j)||session.busy||session.operationToken()!=token||session.replySerial!=j.serial+1||
                 MediaNavigation.playbackTarget()!=target){end(j,"changed");return@postDelayed}
             j.index++
-            val text=if(j.context)contextSequence[j.index].first else if(j.flow)sequence[j.index].first else if(j.app==MediaApp.YOUTUBE) {
+            val text=if(j.player)playerSequence[j.index].first else if(j.context)contextSequence[j.index].first else if(j.flow)sequence[j.index].first else if(j.app==MediaApp.YOUTUBE) {
                 when(j.index){1->"Go back and search for Markiplier";2->"Select the first video";4->"Resume";else->"Pause"}
             }else if(j.index==1)"It's buffering" else "Play the next episode"
             dispatch(j,text)
-        },when{j.context->1100L;j.flow->if(j.index==2)2600L else 800L;j.index==2->11000L;j.index==4->1400L;j.app==MediaApp.YOUTUBE->7500L;else->6500L})
+        },when{j.player->if(j.index==0)6000L else 850L;j.context->1100L;j.flow->if(j.index==2)2600L else 800L;j.index==2->11000L;j.index==4->1400L;j.app==MediaApp.YOUTUBE->7500L;else->6500L})
     }
 }

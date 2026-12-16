@@ -39,6 +39,9 @@ internal object MediaNavigation{
         service?.beginStremioDiscovery(target,allowed,finished)==true
     fun leavePlayer(target:PlaybackTarget,allowed:()->Boolean)=service?.leavePlayer(target,allowed)==true
     fun checkedTitlePick()=service?.checkedTitlePick()
+    fun player(command:PlayerCommand,target:PlaybackTarget,permitted:()->Boolean,identity:PlayerIdentity?,
+               paused:Boolean,prior:TrackSpec?,complete:(MediaOutcome)->Unit):Boolean=
+        service?.beginPlayer(command,target,permitted,identity,paused,prior,complete)==true
     fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
     fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean =
         service?.beginPlayback(control,target,permitted,complete)==true
@@ -169,6 +172,24 @@ class MediaNavigationService:AccessibilityService(){
         }catch(_:Exception){endAds()}
     }
     private var task:Task?=null
+    private var playerJob:StremioRunner?=null
+    private var sheetParent:Pair<Int,Int>?=null
+    internal fun beginPlayer(command:PlayerCommand,target:PlaybackTarget,permitted:()->Boolean,identity:PlayerIdentity?,
+                             paused:Boolean,prior:TrackSpec?,complete:(MediaOutcome)->Unit):Boolean{
+        if(task!=null||playback!=null||playerJob!=null||stremioDiscovery.active||!permitted()||
+            target.packageName!="com.stremio.twod"||activePlaybackTarget()!=target)return false
+        endAds()
+        filter(target.packageName)
+        val job=StremioRunner(this,ui,target,command,permitted,identity,paused,prior,
+            sheetParent?.takeIf{it.first==target.windowId}?.second,{sheetParent=it}){
+            playerJob=null
+            filter(null)
+            complete(it)
+        }
+        playerJob=job
+        job.start()
+        return true
+    }
     private var playback:PlaybackTask?=null
     private val stremioDiscovery=StremioActionDiscovery(this,ui){getRootInActiveWindow(0)}
     private val tick=Runnable{step()}
@@ -194,7 +215,7 @@ class MediaNavigationService:AccessibilityService(){
     }
     internal fun begin(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
                        complete:(MediaOutcome)->Unit):Boolean{
-        if(task!=null||playback!=null||stremioDiscovery.active||target !in request.app.packages||!permitted())return false
+        if(playerJob!=null||task!=null||playback!=null||stremioDiscovery.active||target !in request.app.packages||!permitted())return false
         endAds()
         val timeout=if(request.app==MediaApp.STREMIO&&request.episode!=null)200_000L else if(request.app==MediaApp.YOUTUBE&&request.play)145_000L else 75_000L
         task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+timeout)
@@ -206,7 +227,7 @@ class MediaNavigationService:AccessibilityService(){
         return true
     }
     internal fun beginStremioDiscovery(target:AppTarget,allowed:()->Boolean,finished:(String,String,Boolean)->Unit):Boolean{
-        if(task!=null||playback!=null||stremioDiscovery.active)return false
+        if(playerJob!=null||task!=null||playback!=null||stremioDiscovery.active)return false
         endAds()
         val started=stremioDiscovery.start(target,allowed){report,status,show->
             filter(null)
@@ -251,6 +272,8 @@ class MediaNavigationService:AccessibilityService(){
     }
     internal fun cancelTask(reason:String,evidence:MediaEvidence=MediaEvidence.UNVERIFIED,player:PlaybackTarget?=null,clock:StremioPlayer.Clock?=null){
         endAds()
+        sheetParent=null
+        playerJob?.cancel(reason,evidence)
         stremioDiscovery.cancel(reason)
         playback?.let{p->finishPlayback(p,reason+if(p.dispatched)" Android accepted the playback command before stopping." else "",evidence)}
         val t=task?:return
@@ -312,6 +335,8 @@ class MediaNavigationService:AccessibilityService(){
     }
     internal fun cancelByUser(){
         endAds()
+        sheetParent=null
+        playerJob?.cancel("Stopped Stremio controls.",MediaEvidence.STOPPED)
         stremioDiscovery.cancel("Stremio discovery stopped by you. Partial results were saved.")
         playback?.let{p->
             HeadsetAcceptance.note(HeadsetAcceptance.Signal.MEDIA_STOPPED)
@@ -341,7 +366,7 @@ class MediaNavigationService:AccessibilityService(){
         PlaybackTarget(app,target,root.windowId)
     }.getOrNull()
     internal fun beginPlayback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean{
-        if(task!=null||playback!=null||stremioDiscovery.active||!permitted())return false
+        if(playerJob!=null||task!=null||playback!=null||stremioDiscovery.active||!permitted())return false
         try {
             if(target.app==MediaApp.YOUTUBE)clearCache()
             val root=getRootInActiveWindow(0)
@@ -1107,7 +1132,7 @@ class MediaNavigationService:AccessibilityService(){
         it.safe&&it.labels.isEmpty()&&!it.info.isClickable&&!it.info.isEditable&&!it.info.isScrollable
     }
     internal fun leavePlayer(target:PlaybackTarget,allowed:()->Boolean):Boolean=runCatching{
-        if(!allowed()||target.packageName!="com.stremio.twod"||task!=null||playback!=null)return false
+        if(!allowed()||target.packageName!="com.stremio.twod"||playerJob!=null||task!=null||playback!=null)return false
         clearCache()
         val root=getRootInActiveWindow(0)?:return false
         if(root.packageName?.toString()!=target.packageName||root.windowId!=target.windowId)return false

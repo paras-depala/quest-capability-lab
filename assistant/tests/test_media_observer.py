@@ -29,6 +29,13 @@ class ObserverTest(unittest.TestCase):
             if job == "youtube-flow":
                 self.assertEqual("job-mismatch", observer.progress("youtube", events)[2])
 
+    def test_player_receipt_not_recovery(self):
+        events = ["check PLAYER step=1 running", "check PLAYER step=1 observed",
+                  "check PLAYER step=2 running", "check PLAYER step=2 unverified"]
+        self.assertEqual(("FAIL", 2, "unverified"), observer.progress("stremio-player", events))
+        self.assertEqual("sequence", observer.progress("stremio", events)[2])
+        self.assertFalse(observer.EVENT.fullmatch("check PLAYER step=11 running"))
+
     def test_no_raw_log_payload_returned(self):
         events = ["check YOUTUBE step=1 running", "personal", "check YOUTUBE step=1 unverified"]
         self.assertEqual(("FAIL", 1, "unverified"), observer.progress("youtube-flow", events))

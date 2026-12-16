@@ -43,6 +43,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
     private val mediaNearby:Boolean=false,private val continuous:Boolean=false,private val pausedPlayer:Boolean=false,
+    private val queuedTurn:((Long)->Unit)?=null,
     private val onTurn:((Long,Long)->Unit)?=null,private val onDecode:((Boolean)->Unit)?=null,private val onSpeech:((Boolean)->Unit)?=null,
     private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
     companion object {
@@ -141,7 +142,7 @@ internal class QuietSpeechCapture(private val context:Context,
             android.util.Log.i("QuestContinuous","queue_full id="+id)
             return
         }
-        ui.post{if(!cancelled.get())onDecode?.invoke(true)}
+        ui.post{if(!cancelled.get()){queuedTurn?.invoke(id);onDecode?.invoke(true)}}
         decoder.execute{
             val began=android.os.SystemClock.elapsedRealtime()
             try{

@@ -279,6 +279,8 @@ class BackgroundVoiceService : Service() {
             val epoch=session.nativePermissionEpoch
             val op=session.operationToken()
             val thread=session.activeThreadId()
+            val turnTargets=linkedMapOf<Long,PlaybackTarget?>()
+            var stalePlayer=false
             captureApproval = approval
             capture = QuietSpeechCapture(applicationContext,
                 ready = {
@@ -300,7 +302,7 @@ class BackgroundVoiceService : Service() {
                     val cut=held
                     if(!continuous){stopCapture();nextCapture = SystemClock.elapsedRealtime() + 120}
                     if (canListen() && (AbortWords.recognized(value)!=null ||
-                        epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
+                        !stalePlayer&&epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         if(AbortWords.recognized(value)!=null)acceptTurn(value,approval,interruptOnly)
                         else if(!echo&&resuming&&session.busy&&value?.usableForControl()==true&&
@@ -347,7 +349,17 @@ class BackgroundVoiceService : Service() {
                 requireUnsilenced = true,
                 backgroundCommands = false,
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
-                onTurn={id,end->lastId=id;heardAt=end;if(!session.busy&&!ContinuousChecks.active())session.resetCheckEvidence()},
+                queuedTurn={id->
+                    if(continuous&&canListen()&&session.mediaPreauthorized){
+                        if(turnTargets.size>=3)turnTargets.remove(turnTargets.keys.first())
+                        turnTargets[id]=MediaNavigation.playbackTarget()
+                    }
+                },
+                onTurn={id,end->
+                    lastId=id;heardAt=end
+                    stalePlayer=turnTargets.containsKey(id)&&turnTargets.remove(id)!=MediaNavigation.playbackTarget()
+                    if(!session.busy&&!ContinuousChecks.active())session.resetCheckEvidence()
+                },
                 onDecode={start->decoding=(decoding+if(start)1 else -1).coerceAtLeast(0)},
                 onSpeech=if(nearby&&continuous)({active->if(active)duck() else releaseFocus()}) else null,
                 onHold=if(barge)({value-> if(speaking){held=value;speech.hold(value)}}) else null
@@ -410,7 +422,7 @@ class BackgroundVoiceService : Service() {
                 handle(command)
             }else if(!busy&&window.awake(now)&&value!=null){
                 val nearby=mediaAtCapture||mediaPlaying()
-                val follow=session.awaitingPlaybackDetail(value.text)
+                val follow=session.playerAnswer(value.text)!=null||session.awaitingPlaybackDetail(value.text)
                 if(ContinuousVoice.accept(value,nearby,follow,if(now<echoUntil)lastSpoken else "")){
                     route(ContinuousVoice.clean(value.text),value.usableForControl())
                 }else trace("ignored media="+nearby+" kind="+ContinuousVoice.kind(value))
@@ -421,7 +433,7 @@ class BackgroundVoiceService : Service() {
     private fun route(text:String,confident:Boolean,synthetic:Boolean=false){
         if(text.isBlank()||!canListen()||session.busy)return
         if(!synthetic)ContinuousChecks.stop()
-        val step=MediaConversation.parse(text)
+        val step=session.playerAnswer(text)?:MediaConversation.parse(text)
         val request=session.movieChoice(text)?:MediaRules.parse(text)
         if(step!=null||request!=null){
             if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Please repeat that media request.");return}

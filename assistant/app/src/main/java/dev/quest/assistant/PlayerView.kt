@@ -1,0 +1,81 @@
+package dev.quest.assistant
+
+/** One immutable observation. Indices are valid only in this tree. */
+internal data class PlayerNode(val text:String="",val parent:Int=-1,val click:Boolean=false,
+    val selected:Boolean=false,val focused:Boolean=false,val up:Boolean=false,val down:Boolean=false,
+    val width:Int=0,val height:Int=0,val state:String="",val range:Int?=null,val end:Int?=null,
+    val editable:Boolean=false,val focusable:Boolean=false,val interactive:Boolean=false)
+internal data class TrackRow(val owner:Int,val text:String,val selected:Boolean,val focused:Boolean,val column:Int){
+    val spec=TrackSpec.read(text)
+}
+
+internal class PlayerView(val nodes:List<PlayerNode>){
+    val labels=nodes.map{it.text}.filter{it.isNotBlank()}
+    private val keys=nodes.map{MediaRules.normalized(it.text)}
+    private val children=nodes.indices.groupBy{nodes[it].parent}
+    fun ancestors(i:Int)=generateSequence(i){nodes.getOrNull(it)?.parent?.takeIf{p->p>=0}}.take(20)
+    fun owner(i:Int)=ancestors(i).take(4).firstOrNull{nodes[it].click}
+    private val modal=keys.any{it in setOf("drag handle","close sheet","close bottom sheet")}
+    val sheet=if(modal)TrackKind.entries.singleOrNull{k->keys.contains(MediaRules.normalized(k.title))} else null
+    val clock=StremioPlayer.clock(labels)?:if(keys.contains("audio tracks")&&keys.contains("playback speed")&&
+        nodes.any{it.range!=null}&&keys.any{it.contains(Regex("""\b(?:s\d+ ?e\d+|\d+x\d+)\b"""))})
+        StremioPlayer.clock(labels,true) else null
+    val overlay=!modal&&clock!=null
+    val hidden=nodes.size in 1..8&&labels.isEmpty()&&nodes.none{it.click||it.down||it.up||it.editable||it.interactive}
+    val loading=keys.any{it in setOf("loading","buffering","error","retry","reconnecting","playback error")}
+    fun button(vararg wanted:String)=keys.indices.filter{keys[it] in wanted}.mapNotNull{owner(it)}.distinct().singleOrNull()
+    private val columns=nodes.indices.filter{nodes[it].down||nodes[it].up}
+    private fun row(i:Int):TrackRow?{
+        val own=owner(i)?:return null
+        val n=nodes[own]
+        val path=ancestors(i).takeWhile{it!=own}.plus(sequenceOf(own))
+        return TrackRow(own,nodes[i].text,path.any{nodes[it].selected||MediaRules.normalized(nodes[it].state) in setOf("selected","checked","active")},
+            n.focused,ancestors(own).firstOrNull{it in columns}?:-1)
+    }
+    private val rows=if(sheet==null)emptyList() else nodes.indices.mapNotNull{i->
+        if(nodes[i].text.isEmpty()||TrackSpec.read(nodes[i].text)==null)null else row(i)
+    }.distinctBy{it.owner}
+    private val group=rows.groupBy{nodes[it.owner].parent}.filterValues{it.size>1}.keys.singleOrNull()
+    private val langColumn=group?.takeIf{it in columns}?:rows.firstOrNull{it.column>=0}?.column
+    val languages=when{
+        sheet!=TrackKind.SUBS->rows
+        group!=null->rows.filter{nodes[it.owner].parent==group}
+        langColumn!=null->rows.filter{it.column==langColumn}
+        else->rows
+    }
+    val disabled=sheet==TrackKind.SUBS&&"subtitles disabled" in keys
+    val delay=sheet==TrackKind.SUBS&&keys.any{it=="delay"||it=="subtitle delay"||it=="subtitles delay"}
+    val sources=rows-languages.toSet()
+    fun activeSource(version215:Boolean)=sources.singleOrNull()?.takeIf{
+        version215&&delay&&!disabled&&it.owner !in languages.map{r->r.owner}
+    }
+    val scroll=langColumn?:columns.singleOrNull()?.takeIf{
+        sheet!=null||keys.any{key->key in setOf("episodes","streams","select stream","select a stream")}
+    }
+    val viewport=scroll?.let{c->keys.indices.filter{keys[it].isNotEmpty()&&c in ancestors(it)}.map{keys[it]}}.orEmpty()
+    val listPage=!modal&&!overlay&&scroll!=null
+    val title=if(!overlay)null else keys.firstOrNull{it.contains(Regex("""\b(?:s\d+ ?e\d+|\d+x\d+|season \d+ episode \d+)\b"""))}
+    fun transport():Pair<Int,PlaybackControl?>?{
+        if(!overlay||loading)return null
+        val named=nodes.indices.mapNotNull{i->MediaRules.playbackButton(nodes[i].text)?.let{op->owner(i)?.let{it to op}}}.distinct()
+        if(named.isNotEmpty())return named.singleOrNull()
+        // 2.1.5 transport group: exactly two unlabeled leaf actions. The
+        // principal square is twice the size of the adjacent secondary one.
+        val groups=children.filterKeys{it>=0}.values.filter{group->group.size==2&&group.all{
+            val n=nodes[it]
+            n.click&&n.text.isEmpty()&&it !in children&&n.width>0&&kotlin.math.abs(n.width-n.height)<=2
+        }}
+        val pair=groups.singleOrNull()?:return null
+        return if(nodes[pair[0]].width.toFloat()/nodes[pair[1]].width in 1.85f..2.15f)pair[0] to null else null
+    }
+    companion object{
+        fun moved(before:List<String>,after:List<String>,down:Boolean):Boolean{
+            if(before==after||before.isEmpty()||after.isEmpty())return false
+            val a=if(down)before else after
+            val b=if(down)after else before
+            return (1..minOf(a.size,b.size)).any{k->a.takeLast(k)==b.take(k)&&
+                a.takeLast(k).any{key->a.count{it==key}==1&&b.count{it==key}==1}&&
+                (a.size>k||b.size>k)}
+        }
+    }
+}

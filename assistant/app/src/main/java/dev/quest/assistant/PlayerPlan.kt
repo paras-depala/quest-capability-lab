@@ -1,0 +1,256 @@
+package dev.quest.assistant
+
+internal sealed interface PlayerEffect {
+    data class Click(val i:Int):PlayerEffect
+    data class Scroll(val i:Int,val down:Boolean):PlayerEffect
+    data class Focus(val i:Int):PlayerEffect
+    data class Reveal(val down:Boolean):PlayerEffect
+    data object Back:PlayerEffect
+    data object Destination:PlayerEffect
+    data object Wait:PlayerEffect
+    data class End(val detail:String,val evidence:MediaEvidence):PlayerEffect
+}
+
+/** Advances one bounded operation. Effects are consumed at most once by the service. */
+internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
+    private val version215:Boolean,private val series:StremioSeries?=null,
+    private val wasPaused:Boolean=false,private val prior:TrackSpec?=null){
+    private val op=request.op
+    private var kind=request.kind
+    private var want=request.track
+    private var duration:Int?=null
+    private var heading:String?=null
+    private var reveals=0
+    private var first:StremioPlayer.Clock?=null
+    private var firstAt=0L
+    private var sent=false
+    private var opened=false
+    private var reopened=false
+    private var picked=false
+    private var preview=false
+    private var closing=false
+    private var startSheet:TrackKind?=null
+    private var began=false
+    private var second=false
+    private var audioDone=false
+    private var recheck=false
+    private val visited=mutableSetOf<List<String>>()
+    private var page:List<String>?=null
+    private var pageDown=false
+    private var fromEdge=false
+    private var focusRow:String?=null
+    private var originalSubtitle:TrackSpec?=null
+    private var scanDown=false
+    private val found=linkedSetOf<String>()
+    private var returning=false
+    var applied:TrackSpec?=null
+        private set
+    val changed get()=sent||picked||audioDone||preview
+    val expectedSheet get()=kind.takeIf{opened&&!closing}
+    val expectsParent get()=closing||picked
+    private fun end(detail:String,e:MediaEvidence=MediaEvidence.UNVERIFIED)=
+        PlayerEffect.End((if(audioDone&&e==MediaEvidence.UNVERIFIED)"Audio verified. " else "")+detail,e)
+    private fun waitMore()=PlayerEffect.Wait
+    private fun reveal():PlayerEffect{
+        if(!trusted&&duration==null)return end("Show the Stremio controls first.")
+        if(reveals>=if(sent)1 else 2)return waitMore()
+        return PlayerEffect.Reveal(reveals++%2==0)
+    }
+    fun advance(v:PlayerView,now:Long):PlayerEffect{
+        if(!began){startSheet=v.sheet;began=true}
+        if(v.loading)return waitMore()
+        val clock=v.clock
+        if(v.overlay&&clock!=null){
+            if(duration!=null&&duration!=clock.duration||heading!=null&&v.title!=null&&v.title!=heading)
+                return end("The player changed.",MediaEvidence.INTERRUPTED)
+            duration=clock.duration
+            if(v.title!=null)heading=v.title
+        }
+        if(op==PlayerOp.HOME||op==PlayerOp.EPISODES){
+            if(sent){
+                val names=v.labels.map(MediaRules::normalized)
+                val ok=if(op==PlayerOp.HOME)names.containsAll(listOf("discover","library"))&&names.any{it=="home"||it=="board"}
+                else series!=null&&MediaRules.normalized(series.title) in names&&names.any{it=="episodes"||it.startsWith("season ")}
+                return if(ok&&!v.overlay&&v.sheet==null)end("Stremio destination verified.",MediaEvidence.MENU) else waitMore()
+            }
+            if(v.hidden)return reveal()
+            if(!v.overlay||op==PlayerOp.EPISODES&&(series==null||!trusted||
+                v.labels.none{MediaRules.normalized(it).startsWith(MediaRules.normalized(series.title))}))
+                return end("I couldn't confirm the destination for this player.")
+            sent=true
+            return PlayerEffect.Destination
+        }
+        if(op==PlayerOp.BACK||op==PlayerOp.RETURN){
+            if(sent)return if(v.hidden||closing&&v.overlay)end("Player menu dismissed.",MediaEvidence.MENU) else waitMore()
+            if(v.hidden&&trusted)return end("Controls already hidden.",MediaEvidence.MENU)
+            if(v.sheet==null&&!v.overlay)return end("I couldn't identify an open player menu.")
+            if(v.overlay)return end("The controls hide automatically during playback. I left the player open.")
+            closing=v.sheet!=null
+            sent=true
+            return PlayerEffect.Back
+        }
+        if(op in setOf(PlayerOp.UP,PlayerOp.DOWN,PlayerOp.TOP,PlayerOp.BOTTOM))return scroll(v)
+        if(op in setOf(PlayerOp.PREV,PlayerOp.NEXT))return focus(v)
+        if(closing){
+            if(v.sheet!=null)return waitMore()
+            if(!v.overlay&&!v.hidden)return waitMore()
+            if(!second&&!recheck)return end("Track selection verified.",MediaEvidence.TRACK)
+            closing=false
+        }
+        if(v.hidden)return reveal()
+        if(op==PlayerOp.SHOW)return if(v.overlay)end("Player controls visible.",MediaEvidence.MENU)
+            else end("I couldn't identify the player controls.")
+        if(op==PlayerOp.OPTIONS)return end("This player doesn't expose a verified options menu.")
+        if(op==PlayerOp.PAUSE||op==PlayerOp.RESUME)return transport(v,now)
+        if(op==PlayerOp.ASK&&v.sheet==null)return end("Audio or subtitles?")
+        if(v.sheet!=null){
+            if(kind==null)kind=v.sheet
+            if(kind!=v.sheet)return end("Close the other track menu first.")
+            if(op==PlayerOp.OPEN)return end(v.sheet.title+" open.",MediaEvidence.MENU)
+            return tracks(v)
+        }
+        if(!v.overlay)return waitMore()
+        val target=kind?:return end("Open a track menu first.")
+        if(opened){
+            if(!picked||reopened)return waitMore()
+            reopened=true
+        }
+        val button=v.button(MediaRules.normalized(target.title))?:return end("This stream didn't expose "+target.title+".")
+        opened=true
+        return PlayerEffect.Click(button)
+    }
+    private fun transport(v:PlayerView,now:Long):PlayerEffect{
+        val clock=v.clock?:return end("No verifiable Stremio clock.")
+        val button=v.transport()?:return if(sent)waitMore() else end("No unique playback control.")
+        val pause=op==PlayerOp.PAUSE
+        val expected=if(pause)PlaybackControl.PAUSE else PlaybackControl.RESUME
+        val label=button.second
+        if(label==null&&!version215)return end("This version has no labeled transport action.")
+        val before=first
+        if(before==null){first=clock;firstAt=now}
+        val dt=now-firstAt
+        val delta=clock.position-(before?.position?:clock.position)
+        val moving=delta in 1..4&&dt in 200..3500&&delta*1000L<=dt*2+1100
+        val still=delta==0&&dt>=1600
+        if(delta<0||delta>4||clock.position>=clock.duration-1)return end("Playback position changed unexpectedly.")
+        val playing=when{
+            label==PlaybackControl.RESUME&&moving->return end("Playback indicators disagree.")
+            label==PlaybackControl.PAUSE&&(!sent||moving)->true
+            label==PlaybackControl.RESUME&&still->false
+            label==null&&moving->true
+            label==null&&still&&(sent&&pause||!sent&&wasPaused)->false
+            else->return waitMore()
+        }
+        if(playing!=pause)return end(if(playing)"Playback is active." else "Playback is paused.",
+            if(playing)MediaEvidence.RESUMED else MediaEvidence.PAUSED)
+        if(sent&&pause&&moving){first=clock;firstAt=now}
+        if(sent||label!=null&&label!=expected)return waitMore()
+        sent=true;first=null;reveals=0
+        return PlayerEffect.Click(button.first)
+    }
+    private fun focus(v:PlayerView):PlayerEffect{
+        if(v.sheet==null)return end("Open the track list first.")
+        val rows=v.languages
+        val current=rows.singleOrNull{it.focused}?:return end("No unique keyboard focus.")
+        if(focusRow!=null)return if(current.text==focusRow)end("Focus moved.",MediaEvidence.MOVED) else waitMore()
+        val next=rows.getOrNull(rows.indexOf(current)+if(op==PlayerOp.NEXT)1 else -1)?:return end("No adjacent visible option.")
+        if(!v.nodes[next.owner].focusable||rows.count{it.text==next.text}!=1)return end("That option isn't focusable.")
+        focusRow=next.text
+        return PlayerEffect.Focus(next.owner)
+    }
+    private fun scroll(v:PlayerView,scan:Boolean=false):PlayerEffect{
+        val i=v.scroll?:return end("No unique scrollable list.")
+        val n=v.nodes[i]
+        val before=page
+        if(before!=null){
+            if(v.viewport==before)return waitMore()
+            if(!PlayerView.moved(before,v.viewport,pageDown)&&!(fromEdge&&if(pageDown)n.up else n.down))
+                return end("I couldn't confirm scroll direction.")
+            page=null
+            if(scan)return tracks(v)
+            if(op==PlayerOp.UP||op==PlayerOp.DOWN)return end("List moved.",MediaEvidence.MOVED)
+        }
+        val down=if(scan)scanDown&&!returning else op==PlayerOp.DOWN||op==PlayerOp.BOTTOM
+        if(!(if(down)n.down else n.up))return end("At the list boundary.",MediaEvidence.BOUNDARY)
+        if(v.viewport.isEmpty()||visited.size>=8||!visited.add(listOf(down.toString())+v.viewport))
+            return end("I couldn't safely scan more rows.")
+        page=v.viewport;pageDown=down;fromEdge=if(down)!n.up else !n.down
+        return PlayerEffect.Scroll(i,down)
+    }
+    private fun tracks(v:PlayerView):PlayerEffect{
+        if(page!=null)return scroll(v,true)
+        val rows=v.languages
+        if(rows.isEmpty())return waitMore()
+        val active=v.activeSource(version215)
+        val selected=(v.sources+rows).filter{it.selected||it==active}.distinctBy{it.spec}
+        if(active!=null&&originalSubtitle==null&&!picked)originalSubtitle=active.spec
+        if(v.disabled&&op==PlayerOp.CURRENT)return end("Subtitles are off.",MediaEvidence.OPTIONS)
+        if(op==PlayerOp.CURRENT){
+            val spec=selected.singleOrNull()?.spec?:return end("Stremio doesn't identify the selected track.")
+            return end("Selected "+spec.label+".",MediaEvidence.OPTIONS)
+        }
+        if(op==PlayerOp.LIST){
+            val labels=rows.mapNotNull{it.spec?.label}.distinct()
+            return end("Visible options include "+labels.take(8).joinToString()+".",MediaEvidence.OPTIONS)
+        }
+        if(op==PlayerOp.PICK&&want==null){
+            val row=if(request.index!=null)rows.getOrNull(request.index) else rows.singleOrNull{it.focused}
+            want=row?.spec?:return end("Which visible track?")
+        }
+        if(want?.code=="on"){
+            want=active?.spec?:prior?:rows.filter{it.spec?.code!="off"}.singleOrNull()?.spec?.takeIf{v.scroll==null}
+                ?:return end("Which subtitle language?")
+        }
+        val spec=want?:return end("Which language?")
+        if(spec.code=="off"&&kind!=TrackKind.SUBS)return end("I can't disable the soundtrack.")
+        if(v.disabled&&spec.code=="off"||selected.singleOrNull()?.let{spec.matches(it.text)}==true){
+            if(spec.code=="off")applied=originalSubtitle
+            if(kind==TrackKind.SUBS&&spec.code!="off")applied=spec
+            if(request.other!=null&&!recheck){
+                audioDone=true
+                if(second){kind=TrackKind.AUDIO;want=request.track;recheck=true;second=false}
+                else{kind=TrackKind.SUBS;want=request.other;second=true}
+                picked=false;preview=false;opened=false;reopened=false
+                visited.clear();found.clear();returning=false;scanDown=false
+                closing=true
+                return PlayerEffect.Back
+            }
+            if(startSheet!=null)return end("Verified "+spec.label+".",MediaEvidence.TRACK)
+            closing=true;second=false;recheck=false
+            return PlayerEffect.Back
+        }
+        if(recheck)return end("The final audio selection is unverified.")
+        if(picked)return waitMore()
+        if(spec.code=="off"&&active!=null){
+            picked=true
+            return PlayerEffect.Click(active.owner)
+        }
+        if(kind==TrackKind.AUDIO&&rows.size==1&&!rows.first().selected)
+            return end("Stremio lists only "+rows.first().spec?.label+" and doesn't mark the active soundtrack.")
+        val source=v.sources.filter{spec.matches(it.text)}
+        if(preview&&source.isEmpty())return waitMore()
+        if(source.size>1)return end("Several sources match. Choose a specific source in Stremio.")
+        val candidates=rows.filter{spec.matches(it.text)}
+        if(candidates.size>1)return end("Several tracks match. Which version?")
+        val list=v.scroll?.let{v.nodes[it]}
+        if(!preview&&list!=null&&op!=PlayerOp.PICK&&!returning){
+            if(!scanDown&&list.up)return scroll(v,true)
+            scanDown=true
+            found.addAll(candidates.map{it.text})
+            if(found.size>1)return end("Several tracks match. Which version?")
+            if(list.down)return scroll(v,true)
+            returning=true
+        }
+        if(candidates.isEmpty()&&source.isEmpty()&&found.size==1&&list?.up==true)return scroll(v,true)
+        val candidate=source.singleOrNull()?:candidates.singleOrNull()
+            ?:return end("I couldn't find "+spec.label+" in this menu.")
+        if(version215&&kind==TrackKind.SUBS&&spec.code!="off"){
+            if(candidate in v.sources)return end("I can't verify which subtitle source is active.")
+            picked=true
+        }else if(kind==TrackKind.SUBS&&spec.code!="off"&&source.isEmpty()&&
+            (v.sources.isNotEmpty()||candidate.column>=0)){
+            preview=true
+        }else picked=true
+        return PlayerEffect.Click(candidate.owner)
+    }
+}

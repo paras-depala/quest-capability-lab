@@ -53,6 +53,9 @@ internal object MediaConversation {
     fun proposal(text:String):Pair<String,Step>? {
         if(quoted.containsMatchIn(text)||text.length>250)return null
         val w=words(text)
+        if(w in setOf("bring up the player controls","show me the playback controls"))
+            return "player_controls" to PlayerCommand(PlayerOp.SHOW)
+        if(w=="show me the available dubs")return "audio_choices" to PlayerCommand(PlayerOp.LIST,TrackKind.AUDIO)
         val canonical=when{
             w in setOf("freeze the video","hold on a second","put this on hold","stop the video for a moment")->"pause"
             w in setOf("let it roll","get it playing again","start it up again","carry on watching")->"resume"
@@ -78,6 +81,7 @@ internal object MediaConversation {
         if(text.length>250||text.any{it.isISOControl()||it in "/;=<>@"})return null
         if(quoted.containsMatchIn(text))return null
         control(text)?.let{return Control(it)}
+        PlayerWords.parse(text)?.let{return it}
         val words=singleRequest(words(text))
         if(words in setOf("play another one","another one","switch to another one","try another video","play another video"))return Pick(another=true)
         if(words in setOf("go back","go back please","go back a page","back","back to results","return to results","return to the results","back to the results","go back to the results","show the results again"))return Pick(back=true)

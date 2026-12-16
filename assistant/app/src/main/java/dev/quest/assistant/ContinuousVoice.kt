@@ -62,6 +62,7 @@ internal object ContinuousVoice {
         if(statusRequest(v))return true
         if(AbortWords.recognized(v)!=null)return true
         if(paused&&resumeMatch(v))return true
+        if(v!=null&&v.usableForControl()&&v.noSpeech in 0f..0.35f&&PlayerWords.parse(v.text)?.op in setOf(PlayerOp.SHOW,PlayerOp.OPEN,PlayerOp.RESUME))return true
         return v!=null&&v.usableForControl()&&v.noSpeech in 0f..0.35f&&
             MediaConversation.control(v.text)==if(paused)PlaybackControl.RESUME else PlaybackControl.PAUSE
     }

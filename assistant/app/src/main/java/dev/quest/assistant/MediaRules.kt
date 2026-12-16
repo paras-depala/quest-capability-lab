@@ -22,10 +22,10 @@ internal data class MediaRequest(val app:MediaApp,val query:String,val play:Bool
                                  val pick:MediaConversation.Pick?=null,val recovery:StreamRecovery?=null,
                                  val seekSeconds:Int?=null,val contextWindow:Int?=null,
                                  val identity:PlayerIdentity?=null,val transition:String="")
-internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED }
+internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED, MENU, TRACK, MOVED, BOUNDARY, OPTIONS }
 internal data class MediaOutcome(val detail:String,val evidence:MediaEvidence=MediaEvidence.UNVERIFIED,
                                  val player:PlaybackTarget?=null,val searchObserved:Boolean=false,
-                                 val episode:StremioEpisodeCursor?=null,val moviePlaying:Boolean=false,val clock:StremioPlayer.Clock?=null){
+                                 val episode:StremioEpisodeCursor?=null,val moviePlaying:Boolean=false,val clock:StremioPlayer.Clock?=null,val subtitle:TrackSpec?=null){
     val episodePlaying get()=(episode!=null||moviePlaying||player?.app==MediaApp.YOUTUBE) && evidence==MediaEvidence.PLAYER_CONTROL
 }
 internal data class PlaybackTarget(val app:MediaApp,val packageName:String,val windowId:Int)

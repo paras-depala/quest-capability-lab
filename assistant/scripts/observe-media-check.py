@@ -14,9 +14,10 @@ JOBS = {
     "context": ("CONTEXT", 7, "Check title and ChatGPT pause"),
     "youtube-flow": ("YOUTUBE", 9, "Check YouTube while playing"),
     "youtube": ("YOUTUBE", 6, "Check YouTube follow-ups"),
+    "stremio-player": ("PLAYER", 10, "Check Stremio player"),
     "stremio": ("STREMIO", 3, "Check stream recovery"),
 }
-EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT) step=([1-9]) "
+EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT|PLAYER) step=([1-9]|10) "
                    r"(running|observed|stopped|expired|changed|unverified|unavailable|no_background|lost_focus|unrecognized)")
 
 

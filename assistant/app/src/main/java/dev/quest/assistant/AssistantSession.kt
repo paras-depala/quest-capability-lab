@@ -634,10 +634,79 @@ internal object AssistantSession {
         val approved={mediaPreauthorized||individuallyApproved&&voiceApprovalAllowed}
         runPlayback(control,target,{approved()&&voiceScope()})
     }
+    private fun streamFor(target:PlaybackTarget)=recentStream?.takeIf{
+        it.player==target&&it.epoch==nativePermissionEpoch&&it.thread==activeThread&&it.revision==StremioImport.revision
+    }
+    private fun playerIdentity(target:PlaybackTarget)=streamFor(target)?.destination?.let{PlayerIdentity(it.series,it.episode)}
+    private var playerQuestion:PlayerQuestion?=null
+    private class PlayerQuestion(val target:PlaybackTarget,val op:Long,val thread:String,val epoch:Long,
+        val until:Long,val language:TrackSpec?,val kind:TrackKind?,val serial:Long)
+    private var previousSubtitle:Pair<RecentStream,TrackSpec>?=null
+    fun playerAnswer(text:String):PlayerCommand?{
+        val q=playerQuestion?:return null
+        if(q.op!=operation||q.thread!=activeThread||q.epoch!=nativePermissionEpoch||q.serial!=replySerial||
+            SystemClock.elapsedRealtime()>=q.until||!mediaPreauthorized||MediaNavigation.playbackTarget()!=q.target)return null
+        if(text.any{it in "\"“”"||it.isISOControl()})return null
+        if(q.language!=null){
+            val k=when(MediaRules.normalized(text).removeSuffix(" please")){
+                "audio","voices","dub","soundtrack"->TrackKind.AUDIO
+                "captions","subtitles"->TrackKind.SUBS
+                else->return null
+            }
+            return PlayerCommand(PlayerOp.SET,k,q.language)
+        }
+        val k=q.kind?:return null
+        val spec=TrackSpec.read(text,true)?:return null
+        if(spec.code=="off"&&k!=TrackKind.SUBS)return null
+        return PlayerCommand(PlayerOp.SET,k,spec)
+    }
+    private fun runPlayer(command:PlayerCommand,target:PlaybackTarget?,scope:()->Boolean){
+        if(target?.packageName!="com.stremio.twod"||target.app!=MediaApp.STREMIO){
+            reportLocalReply("Bring the Stremio 2D player or its track menu to the front first.")
+            return
+        }
+        if(command.op==PlayerOp.RESUME){controlPlayback(PlaybackControl.RESUME,target,false,scope);return}
+        val last=streamFor(target)
+        val current=playerQuestion?.takeIf{it.op==operation&&it.target==target&&it.epoch==nativePermissionEpoch&&
+            it.thread==activeThread&&it.serial==replySerial&&SystemClock.elapsedRealtime()<it.until}
+        val next=if(command.kind==null&&command.track?.code=="on"){
+            if(current?.kind!=TrackKind.SUBS){reportLocalReply("Which subtitles should I enable?");return}
+            command.copy(kind=TrackKind.SUBS)
+        }else command
+        playerQuestion=null
+        val token=++operation
+        val revision=StremioImport.revision
+        val allowed={operation==token&&busy&&scope()&&acceptanceScreenActive()&&revision==StremioImport.revision}
+        busy=true
+        notice("Checking Stremio controls…")
+        val prior=previousSubtitle?.takeIf{it.first===last}?.second
+        val started=MediaNavigation.player(next,target,allowed,playerIdentity(target),false,prior){result->
+            if(operation!=token)return@player
+            val valid=allowed()
+            busy=false
+            if(!valid){notice("Stremio controls interrupted.");return@player}
+            checkEvidence=result.evidence
+            if(result.subtitle!=null&&last!=null)previousSubtitle=last to result.subtitle
+            if(result.evidence==MediaEvidence.MENU&&next.op in setOf(PlayerOp.HOME,PlayerOp.EPISODES)){
+                pausedPlayer=null;recentStream=null;previousSubtitle=null
+            }
+            val silent=result.evidence in setOf(MediaEvidence.MENU,MediaEvidence.MOVED,MediaEvidence.TRACK)
+            publishReply(result.detail,episodePlaying=silent)
+            if(result.detail=="Audio or subtitles?"||next.kind!=null&&
+                (result.detail.endsWith("?")||result.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.TRACK))){
+                playerQuestion=PlayerQuestion(MediaNavigation.playbackTarget()?.takeIf{it.packageName==target.packageName}?:target,
+                    token,activeThread,nativePermissionEpoch,SystemClock.elapsedRealtime()+30000L,
+                    next.track.takeIf{result.detail=="Audio or subtitles?"},next.kind,replySerial)
+            }
+            notice(result.detail)
+        }
+        if(!started&&operation==token){busy=false;reportLocalReply("Stremio controls are unavailable or the player changed.")}
+    }
     private fun runPlayback(control:PlaybackControl,target:PlaybackTarget,scope:()->Boolean,
                             probe:AcceptanceMediaChecks.Probe?=null):Boolean{
         if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!scope())return false
         val epoch=nativePermissionEpoch
+        val knownPaused=pausedTarget(SystemClock.elapsedRealtime())==target
         val attempt=++operation
         busy=true
         mediaRevision++
@@ -647,7 +716,7 @@ internal object AssistantSession {
         }
         notice("Checking the active media player…")
         val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&scope()}
-        val started=MediaNavigation.playback(control,target,permitted){result->
+        val completed:(MediaOutcome)->Unit={result->
             if(operation==attempt){
                 busy=false
                 checkEvidence=result.evidence
@@ -667,6 +736,10 @@ internal object AssistantSession {
                 }
             }
         }
+        val started=if(target.packageName=="com.stremio.twod")
+            MediaNavigation.player(PlayerCommand(if(control==PlaybackControl.PAUSE)PlayerOp.PAUSE else PlayerOp.RESUME),
+                target,permitted,playerIdentity(target),knownPaused,null,completed)
+            else MediaNavigation.playback(control,target,permitted,completed)
         if(!started&&operation==attempt){
             busy=false
             resumeUntil=0L
@@ -719,6 +792,7 @@ internal object AssistantSession {
         val allowed={mediaPreauthorized&&nativePermissionEpoch==epoch&&thread==activeThread&&scope()}
         val current=MediaNavigation.playbackTarget()
         when(step){
+            is PlayerCommand->runPlayer(step,current,allowed)
             MediaConversation.Next->if(current!=null)startStremioNext(current,false,allowed) else reportLocalReply("Focus Stremio first.")
             is MediaConversation.Control->{
                 if(current==null)reportLocalReply("Bring the player to the front first.")
@@ -759,6 +833,10 @@ internal object AssistantSession {
                 }
             }
             is MediaConversation.Pick->{
+                if(current?.packageName=="com.stremio.twod"&&(step.back||step.index!=null)){
+                    runPlayer(if(step.back)PlayerCommand(PlayerOp.BACK) else PlayerCommand(PlayerOp.PICK,index=step.index),current,allowed)
+                    return
+                }
                 if(current?.app!=MediaApp.YOUTUBE){reportLocalReply("Keep the YouTube results visible to choose a video.");return}
                 backgroundMedia(text,MediaRequest(MediaApp.YOUTUBE,"",true,false,pick=step,contextWindow=current.windowId),allowed,spoken)
             }
@@ -1115,6 +1193,7 @@ internal object AssistantSession {
         return true
     }
 
+    fun playerCheckAvailable()=mediaPreauthorized&&!voiceModeActive&&!BackgroundVoiceService.enabled()&&acceptanceScreenActive()
     fun checkContextAvailable()=canChat()&&mediaPreauthorized&&!SubmissionPolicy.requiresApproval(policy,false)&&
         !voiceModeActive&&!BackgroundVoiceService.enabled()&&acceptanceScreenActive()
 
@@ -1159,6 +1238,7 @@ internal object AssistantSession {
             MediaConversation.proposal(prompt) else null
         val player=candidate?.let{MediaNavigation.playbackTarget()}
         val choice=candidate?.takeIf{player!=null&&when(it.second){
+            is PlayerCommand->player.packageName=="com.stremio.twod"
             is MediaConversation.Control->true
             is MediaConversation.Pick,is MediaConversation.Search->player.app==MediaApp.YOUTUBE
             else->player.app==MediaApp.STREMIO
@@ -1286,6 +1366,7 @@ internal object AssistantSession {
     }
     fun cancel(){
         ContinuousChecks.stop()
+        playerQuestion=null
         pausedPlayer=null
         resumeUntil=0L
         playbackQuestion=null
