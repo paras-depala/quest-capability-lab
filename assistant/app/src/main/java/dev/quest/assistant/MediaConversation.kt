@@ -11,6 +11,7 @@ internal object MediaConversation {
     private val split=Regex("""\b(?:and then|then|and|or) (?:search|play|open|install|launch|close|select|go|buy|send|delete|stop|find|watch)\b""")
     private val search=Regex("""^(close (?:stremio|streamio|stromio)(?: (?:2|two) ?d)? (?:and then |then |and ))?(go back (?:and |then )?)?(?:search|look)(?: (?:on )?(you ?tube))? for (.+?)(?: instead)?$""")
     private val order=listOf("first","second","third","fourth","fifth","sixth","seventh","eighth","ninth","tenth")
+    private val numbers=listOf("one","two","three","four","five","six","seven","eight","nine","ten")
     private val pick=Regex("""^(?:go back and )?(?:play|select|choose|open|switch to|change to|put on|show me|pick) (?:the )?(?:(?:video|result) )?(?:number )?(\w+)(?: one| video| result)?$""")
     private val named=Regex("""^(?:go back and )?(?:(?:play|select|choose|open|switch to|change to|pick) )?(?:the )?(?:one|video|result) (?:with (?:the )?(?:title )?|called |titled )(.+?)(?: in (?:the |its )?title)?$""")
     private val buffering=Regex("""^(?:(?:it s|it is|its|that s|the video is|this is) )?(?:still |keeps )?buffering(?: (?:can you |please )?(?:find|try|switch to|use|play|pick|give me) (?:a |an )?(?:higher speed|faster|better|different|another|lower quality|quicker)(?: (?:link|stream|source|one|video))?(?: (?:which|that) (?:works|loads|plays|runs) faster)?)?$""")
@@ -97,7 +98,12 @@ internal object MediaConversation {
         pick.matchEntire(words.removeSuffix(" instead"))?.let{
             val value=it.groupValues[1]
             val numeric=Regex("""([1-9]|10)(?:st|nd|rd|th)?""").matchEntire(value)?.groupValues?.get(1)?.toInt()
-            val i=numeric?.takeIf{n->n in 1..10}?.minus(1)?:order.indexOf(value)
+            val i=when{
+                numeric!=null->numeric-1
+                value in order->order.indexOf(value)
+                Regex("""\b(?:number|video|result) $value$""").containsMatchIn(words.removeSuffix(" instead"))->numbers.indexOf(value)
+                else->-1
+            }
             if(i>=0)return Pick(index=i)
         }
         named.matchEntire(words)?.groupValues?.get(1)?.takeIf(::valid)?.let{return Pick(title=it)}

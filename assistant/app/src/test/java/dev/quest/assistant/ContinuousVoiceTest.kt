@@ -47,7 +47,9 @@ class ContinuousVoiceTest {
     @Test fun switchingFromAnActiveVideoStaysLocal(){
         for(text in listOf("Switch to the first","change to the first result","Go back and play the 1st one",
             "Can you pick video number one?","Put on the first video instead"))
-            assertEquals(MediaConversation.Pick(0),MediaConversation.parse(text))
+            assertEquals(text,MediaConversation.Pick(0),MediaConversation.parse(text))
+        assertEquals(MediaConversation.Pick(9),MediaConversation.parse("play result number ten"))
+        assertNull(MediaConversation.parse("play one"))
         assertEquals(MediaConversation.Pick(title="dragons"),MediaConversation.parse("switch to the one with dragons in the title"))
         for(text in listOf("no pause","why switch to the first","don't switch to the first","switch to 11"))
             assertNull(MediaConversation.parse(text))
