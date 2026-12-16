@@ -18,9 +18,18 @@ internal object MediaConversation {
     private val quality=Regex("""^(?:drop (?:it )?to|try|switch to|use|lower (?:the quality )?to) (1080|720|480|360) ?p?(?: instead)?$""")
     private val seek=Regex("""^(rewind|go back|skip back|go forward|skip forward|fast forward)(?: by)? (\d+|ten|twenty|thirty|sixty|one|two) (seconds?|minutes?)$""")
     private fun valid(s:String)=s.length in 2..150 && !MediaRules.unsafe(s) && !split.containsMatchIn(s)
+    private fun singleRequest(words:String):String {
+        val parts=words.split(" ")
+        if(parts.size<6||parts.size%2!=0)return words
+        val half=parts.size/2
+        if(parts.take(half)!=parts.drop(half))return words
+        val once=parts.take(half).joinToString(" ")
+        return if(search.matches(once)||pick.matches(once)||named.matches(once)||
+            buffering.matches(once)||change.matches(once)||quality.matches(once)||seek.matches(once))once else words
+    }
     fun parse(text:String):Step? {
         if(text.length>250||text.any{it.isISOControl()||it in "/;=<>@"})return null
-        val words=MediaRules.normalized(ContinuousVoice.clean(text)).replace(prefix,"")
+        val words=singleRequest(MediaRules.normalized(ContinuousVoice.clean(text))).replace(prefix,"")
         search.matchEntire(words)?.groupValues?.let { g->
             val close=g[1].isNotEmpty()
             if(close&&g[3].isEmpty()||!valid(g[4])||Regex("""\b(?:on|in) (?:stremio|netflix|youtube|you tube)\b""").containsMatchIn(g[4]))return null

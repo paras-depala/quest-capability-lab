@@ -39,6 +39,9 @@ class ContinuousVoiceTest {
             MediaConversation.parse("Close Stremio and search YouTube for Chinese dragons."))
         assertEquals(MediaConversation.Search("markiplier",contextual=true),
             MediaConversation.parse("Go back and search for Markiplier"))
+        assertEquals(MediaConversation.Search("markiplier",contextual=true),
+            MediaConversation.parse("Go back and search for Markiplier. Go back and search for Markiplier."))
+        assertNull(MediaConversation.parse("Go back and search for sports. Go back and search for news."))
         assertEquals(MediaConversation.Pick(0),MediaConversation.parse("Select the first video"))
         assertEquals(MediaConversation.Pick(title="lunar landing"),MediaConversation.parse("The one with lunar landing in the title"))
         assertNull(MediaConversation.parse("Don't close Stremio and search YouTube for dragons"))

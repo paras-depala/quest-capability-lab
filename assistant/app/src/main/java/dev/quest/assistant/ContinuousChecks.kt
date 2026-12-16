@@ -7,7 +7,7 @@ import android.os.SystemClock
 /** User-started, fixed local media actions. Never synthesize a microphone or a voice score. */
 internal object ContinuousChecks {
     private val ui=Handler(Looper.getMainLooper())
-    private val session=AssistantSession
+    private val session get()=AssistantSession
     private class Job(val app:MediaApp,val epoch:Long,val thread:String,val started:Long,
         var index:Int=0,var serial:Long=0)
     private var job:Job?=null

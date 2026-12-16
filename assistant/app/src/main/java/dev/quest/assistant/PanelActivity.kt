@@ -947,8 +947,8 @@ class PanelActivity : Activity() {
                 session.mediaPreauthorized&&BackgroundVoiceService.enabled()&&
                 submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
                 stopReplySpeech()
-                dialog.dismiss()
-                ContinuousChecks.start(app)
+                if(!MediaNavigation.available())session.report("Wait for Media navigation to connect, then try again.")
+                else {dialog.dismiss();ContinuousChecks.start(app)}
             }
         }
         val checkHint=label("These checks use fixed requests without speech. YouTube searches twice and plays the first video. Stremio plays Overlord S1E1, changes stream, then plays the next episode. Say Stop to cancel. "+ContinuousChecks.report,14f,soft)
@@ -978,7 +978,7 @@ class PanelActivity : Activity() {
         }
         val stop=action("Stop checks or discovery"){stopEverything()}.apply{contentDescription="Stop automatic checks"}
         val report=label("")
-        listOf(instructions,setupDetail,appInfo,accessibility,start,checkHint,checkYouTube,checkStremio,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
+        listOf(instructions,checkHint,checkYouTube,checkStremio,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
             .forEach{content.addView(it)}
         refreshAcceptanceDialog={
             val running=HeadsetAcceptance.media.running()||session.stremioDiscoveryRunning
@@ -995,7 +995,7 @@ class PanelActivity : Activity() {
             appInfo.visibility=setupDetail.visibility
             accessibility.visibility=setupDetail.visibility
             start.visibility=instructions.visibility
-            for(item in listOf(checkHint,checkYouTube,checkStremio))item.visibility=if(!running&&!waiting&&session.mediaPreauthorized&&BackgroundVoiceService.enabled()&&state==MediaAccessState.CONNECTED)View.VISIBLE else View.GONE
+            for(item in listOf(checkHint,checkYouTube,checkStremio))item.visibility=if(!running&&!waiting&&session.mediaPreauthorized&&BackgroundVoiceService.enabled())View.VISIBLE else View.GONE
             start.text=if(guide&&session.nativeToolsAllowed&&session.installedAppsAllowed)"Set up and run checks" else "Run automatic checks"
             start.isEnabled=!session.busy
             discoverStremio.visibility=if(state==MediaAccessState.CONNECTED&&!running&&!waiting)View.VISIBLE else View.GONE

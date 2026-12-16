@@ -130,6 +130,7 @@ internal object AssistantSession {
         playbackQuestion=null
         movieFollowUp=null
         recentStream=null
+        lastYouTubeAt=-1L
         activeThread=id
         history=threads.optJSONObject(id)?.optJSONArray("messages") ?: JSONArray()
         draftAnswer="";pendingPrompt="";lastReply=""
@@ -659,6 +660,17 @@ internal object AssistantSession {
     private var recentStream:RecentStream?=null
     private var closeToken:AtomicBoolean?=null
 
+    private var lastYouTubeAt=-1L
+    private var lastYouTubeEpoch=-1L
+    private var lastYouTubeThread=""
+    private fun rememberMediaApp(media:MediaApp){
+        lastYouTubeAt=if(media==MediaApp.YOUTUBE)android.os.SystemClock.elapsedRealtime() else -1L
+        lastYouTubeEpoch=nativePermissionEpoch
+        lastYouTubeThread=activeThread
+    }
+    private fun recentYouTube()=lastYouTubeAt>=0&&android.os.SystemClock.elapsedRealtime()-lastYouTubeAt in 0..600_000L&&
+        lastYouTubeEpoch==nativePermissionEpoch&&lastYouTubeThread==activeThread
+
     fun awaitingPlaybackDetail(text:String)=playbackQuestion?.current(text,android.os.SystemClock.elapsedRealtime(),
         operation,nativePermissionEpoch,activeThread,account?.id,mode)==true
 
@@ -678,7 +690,7 @@ internal object AssistantSession {
         val current=MediaNavigation.playbackTarget()
         when(step){
             is MediaConversation.Search->{
-                if(step.contextual&&current?.app!=MediaApp.YOUTUBE){
+                if(step.contextual&&current?.app!=MediaApp.YOUTUBE&&!(current==null&&recentYouTube())){
                     reportLocalReply("Which app should I search? Say search YouTube for the topic.");return
                 }
                 fun search(detail:String=""){
@@ -984,6 +996,7 @@ internal object AssistantSession {
         }){result->
             if(permitted()){
                 checkEvidence=result.evidence
+                if(result.searchObserved||result.episodePlaying)rememberMediaApp(request.app)
                 android.util.Log.i("QuestContinuous","result="+result.evidence.name)
             }
             if(permitted()&&destination!=null&&result.player!=null&&result.episodePlaying){
