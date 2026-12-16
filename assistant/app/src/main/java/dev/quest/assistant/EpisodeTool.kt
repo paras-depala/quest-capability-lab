@@ -2,7 +2,6 @@ package dev.quest.assistant
 
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One explicit episode per turn. The model never gets a package, stream, URL or input tool. */
@@ -21,7 +20,19 @@ internal object EpisodeTool {
     private val otherDestination = Regex("""\b(?:on|in|using|with|via|through) \w""")
     private val callId = Regex("[A-Za-z0-9_.-]{1,64}")
 
-    private fun prompt(text:String) = MediaRules.normalized(text).removeSuffix(" please")
+    private val ordinalWords = listOf("first","second","third","fourth","fifth","sixth","seventh","eighth","ninth","tenth")
+    private val ordinal = Regex("""\b("""+ordinalWords.joinToString("|")+"""|1st|2nd|3rd|[4-9]th|10th) (season|episode)\b""")
+    private val numbered = Regex("""\b(season|episode) number (?=\w)""")
+    private fun prompt(text:String):String {
+        val words=MediaRules.normalized(text).removeSuffix(" please")
+        return ordinal.replace(numbered.replace(words,"$1 ")) { match ->
+            val (value,unit)=match.destructured
+            val n=value.takeWhile { it.isDigit() }.toIntOrNull() ?: (ordinalWords.indexOf(value)+1)
+            "$unit $n"
+        }
+    }
+
+    fun hasOrdinal(text:String)=ordinal.containsMatchIn(MediaRules.normalized(text))
     fun candidate(text:String):Boolean {
         if(text.length !in 5..300)return false
         val p=prompt(text)

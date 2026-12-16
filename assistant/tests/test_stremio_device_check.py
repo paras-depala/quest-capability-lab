@@ -12,6 +12,21 @@ spec.loader.exec_module(check)
 
 
 class StremioDeviceReportTest(unittest.TestCase):
+    def test_named_exact_wordings_keep_the_requested_episode(self):
+        for name in check.WORDINGS:
+            phrase = check.exact_phrase(name, "Example Series", 2, 11)
+            self.assertEqual(phrase.count("Example Series"), 1)
+            self.assertRegex(phrase.lower(), r"season 2 episode 11|episode 11 of season 2|s02e11")
+            self.assertRegex(phrase, r"^[a-zA-Z0-9 .]+$")
+        with self.assertRaises(KeyError):
+            check.exact_phrase("arbitrary", "Example Series", 2, 11)
+
+    def test_route_evidence_redacts_everything_but_the_flag(self):
+        for flag in (True, False):
+            evidence = check.redacted({"model_episode_tool": flag, "prompt": "private"})
+            self.assertIs(evidence["model_episode_tool"], flag)
+            self.assertNotIn("prompt", evidence)
+
     def setUp(self):
         self.report = {
             "request_kind": "next", "assistant_version": "0.12.13",

@@ -77,7 +77,12 @@ internal object MediaRules{
         if(app==MediaApp.STREMIO&&verb=="play"){
             if(!confirmAppName&&normalized(query) in setOf("next episode","the next episode"))
                 return MediaRequest(app,"",true,false,EpisodeSelection.Next,stremio2D)
-            val (title,episode)=StremioEpisodeRules.parseTitle(query.trimEnd(',', '.', ';', ' '))
+            val (title,parsed)=StremioEpisodeRules.parseTitle(query.trimEnd(',', '.', ';', ' '))
+            // Preserve exact local commands. A destination suffix can otherwise
+            // turn a complete episode-first request into a missing-number reply.
+            if(parsed !is EpisodeSelection.Exact && EpisodeTool.candidate(cleaned))return null
+            val episode=if(parsed==EpisodeSelection.EarliestUnwatched && EpisodeTool.hasOrdinal(query))
+                EpisodeSelection.Incomplete else parsed
             if(unsafe(title)||normalized(title).isBlank()||confirmAppName&&episode !is EpisodeSelection.Exact)return null
             return MediaRequest(app,title,play=true,topic=false,episode=episode,stremio2DOnly=stremio2D,
                 confirmAppName=confirmAppName)

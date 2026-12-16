@@ -387,6 +387,23 @@ def stremio_session_playing(dump):
     return bool(state and int(state[1]) > 0 and float(state[2]) > 0)
 
 
+WORDINGS = {
+    "standard": "Play {series} season {s} episode {e} in Stremio 2D",
+    "short": "Play {series} season {s} episode {e}",
+    "split-app": "Play {series} Season {s} Episode {e} on Strem U2D.",
+    "episode-first": "Could you play episode {e} of season {s} of {series} on Stremio 2D",
+    "direct-first": "Play episode {e} of season {s} of {series} on Stremio 2D",
+    "season-first": "Play season {s} episode {e} of {series} in Stremio",
+    "compact": "Please put on {series} S{s:02d}E{e:02d} in Stream IO",
+    "watch": "I want to watch {series} season {s} episode {e}",
+    "polite": "Can you put on {series} season {s} episode {e} please",
+}
+
+
+def exact_phrase(wording, series, season, episode):
+    return WORDINGS[wording].format(series=series, s=season, e=episode)
+
+
 def check_result(report, job, version, episode, rank, require_spoken=False):
     kind = "next" if job == "next-season" else job
     if (report.get("request_kind"), report.get("assistant_version"), report.get("stremio_package")) != (
@@ -442,6 +459,8 @@ def main():
     parser.add_argument("--diagnose", action="store_true",
                         help="Run without an independent expected rank and preserve the failure stage.")
     parser.add_argument("--series")
+    parser.add_argument("--wording", choices=WORDINGS, help="Fixed exact-episode composer wording.")
+    parser.add_argument("--expect-route", choices=("local", "model"), help="Verify the episode route in a fresh report.")
     parser.add_argument("--expect-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
     parser.add_argument("--previous-episode", nargs=2, type=int, metavar=("SEASON", "EPISODE"))
     parser.add_argument("--expect-rank", nargs=2, type=int, metavar=("RESOLUTION", "SEEDS"))
@@ -457,6 +476,10 @@ def main():
         parser.error("Playback jobs require an operator-approved fixture and expected episode and rank.")
     if args.job == "session-media-setup" and not args.approve_app_session_media:
         parser.error("Session setup requires the user's explicit consent for native tools and installed-app access.")
+    if args.wording and (args.job != "exact" or args.observe):
+        parser.error("A fixed wording requires an exact composer job.")
+    if args.expect_route and args.job != "exact":
+        parser.error("Episode route checks require an exact episode job.")
     if args.require_spoken and not (playback_job and args.observe):
         parser.error("Spoken decision checks require --observe and a playback job.")
     if args.approve_named_playback and (not playback_job or args.observe):
@@ -497,7 +520,9 @@ def main():
                 raise Blocked("previous-episode-unverified")
             if args.job == "exact":
                 season, episode = args.expect_episode
-                phrase = f"Play {args.series} season {season} episode {episode} in Stremio 2D"
+                phrase = exact_phrase(args.wording or "standard", args.series, season, episode)
+                if not args.observe:
+                    evidence["wording"] = args.wording or "standard"
                 summary = f"Play {args.series} season {season} episode {episode} in Stremio?"
             elif args.job == "earliest-unwatched":
                 phrase = f"Play {args.series} in Stremio 2D"
@@ -523,6 +548,8 @@ def main():
                         episode = tuple(args.expect_episode)
                         rank = tuple(args.expect_rank) if args.expect_rank else None
                         failed = check_result(report, args.job, args.version, episode, rank, args.require_spoken)
+                        if args.expect_route and report.get("model_episode_tool") is not (args.expect_route == "model"):
+                            failed = failed or "episode-route-unverified"
                         if (report.get("stream_click_accepted") is True or report.get("direct_dispatched") is True) and (
                                 report.get("episode_season"), report.get("episode_number")) == episode:
                             try:

@@ -2,6 +2,16 @@
 
 Updated 2026-12-16. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## v0.12.32 ChatGPT episode playback
+
+[Build 49684910121](https://github.com/paras-depala/quest-capability-lab/actions/runs/49684910121) at `59973b2abc7d1c8c8fc8ff80dbd7e7c9c7d75438` passed 143 Android tests, packaging and lint (0 errors, 94 warnings). [Signed APK](https://github.com/paras-depala/quest-capability-lab/actions/runs/49684910121/artifacts/16947039439) SHA-256 `a076ff70c292909d8e08cd254f2ea08c0ba6107ac0cb3e22dec460fb2a31d72a` matched the in-place installation. Accessibility and saved provider remained available. Only existing session media choices and Skip action confirmation were used. No background microphone or unrelated grants.
+
+The original split app name produced a generic app launch on v0.12.31. The new plan turn offers one episode function for exact requests outside the local grammar. It validates the title and numbers against the request, keeps provider details on device and returns local playback evidence. No repeat action or invented success is accepted from the follow-up.
+
+**Seven real composer passes.** Each started with Stremio closed, required no approval input, confirmed S1E1, made zero scrolls, saw the player clock advance and passed the independent audio and frame check. Stremio closed after each. ChatGPT used the dedicated tool and acknowledged the result on split-app, episode-first, compact, watch (Overlord, 139 streams, 1080p/212) and polite (Breaking Bad, 189 streams, 2160p/85). Standard and short Overlord went through local controls with the same verified rank. Both spoken flags were false on each. The test runner accepts fixed `--wording` values for the exact job and optional `--expect-route model` or `--expect-route local`. Use a fresh fixture rank at test time.
+
+**Additional failure reproduced.** With the same episode-first order, dropping “Could you” and starting with “Play episode one of season one of Overlord on Stremio 2D” returned the local missing-numbers guidance. No new attempt or launch occurred. The local parser intercepted the complete request before the ChatGPT episode tool.
+
 ## v0.12.31 Session approval preferences and short episode commands
 
 **CI_PASS and in-place install verified.** Commit `ee4760f7cc8e5783f1a856d0f056b253e735dc62`, [build 49681491856](https://github.com/paras-depala/quest-capability-lab/actions/runs/49681491856), [APK 16947310381](https://github.com/paras-depala/quest-capability-lab/actions/runs/49681491856/artifacts/16947310381). 138 Android tests passed, lint returned 0 errors and 94 warnings, and signing matched. The installed SHA-256 is `9b8c433b17437944c40d9064f70dea351f66cb209ed1e17c094da1af2b5a3946`. Media navigation stayed enabled. 13 host tests passed.

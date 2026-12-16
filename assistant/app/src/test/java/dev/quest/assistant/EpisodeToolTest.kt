@@ -31,6 +31,27 @@ class EpisodeToolTest {
         assertNull(DeviceTools.bridgeAction(EpisodeTool.NAME,"Overlord"))
     }
 
+    @Test fun plainEpisodeFirstAndOrdinalsReachTheSameTool(){
+        val prompts=listOf(
+            "Play episode one of season one of Overlord on Stremio 2D",
+            "Play season 1 episode 1 of Overlord in Stremio",
+            "Play the first episode of the first season of Overlord on Stremio",
+            "Please start the 1st episode of Overlord season 1",
+            "Play Overlord season number one episode number one on Stremio"
+        )
+        for(p in prompts){
+            assertNull(p,MediaRules.parse(p))
+            assertTrue(p,VoiceTurnRouter.route(QuietTranscript(p,.9f,.1f),false,false,true) is VoiceTurn.Prompt)
+            assertTrue(p,EpisodeTool.matches(p,"Overlord",first))
+            assertFalse(p,EpisodeTool.matches(p,"Overlord",EpisodeNumber(1,2)))
+        }
+        assertTrue(EpisodeTool.matches("Watch the second episode of the third season of Overlord","Overlord",EpisodeNumber(3,2)))
+        assertFalse(EpisodeTool.matches("Play the second episode of Overlord","Overlord",first))
+        assertEquals(EpisodeSelection.Incomplete, MediaRules.parse("Play the second episode of Overlord on Stremio")?.episode)
+        assertEquals(EpisodeSelection.Incomplete, MediaRules.parse("Play Overlord season one on Stremio")?.episode)
+        assertFalse(EpisodeTool.matches("Play the first episode of season one of Overlord on another device","Overlord",first))
+    }
+
     @Test fun noInventedTargetOrArguments(){
         for(text in listOf("Never play Overlord S01E01", "Play Overlord S01E01 on Netflix",
             "Start Overlord S01E01 and then play another","Play Overlord S01E01 or S01E02",
