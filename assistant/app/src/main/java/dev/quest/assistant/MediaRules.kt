@@ -15,13 +15,17 @@ internal enum class MediaApp(val title:String,val packages:List<String>,private 
         "No supported native Netflix launcher is visible. Netflix supports Quest through Meta Quest Browser."
     else "Android did not expose a supported native "+title+" launcher."
 }
+internal data class PlayerIdentity(val series:StremioSeries,val episode:StremioEpisode?)
 internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean,
                                  val episode:EpisodeSelection?=null,val stremio2DOnly:Boolean=false,
-                                 val confirmAppName:Boolean=false,val youtube:YouTubeTool.Target?=null)
+                                 val confirmAppName:Boolean=false,val youtube:YouTubeTool.Target?=null,
+                                 val pick:MediaConversation.Pick?=null,val recovery:StreamRecovery?=null,
+                                 val seekSeconds:Int?=null,val contextWindow:Int?=null,
+                                 val identity:PlayerIdentity?=null,val transition:String="")
 internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL, PAUSED, RESUMED, STOPPED, INTERRUPTED }
 internal data class MediaOutcome(val detail:String,val evidence:MediaEvidence=MediaEvidence.UNVERIFIED,
                                  val player:PlaybackTarget?=null,val searchObserved:Boolean=false,
-                                 val episode:StremioEpisodeCursor?=null,val moviePlaying:Boolean=false){
+                                 val episode:StremioEpisodeCursor?=null,val moviePlaying:Boolean=false,val clock:StremioPlayer.Clock?=null){
     val episodePlaying get()=(episode!=null||moviePlaying||player?.app==MediaApp.YOUTUBE) && evidence==MediaEvidence.PLAYER_CONTROL
 }
 internal data class PlaybackTarget(val app:MediaApp,val packageName:String,val windowId:Int)

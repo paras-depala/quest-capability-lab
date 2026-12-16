@@ -58,7 +58,7 @@ internal class VoiceNavigation(private val activity:Activity,
             val ctx=contextKey()
             val interrupt=interruptOnly()
             val playing=playback()
-            val expired=deadline!=0L&&SystemClock.elapsedRealtime()>=deadline
+            val expired=timedOut()
             val allowed=owner===this@VoiceNavigation&&permitted()&&(!expired||interrupt)&&root!=null&&!blocked()
             if(!allowed||root!==lastRoot||ctx!=lastContext||interrupt!=lastInterrupt||playing!=lastPlayback){
                 halt();lastRoot=root;lastContext=ctx;lastInterrupt=interrupt;lastPlayback=playing
@@ -80,7 +80,8 @@ internal class VoiceNavigation(private val activity:Activity,
     }
     fun enable(){if(!resumed||destroyed)return;halt();deadline=SystemClock.elapsedRealtime()+30*60_000L;nextAt=0;unavailable=false;claim();status("Starting local Voice Mode…") }
     fun suspendAudio(){halt();nextAt=SystemClock.elapsedRealtime()+250L;status("Paused")}
-    fun needsRestart()=unavailable||(deadline!=0L&&SystemClock.elapsedRealtime()>=deadline)
+    private fun timedOut()=!BackgroundVoiceService.enabled()&&deadline!=0L&&SystemClock.elapsedRealtime()>=deadline
+    fun needsRestart()=unavailable||timedOut()
     fun pause(){resumed=false;ui.removeCallbacks(tick);halt();status("Paused");if(owner===this)owner=null}
     fun destroy(){pause();destroyed=true;ui.removeCallbacksAndMessages(null);dialogs.clear()}
     private fun localRoot():View?{
@@ -104,7 +105,7 @@ internal class VoiceNavigation(private val activity:Activity,
         val talkOver=playing&&!stopOnly&&!modal
         BackgroundVoiceService.yieldAudio()
         fun valid()=generation==ticket&&resumed&&owner===this@VoiceNavigation&&permitted()&&
-            (SystemClock.elapsedRealtime()<deadline||stopOnly)&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing
+            (!timedOut()||stopOnly)&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing
         status("Starting local microphone…")
         val capture=QuietSpeechCapture(activity.applicationContext,
             ready={if(valid()){

@@ -42,6 +42,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
+    private val mediaNearby:Boolean=false,
     private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
     companion object {
         fun useAlternate(context:Context)=context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE)
@@ -148,12 +149,12 @@ internal class QuietSpeechCapture(private val context:Context,
             val alternate=!interruptOnly&&(practiceInput?:useAlternate(app))
             val preferred=if(alternate)MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
             val other=if(alternate)MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.MIC
-            val r=(if(playback)open(MediaRecorder.AudioSource.VOICE_COMMUNICATION)else null)
+            val r=(if(playback||mediaNearby)open(MediaRecorder.AudioSource.VOICE_COMMUNICATION)else null)
                 ?:open(preferred)?:if(practiceInput==null)open(other)?:error("Microphone input unavailable")
                     else error("Practice input unavailable")
             var echo:AcousticEchoCanceler?=null
             try{
-                if((playback||interruptOnly||backgroundCommands)&&AcousticEchoCanceler.isAvailable()){
+                if((playback||interruptOnly||backgroundCommands||mediaNearby)&&AcousticEchoCanceler.isAvailable()){
                     echo=runCatching{AcousticEchoCanceler.create(r.audioSessionId)}.getOrNull()
                     runCatching{echo?.let{if(it.hasControl())it.setEnabled(true)}}
                 }
@@ -183,7 +184,7 @@ internal class QuietSpeechCapture(private val context:Context,
                     for(v in frame){val x=v.toDouble();squares+=x*x}
                     val rms=sqrt(squares/frame.size)
                     val threshold=(if(alternate)maxOf(35.0,noise*2.3) else maxOf(50.0,noise*2.7)).coerceAtMost(1800.0)
-                    val voiced=rms>=threshold
+                    val voiced=rms>=if(mediaNearby&&!interruptOnly)maxOf(125.0,threshold*1.25) else threshold
                     if(++ticks%50==0){
                         checkSilenced()
                         postLevel(rms.toInt(),threshold.toInt())

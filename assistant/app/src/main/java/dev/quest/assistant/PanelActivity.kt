@@ -719,6 +719,15 @@ class PanelActivity : Activity() {
             return
         }
         if(session.policy==null){sessionSettings(true);return}
+        val step=MediaConversation.parse(text)
+        if(step!=null&&!force.isChecked&&session.mediaPreauthorized){
+            stopReplySpeech()
+            voiceNav.suspendAudio()
+            val spoken=spokenDraft==text
+            composer.setText("")
+            session.followMedia(text,step,spoken){true}
+            return
+        }
         session.movieChoice(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
         MediaRules.parse(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
         if(!session.canChat()){
@@ -846,8 +855,8 @@ class PanelActivity : Activity() {
         val apps=check("Installed-app discovery and launching (targeted app names may be sent to AI)",session.installedAppsAllowed,"Installed apps")
         val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Fresh consent — this session only",18f))
-        val background=check("Keep Voice Mode available while using other apps for up to 30 minutes",BackgroundVoiceService.enabled(),"Background voice")
-        content.addView(label("Background voice listens locally for Hey Assistant or Stop everything. It can read task results aloud. Allow notifications to see the background voice status and Stop button. Say Stop listening to turn it off, or uncheck this option.",13f,soft))
+        val background=check("Keep listening in other apps until I say Stop listening",BackgroundVoiceService.enabled(),"Background voice")
+        content.addView(label("No wake word. Speech is recognized locally. Conversation and recent context can go to your approved ChatGPT plan. Nearby voices may trigger actions. Use earphones for media. Screen off pauses listening. Say Stop listening or use the notification to end it.",13f,soft))
         val room=check("Room geometry access",session.roomAllowed,"Room access")
         val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Skip confirmations for media and ordinary device actions this session",!session.nativeConfirmEach,"Skip action confirmation")
@@ -1125,7 +1134,7 @@ class PanelActivity : Activity() {
         when(c.verb){
             "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(::requestMediaLaunch);return true}
             "playback help"->{
-                localVoiceResult("For Pause and Resume, focus the supported media app and wake Background voice.")
+                localVoiceResult("For Pause and Resume, focus the supported media app with Background voice enabled.")
                 return true
             }
             "speak"->{if(!session.voiceModeActive)toggleVoiceMode() else {voiceDetail="Listening. Speak your prompt naturally.";updateVoiceLine()};return true}

@@ -87,12 +87,26 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return titles.distinctBy { it.click ?: it.card }
     }
 
-    private fun questVideo(index: Int, request: MediaRequest): Video? {
+    fun grid():List<Video> = nodes.indices.mapNotNull { index->
+        val n=nodes[index]
+        if(!n.safe||n.collection||MediaRules.suggestion(n.id))null
+        else questVideo(index,null)?.takeIf{it.click!=null}
+    }
+    fun searchMatches(query:String):Boolean {
+        val terms=key(query).split(" ").filter{it.isNotEmpty()&&it !in setOf("a","the","of","on","and")}
+        return terms.isNotEmpty()&&grid().any{v->
+            val channel=nodes[v.card].labels.mapNotNull(::questVideoTitle).firstOrNull()?.second.orEmpty()
+            val words=key(v.title+" "+channel).split(" ")
+            terms.all{term->words.any{it==term||it.length>=4&&term.length>=4&&it.trimEnd('s')==term.trimEnd('s')}}
+        }
+    }
+
+    private fun questVideo(index: Int, request: MediaRequest?): Video? {
         val card = nodes[index]
         val collection = card.parent?.let { nodes[it] } ?: return null
         if (!collection.collection || resource(collection.id) != questResultGrid) return null
         val (title,channel) = card.labels.mapNotNull(::questVideoTitle).distinct().singleOrNull() ?: return null
-        if (!(request.youtube?.matches(title,channel) ?: MediaRules.matches(request,title)))return null
+        if (request!=null && !(request.youtube?.matches(title,channel) ?: MediaRules.matches(request,title)))return null
         val group = branch(index, 18) ?: return null
         if (group.any { nodes[it].collection || nodes[it].editable || nodes[it].password ||
                 isSensitiveResult(nodes[it]) }) return null

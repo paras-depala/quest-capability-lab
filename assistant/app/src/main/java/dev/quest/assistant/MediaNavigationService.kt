@@ -29,12 +29,15 @@ internal object MediaNavigation{
     fun start(request:MediaRequest,target:String,permitted:()->Boolean,status:(String)->Unit,
               complete:(MediaOutcome)->Unit):Boolean =
         service?.begin(request,target,permitted,status,complete)==true
+    fun launchMedia(target:AppTarget):ActionResult = service?.launchMedia(target)
+        ?:ActionResult("unavailable","Media navigation is not connected.")
     fun launchAcceptanceApp(probe:AcceptanceMediaChecks.Probe,target:AppTarget):ActionResult =
         service?.launchAcceptanceApp(probe,target)
             ?:ActionResult("unavailable","Media accessibility access ended before launch.")
     fun showAcceptanceResults(){service?.showAcceptanceResults()}
     fun discoverStremio(target:AppTarget,allowed:()->Boolean,finished:(String,String,Boolean)->Unit):Boolean =
         service?.beginStremioDiscovery(target,allowed,finished)==true
+    fun leavePlayer(target:PlaybackTarget,allowed:()->Boolean)=service?.leavePlayer(target,allowed)==true
     fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
     fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean =
         service?.beginPlayback(control,target,permitted,complete)==true
@@ -51,7 +54,7 @@ internal object MediaNavigation{
 /** Android's OS-approved accessibility service. Only the selected native media
  * app's active-window nodes are read, and only for a bounded task. */
 class MediaNavigationService:AccessibilityService(){
-    private enum class Stage{SEARCH,ENTER,SUBMIT,RESULT,PLAYER,VERIFY,STREMIO_ORDER,STREMIO_EPISODE,STREMIO_PLAYER}
+    private enum class Stage{SEEK,SEARCH,ENTER,SUBMIT,RESULT,PLAYER,VERIFY,STREMIO_ORDER,STREMIO_EPISODE,STREMIO_PLAYER}
     private data class Task(
         val request:MediaRequest,val target:String,val permitted:()->Boolean,
         val status:(String)->Unit,val complete:(MediaOutcome)->Unit,val deadline:Long,
@@ -63,7 +66,7 @@ class MediaNavigationService:AccessibilityService(){
         var promptNeedsManualClose:Boolean=false,var searchWindowAt:Long=0L,
         var searchFocusRequested:Boolean=false,var searchObserved:Boolean=false,var playerRevealRequested:Boolean=false,
         var stremioLinkDispatched:Boolean=false,var linkedQueryObserved:Boolean=false,
-        var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
+        var seekTarget:Int?=null,var backedOut:Boolean=false,var youtubeCardsLogged:Boolean=false,var playerState:String="",var stremio:StremioAttempt?=null
     )
     private data class StremioAttempt(
         val target:AppTarget,val series:StremioSeries,var episode:StremioEpisode?,val check:StremioPlaybackCheck,
@@ -124,6 +127,8 @@ class MediaNavigationService:AccessibilityService(){
         if(task!=null||playback!=null||stremioDiscovery.active||target !in request.app.packages||!permitted())return false
         val timeout=if(request.app==MediaApp.STREMIO&&request.episode!=null)200_000L else 75_000L
         task=Task(request,target,permitted,status,complete,SystemClock.elapsedRealtime()+timeout)
+        if(request.pick!=null)task?.stage=Stage.RESULT else if(request.app==MediaApp.YOUTUBE)gridMemory=null
+        if(request.seekSeconds!=null)task?.stage=Stage.SEEK
         filter(target)
         status("Media navigation: waiting for "+request.app.title+" to become active.")
         ui.postDelayed(tick,900L)
@@ -137,6 +142,14 @@ class MediaNavigationService:AccessibilityService(){
         }
         if(started)filter(target.packageName)
         return started
+    }
+    internal fun launchMedia(target:AppTarget):ActionResult {
+        val t=task
+        if(t==null||t.target!=target.packageName||!t.permitted())return ActionResult("unavailable","Media target changed.")
+        if(t.request.pick!=null||t.request.seekSeconds!=null||
+            t.request.app==MediaApp.YOUTUBE&&activePlaybackTarget()?.packageName==t.target)
+            return ActionResult("executed","Checking the current media window.")
+        return InstalledApps(this).launch(target)
     }
     internal fun launchAcceptanceApp(probe:AcceptanceMediaChecks.Probe,target:AppTarget):ActionResult{
         val current=task
@@ -164,14 +177,14 @@ class MediaNavigationService:AccessibilityService(){
     override fun onDestroy(){
         cancelTask("Media accessibility access ended.",MediaEvidence.INTERRUPTED);MediaNavigation.detach(this);super.onDestroy()
     }
-    internal fun cancelTask(reason:String,evidence:MediaEvidence=MediaEvidence.UNVERIFIED,player:PlaybackTarget?=null){
+    internal fun cancelTask(reason:String,evidence:MediaEvidence=MediaEvidence.UNVERIFIED,player:PlaybackTarget?=null,clock:StremioPlayer.Clock?=null){
         stremioDiscovery.cancel(reason)
         playback?.let{p->finishPlayback(p,reason+if(p.dispatched)" Android accepted the playback command before stopping." else "",evidence)}
         val t=task?:return
         task=null;ui.removeCallbacks(tick);filter(null)
         HeadsetAcceptance.noteMedia(t.request,evidence)
         t.complete(MediaOutcome(reason,evidence,player,t.searchObserved,t.stremio?.observed,
-            moviePlaying=t.stremio?.check?.let{it.movie&&it.movieConfirmed&&it.playbackObserved}==true))
+            moviePlaying=t.stremio?.check?.let{it.movie&&it.movieConfirmed&&it.playbackObserved}==true,clock=clock))
     }
     internal fun markLaunchAccepted(){task?.launchAccepted=true}
     internal fun openStremioSeries(request:MediaRequest,target:AppTarget,series:StremioSeries,episode:StremioEpisode?,
@@ -199,7 +212,7 @@ class MediaNavigationService:AccessibilityService(){
             check.background="dispatch-rejected"
             if(!t.permitted())return false
         }
-        if(check.movie)return false
+        if(check.movie||request.recovery!=null)return false
         check.stopAt="launch-episode"
         val link=StremioLinks.openEpisode(this,target,series.id,episode?.number)
         check.link=link.name.lowercase()
@@ -504,7 +517,7 @@ class MediaNavigationService:AccessibilityService(){
         if(now>=t.deadline){cancelTask("Media navigation timed out at "+t.stage.name.lowercase()+". No further actions were taken.");return}
         try{
             // Both players replace control subtrees without reliable content events.
-            if(t.stage==Stage.STREMIO_PLAYER||watchingYouTubePlayer(t))clearCache()
+            if(t.stage==Stage.STREMIO_PLAYER||t.stage==Stage.SEEK||watchingYouTubePlayer(t))clearCache()
             val root=getRootInActiveWindow(0)
             if(root==null||root.packageName?.toString()!=t.target){
                 if(t.activeSeen){
@@ -575,7 +588,18 @@ class MediaNavigationService:AccessibilityService(){
                     return
                 }
             }
-            val pauseObserved=pause!=null&&playerEvidence&&fingerprint(nodes)!=t.fingerprint
+            val recovery=t.request.recovery
+            val resume=recovery?.resume
+            if(resume!=null&&identified&&clock!=null&&t.seekTarget==null&&
+                kotlin.math.abs(resume.duration-clock.duration)<=30&&resume.position>clock.position+6){
+                t.seekTarget=resume.position
+                if(setTime(t,nodes,clock,resume.position)){
+                    t.waitUntil=now+500L
+                    return
+                }
+                if(task!==t)return
+            }
+            val pauseObserved=recovery==null&&pause!=null&&playerEvidence&&fingerprint(nodes)!=t.fingerprint
             if((advancing||pauseObserved&&!check.movie)&&(!check.directDispatched||identified)){
                 if(!check.movie)run.observed=StremioEpisodeCursor(run.series.id,run.series.title,requireNotNull(episode).number)
                 check.playbackObserved=true
@@ -586,8 +610,10 @@ class MediaNavigationService:AccessibilityService(){
                 val missing=check.streamComparison?.withoutSeedCount ?: 0
                 val disclosure=if(missing>0)" Some streams at this resolution did not report seed counts." else ""
                 val label=if(check.movie)"("+run.series.movieYear+")" else requireNotNull(episode).number.label
-                cancelTask("Stremio is playing "+run.series.title+" "+label+
-                    " using the highest-ranked "+comparison+" stream with the reported metadata ("+specs+")."+disclosure,
+                val detail=if(recovery==null)" using the highest-ranked "+comparison+" stream with the reported metadata ("+specs+")."+disclosure
+                    else " on a different stream ("+specs+"). The playback clock advanced."+
+                        if(resume!=null&&clock!=null&&clock.position<resume.position-6)" I couldn't restore the original position." else ""
+                cancelTask("Stremio is playing "+run.series.title+" "+label+detail,
                     MediaEvidence.PLAYER_CONTROL,
                     PlaybackTarget(MediaApp.STREMIO,t.target,root.windowId))
             }else if(now-t.stageAt>60_000L)cancelTask(if(check.movie)
@@ -919,8 +945,76 @@ class MediaNavigationService:AccessibilityService(){
         }
     }
 
+    private fun hiddenStremio(tree:List<Node>)=tree.size in 1..8&&tree.all{
+        it.safe&&it.labels.isEmpty()&&!it.info.isClickable&&!it.info.isEditable&&!it.info.isScrollable
+    }
+    internal fun leavePlayer(target:PlaybackTarget,allowed:()->Boolean):Boolean=runCatching{
+        if(!allowed()||target.packageName!="com.stremio.twod"||task!=null||playback!=null)return false
+        clearCache()
+        val root=getRootInActiveWindow(0)?:return false
+        if(root.packageName?.toString()!=target.packageName||root.windowId!=target.windowId)return false
+        val nodes=collect(root,target.packageName)
+        if(!hiddenStremio(nodes)&&StremioPlayer.clock(nodes.filter{it.safe}.flatMap{it.labels})==null)return false
+        allowed()&&activePlaybackTarget()==target&&performGlobalAction(GLOBAL_ACTION_BACK)
+    }.getOrDefault(false)
+
+    private fun setTime(t:Task,nodes:List<Node>,clock:StremioPlayer.Clock,position:Int):Boolean{
+        val action=AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+        val slider=nodes.singleOrNull{n->
+            val range=n.info.rangeInfo
+            n.safe&&range!=null&&!n.info.isEditable&&supports(n.info,action)&&
+                StremioPlayer.slider(range.min,range.max,range.current,clock,position)!=null
+        }?:return false
+        val range=slider.info.rangeInfo?:return false
+        val value=StremioPlayer.slider(range.min,range.max,range.current,clock,position)?:return false
+        return act(t,slider.info,action,Bundle().apply{putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,value)})
+    }
+
+    private fun advanceSeek(t:Task,nodes:List<Node>,now:Long){
+        val identity=t.request.identity
+        val root=nodes.first().info
+        if(identity==null||t.target!="com.stremio.twod"||t.request.contextWindow!=root.windowId||
+            now-t.stageAt>9000L){
+            cancelTask("I couldn't verify the active Stremio player and its position.");return
+        }
+        if(!t.playerRevealRequested&&hiddenStremio(nodes)&&guard(t,root)){
+            t.playerRevealRequested=true
+            t.actions++
+            performGlobalAction(GLOBAL_ACTION_DPAD_UP)
+            t.waitUntil=now+450L
+            return
+        }
+        val labels=nodes.filter{it.safe&&!it.info.isEditable}.flatMap{it.labels}
+        val clock=StremioPlayer.clock(labels)?:return
+        val matches=if(identity.episode==null)StremioPlayer.matchesMovie(labels,identity.series)
+            else StremioPlayer.matches(labels,identity.series,identity.episode)
+        if(!matches){cancelTask("The episode or movie changed. I left playback alone.");return}
+        val delta=t.request.seekSeconds?:return
+        if(delta==0){
+            android.util.Log.i("QuestContinuous","verified_clock slider="+nodes.any{it.info.rangeInfo!=null&&supports(it.info,AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id)})
+            cancelTask("Verified playback position.",clock=clock);return
+        }
+        val wanted=t.seekTarget
+        if(wanted==null){
+            val position=(clock.position+delta).coerceIn(0,clock.duration-1)
+            t.seekTarget=position
+            if(!setTime(t,nodes,clock,position)&&task===t)cancelTask("Stremio didn't expose a usable seek control.")
+        }else if(clock.position in wanted-1..wanted+3){
+            cancelTask("Stremio's clock now shows "+clock.position+" seconds.",clock=clock)
+        }
+    }
+
+    private class Grid(val target:String,val window:Int,val titles:List<String>,val epoch:Long,val thread:String,val time:Long)
+    private var gridMemory:Grid?=null
+    private fun sameGrid(t:Task,nodes:List<Node>,titles:List<String>):Boolean {
+        val g=gridMemory?:return false
+        return g.target==t.target&&nodes.first().info.windowId==g.window&&t.request.contextWindow==g.window&&
+            g.epoch==AssistantSession.nativePermissionEpoch&&g.thread==AssistantSession.activeThreadId()&&
+            SystemClock.elapsedRealtime()-g.time in 0..600_000L&&titles.isNotEmpty()&&titles==g.titles
+    }
     private fun advance(t:Task,nodes:List<Node>,now:Long){
         when(t.stage){
+            Stage.SEEK->advanceSeek(t,nodes,now)
             Stage.SEARCH->{
                 if(editor(nodes,t)!=null){move(t,Stage.ENTER,"search field found.",0);return}
                 val namedButtons=nodes.filter{node->node.safe&&!node.info.isEditable&&
@@ -930,6 +1024,13 @@ class MediaNavigationService:AccessibilityService(){
                 val button=candidates.singleOrNull()
                 if(button!=null&&act(t,button,AccessibilityNodeInfo.ACTION_CLICK)){
                     t.openedSearch=true;move(t,Stage.ENTER,"search opened.")
+                }else if(button==null&&t.target=="com.google.android.apps.youtube.vr.oculus"&&!t.backedOut&&
+                    now-t.searchWindowAt>=1200L&&nodes.any{it.safe&&it.id.endsWith("/player_ui_container")}&&
+                    guard(t,nodes.first().info)){
+                    t.backedOut=true
+                    t.actions++
+                    if(!performGlobalAction(GLOBAL_ACTION_BACK))cancelTask("YouTube did not accept Back.")
+                    else t.waitUntil=now+850L
                 }else if(button==null&&now-t.searchWindowAt>=20_000L){
                     val detail=if(candidates.isEmpty())"Android exposed no usable Search field or button."
                         else "Android exposed more than one Search button."
@@ -987,7 +1088,44 @@ class MediaNavigationService:AccessibilityService(){
             }
             Stage.RESULT->{
                 if(!verifyLinkedSearch(t,nodes,now))return
+                val pick=t.request.pick
+                if(pick!=null){
+                    val grid=youtubeUi(nodes).grid()
+                    val titles=grid.map{it.title}
+                    val i=MediaConversation.choose(titles,pick)
+                    if(!sameGrid(t,nodes,titles)||i==null){
+                        cancelTask("The results changed or that video wasn't unique. Search again or name the exact video.")
+                        return
+                    }
+                    val current=getRootInActiveWindow(0)
+                    if(current==null||current.windowId!=t.request.contextWindow||current.packageName?.toString()!=t.target){
+                        cancelTask("The YouTube window changed.");return
+                    }
+                    val fresh=collect(current,t.target)
+                    val cards=youtubeUi(fresh).grid()
+                    if(cards.map{it.title}!=titles){cancelTask("The YouTube results changed.");return}
+                    t.searchObserved=true
+                    t.fingerprint=fingerprint(fresh)
+                    if(act(t,fresh[cards[i].card].info,AccessibilityNodeInfo.ACTION_CLICK)){
+                        t.selected=true
+                        t.selectedTitle=cards[i].title
+                        move(t,Stage.PLAYER,"selected video. Checking playback.",300L)
+                    }
+                    return
+                }
                 val matches=matchingResults(nodes,t)
+                if(t.request.app==MediaApp.YOUTUBE&&!t.request.play){
+                    val view=youtubeUi(nodes)
+                    val cards=view.grid()
+                    if(cards.isNotEmpty()&&view.searchMatches(t.request.query)){
+                        gridMemory=Grid(t.target,nodes.first().info.windowId,cards.map{it.title},
+                            AssistantSession.nativePermissionEpoch,AssistantSession.activeThreadId(),now)
+                        t.searchObserved=true
+                        android.util.Log.i("QuestContinuous","results="+cards.size)
+                        cancelTask("YouTube shows "+cards.size+" playable results. Say which one to play.",MediaEvidence.MATCHING_RESULTS)
+                        return
+                    }
+                }
                 if(t.request.youtube!=null&&!t.youtubeCardsLogged&&now-t.stageAt>=2000L){
                     val cards=nodes.count{n->n.labels.any{it.endsWith("play video",true)}}
                     android.util.Log.i("QuestYouTube","cards="+cards+" matched="+matches.size)

@@ -59,11 +59,15 @@ internal object StremioBackground {
 
     // Avoid generated toString leaking stream identifiers.
     class Choice(val uri: String, val rank: StremioEpisodeRules.StreamRank,
-                 val comparison: StremioEpisodeRules.StreamComparison, val count: Int)
+                 val comparison: StremioEpisodeRules.StreamComparison, val count: Int, val key:String="")
     class Result(val status: String, val choice: Choice? = null)
-    private class Candidate(val payload: JSONObject?, val rank: StremioEpisodeRules.StreamRank, val host: String = "")
+    private class Candidate(val payload: JSONObject?, val rank: StremioEpisodeRules.StreamRank, val host: String = "", val bytes:Long?=null)
 
     fun resolve(links: List<String>, series: String, episode: EpisodeNumber?,
+                cancelled: () -> Boolean, fetch: (String) -> JSONObject): Result =
+        resolveWithPolicy(links,series,episode,null,cancelled,fetch)
+
+    fun resolveWithPolicy(links: List<String>, series: String, episode: EpisodeNumber?, recovery:StreamRecovery?,
                 cancelled: () -> Boolean, fetch: (String) -> JSONObject): Result {
         if (links.isEmpty()) return Result("not-connected")
         if (links.size > 6 || StremioEpisodeRules.detailUri(series, episode) == null) return Result("invalid")
@@ -105,15 +109,20 @@ internal object StremioBackground {
                     val prior = candidates[id]
                     if (prior != null && prior.rank.resolution != rank.resolution) return Result("inconsistent")
                     if (prior == null || (rank.seeds ?: -1) > (prior.rank.seeds ?: -1))
-                        candidates[id] = Candidate(payload, rank, URI(link).host)
+                        candidates[id] = Candidate(payload, rank, URI(link).host, StreamRecovery.bytes(labels.joinToString(" ")))
                 }
             }
             if (cancelled()) return Result("cancelled")
             val all = candidates.values.toList()
-            val comparison = StremioEpisodeRules.compareStreams(all.map { it.rank })
-            val winner = comparison.winner ?: return Result(if (all.isEmpty()) "empty" else "ambiguous")
+            val ids=candidates.keys.toList()
+            val normal=StremioEpisodeRules.compareStreams(all.map { it.rank })
+            val winner=if(recovery==null)normal.winner ?: return Result(if (all.isEmpty()) "empty" else "ambiguous")
+                else recovery.select(all.indices.map{StreamRecovery.Option(ids[it],all[it].rank,all[it].bytes)}
+                    .mapIndexed{index,o->if(all[index].payload==null)StreamRecovery.Option(o.id,o.rank.copy(seeds=0),o.bytes) else o})
+                    ?:return Result("no-alternative")
+            val comparison=if(recovery==null)normal else StremioEpisodeRules.compareStreams(listOf(all[winner].rank))
             val best = all[winner]
-            return Result("ranked", Choice(player(best.payload ?: return Result("unsupported"), best.host, series, video), best.rank, comparison, all.size))
+            return Result("ranked", Choice(player(best.payload ?: return Result("unsupported"), best.host, series, video), best.rank, comparison, all.size,ids[winner]))
         } catch (_: Exception) {
             return Result(if (cancelled()) "cancelled" else "unavailable")
         }

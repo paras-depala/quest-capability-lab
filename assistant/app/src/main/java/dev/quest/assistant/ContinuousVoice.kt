@@ -1,0 +1,22 @@
+package dev.quest.assistant
+
+/** Local gate before conversation, tools, history or network. Never use recognition
+ * confidence as proof of speaker identity. Media speech is treated as untrusted. */
+internal object ContinuousVoice {
+    private val request = Regex("""^(?:(?:hey |okay )?rosie |please |can you |could you |would you |i want to |i d like to |i wanna |let s |just |now )*(?:play|watch|put on|start playing|search|find|select|choose|go back|rewind|skip|jump|show me|pause|resume|next episode|switch to|try|open|close stremio|it s buffering|its buffering|it is buffering|it s still buffering|still buffering|the video is buffering|this is buffering|drop to|lower the quality)\b""")
+    private val incidental = Regex("""^(?:thank you(?: for watching)?|thanks(?: for watching)?|subscribe|like and subscribe|you|music|applause|silence|subtitles|bye|goodbye)$""")
+    private val addressed = Regex("""^(?:hey )?rosie\b""")
+    fun accept(value: QuietTranscript?, media: Boolean, followUp: Boolean, previous: String): Boolean {
+        if (value == null || !value.usableForPrompt() || value.confidence !in 0f..1f || value.noSpeech !in 0f..1f) return false
+        val words = MediaRules.normalized(value.text)
+        if (words.isEmpty() || words.length > 500 || incidental.matches(words) ||
+            ApprovalWords.decisionPhrase(value.text) || AbortWords.command(value.text) != null ||
+            previous.isNotEmpty() && VoiceTurnRouter.echo(value.text,previous)) return false
+        if (media) {
+            if (!value.usableForControl() || value.noSpeech > .35f) return false
+            if (!request.containsMatchIn(words) && !addressed.containsMatchIn(words) && !followUp) return false
+        }
+        return value.usableForControl() || (!media && value.confidence >= .65f && !request.containsMatchIn(words))
+    }
+    fun clean(text:String) = text.trim().replace(Regex("""^(?:hey\s+)?rosie[,\s:]+""",RegexOption.IGNORE_CASE),"").trim()
+}

@@ -65,6 +65,14 @@ class BackgroundVoiceService : Service() {
     private var grant = 0L
     private var capture: QuietSpeechCapture? = null
     private var captureForInterrupt = false
+    private var mediaAtCapture = false
+    private var captureSpeech = false
+    private var failures = 0
+    private var lastSpoken = ""
+    private var echoUntil = 0L
+    private var held = false
+    private fun mediaPlaying()=getSystemService(android.media.AudioManager::class.java).isMusicActive
+    private fun trace(event:String)=android.util.Log.i("QuestContinuous",event)
     private var captureApproval: PlaybackApproval? = null
     private var pendingApproval: PlaybackApproval? = null
     private var nextCapture = 0L
@@ -77,8 +85,12 @@ class BackgroundVoiceService : Service() {
     private var receiverRegistered = false
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_OFF) finish("Background voice ended when the screen turned off.")
+            if (intent.action == Intent.ACTION_SCREEN_OFF) pauseForScreen()
         }
+    }
+    private fun pauseForScreen(){
+        releaseAudio()
+        show("Screen off · microphone paused")
     }
     private val tick = object : Runnable {
         override fun run() {
@@ -86,7 +98,7 @@ class BackgroundVoiceService : Service() {
             when {
                 !permitted() -> finish("Background voice permission ended.")
                 window.expired(now) -> finish("Background voice session expired. Re-enable it in Permissions.")
-                !getSystemService(PowerManager::class.java).isInteractive -> finish("Background voice ended when the screen turned off.")
+                !getSystemService(PowerManager::class.java).isInteractive -> pauseForScreen()
                 VoiceNavigation.reservesMicrophone() || VisionCapture.capturing() || session.mediaSettingsOpen -> yieldToPanel()
                 else -> listenInBackground(now)
             }
@@ -102,6 +114,7 @@ class BackgroundVoiceService : Service() {
                 session.cancel()
                 session.setMotion("Stationary")
             }
+            session.setVoiceMode(false)
             finish("Background voice stopped.")
             return START_NOT_STICKY
         }
@@ -118,7 +131,8 @@ class BackgroundVoiceService : Service() {
             startForeground(NOTIFICATION, notification("Waiting for the assistant panel to yield the microphone"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             foreground = true
             running = this
-            window = BackgroundVoiceWindow(SystemClock.elapsedRealtime())
+            window = BackgroundVoiceWindow(SystemClock.elapsedRealtime(),continuous=true)
+            trace("session_started")
             observedReply = session.replySerial
             if (!receiverRegistered) {
                 registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
@@ -141,7 +155,7 @@ class BackgroundVoiceService : Service() {
 
     private fun yieldToPanel() {
         releaseAudio()
-        if (::window.isInitialized) window.sleep()
+        observedReply=session.replySerial
         show("Background microphone paused while Quest Assistant is in use")
     }
 
@@ -157,15 +171,25 @@ class BackgroundVoiceService : Service() {
             if (session.claimSpokenReply(observedReply)) speak(session.lastReply)
         }
         val approval = pendingApproval?.takeIf { it.ready(now) && !speaking && !session.busy }
-        val interruptOnly = session.busy || speaking || pendingApproval != null && approval == null
-        if (captureForInterrupt != interruptOnly || captureApproval !== approval) stopCapture()
+        val interruptOnly = session.busy || pendingApproval != null && approval == null
+        val nearby = !speaking && mediaPlaying()
+        if (captureForInterrupt != interruptOnly || captureApproval !== approval || captureSpeech!=speaking ||
+            mediaAtCapture!=nearby && !interruptOnly) stopCapture()
         if (capture == null && now >= nextCapture) {
             captureForInterrupt = interruptOnly
+            mediaAtCapture=nearby
+            captureSpeech=speaking
+            val barge=speaking&&!interruptOnly
+            val epoch=session.nativePermissionEpoch
+            val op=session.operationToken()
+            val thread=session.activeThreadId()
             captureApproval = approval
             capture = QuietSpeechCapture(applicationContext,
                 ready = {
                     if (canListen()) {
                         HeadsetAcceptance.note(HeadsetAcceptance.Signal.BACKGROUND_MIC)
+                        failures=0
+                        trace("ready media="+nearby+" interrupt="+interruptOnly+" speaking="+speaking)
                         if (approval == null) showListening()
                         else {
                             show("Listening for Approve or Deny")
@@ -174,16 +198,35 @@ class BackgroundVoiceService : Service() {
                     }
                 },
                 result = { value ->
+                    val cut=held
                     stopCapture()
-                    nextCapture = SystemClock.elapsedRealtime() + 180
-                    if (canListen()) acceptTurn(value, approval, interruptOnly)
+                    nextCapture = SystemClock.elapsedRealtime() + 120
+                    if (canListen() && (AbortWords.recognized(value)!=null ||
+                        epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
+                        val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
+                        if(AbortWords.recognized(value)!=null)acceptTurn(value,approval,interruptOnly)
+                        else if(!echo&&(!barge||cut&&value?.usableForControl()==true)){
+                            if(barge)stopSpeech()
+                            acceptTurn(value,approval,interruptOnly)
+                        }
+                    }
                 },
-                failure = { if (foreground) finish("Background microphone became unavailable. Voice Mode is available in the panel.") },
+                failure = {
+                    stopCapture()
+                    if(foreground){
+                        failures=(failures+1).coerceAtMost(5)
+                        nextCapture=SystemClock.elapsedRealtime()+failures*1500L
+                        show("Microphone unavailable · waiting for access")
+                        trace("mic_unavailable")
+                    }
+                },
                 approval = approval != null,
                 interruptOnly = interruptOnly,
                 playback = speaking,
                 requireUnsilenced = true,
-                backgroundCommands = true
+                backgroundCommands = false,
+                mediaNearby=nearby,
+                onHold=if(barge)({value-> if(speaking){held=value;speech.hold(value)}}) else null
             ).also { it.start() }
         }
         if (speaking) show("Speaking · say Stop everything")
@@ -214,12 +257,43 @@ class BackgroundVoiceService : Service() {
                 else -> Unit
             }
         } else if (pendingApproval == null && approval == null) {
-            window.accept(value, now, session.busy || speaking || interruptOnly)?.let(::handle)
+            val busy=session.busy||speaking||interruptOnly
+            val command=window.accept(value,now,busy)
+            if(command!=null){
+                trace("command="+command.name)
+                handle(command)
+            }else if(!busy&&window.awake(now)&&value!=null){
+                val nearby=mediaAtCapture||mediaPlaying()
+                val follow=session.awaitingPlaybackDetail(value.text)
+                if(ContinuousVoice.accept(value,nearby,follow,if(now<echoUntil)lastSpoken else "")){
+                    route(ContinuousVoice.clean(value.text),value.usableForControl())
+                }else trace("ignored media="+nearby)
+            }
         }
     }
 
+    private fun route(text:String,confident:Boolean){
+        if(text.isBlank()||!canListen()||session.busy)return
+        val step=MediaConversation.parse(text)
+        val request=session.movieChoice(text)?:MediaRules.parse(text)
+        if(step!=null||request!=null){
+            if(!confident||request?.confirmAppName==true){speak("Please repeat that media request.");return}
+            if(!session.mediaPreauthorized){speak("Enable session media actions in Permissions first.");return}
+            trace("media="+(step?.javaClass?.simpleName?:request?.app?.name))
+            if(step!=null)session.followMedia(text,step,true,::canListen)
+            else session.backgroundMedia(text,requireNotNull(request),::canListen)
+            return
+        }
+        if(SubmissionPolicy.requiresApproval(session.policy,false)){
+            speak("Open the panel to approve sending a chat request.");return
+        }
+        val executor=if(confident&&session.mediaPreauthorized)BackgroundActions(this,text,::canListen) else null
+        trace("chat tools="+(executor!=null))
+        if(!session.send(text,executor,spokenRequest=true))speak("Open Quest Assistant to check the chat connection.")
+    }
+
     private fun showListening() {
-        show(if (window.awake(SystemClock.elapsedRealtime())) "Microphone listening for local commands"
+        show(if (window.awake(SystemClock.elapsedRealtime())) "Microphone listening · no wake word · say Stop listening to end"
             else "Microphone listening · say Hey Assistant")
     }
 
@@ -227,7 +301,7 @@ class BackgroundVoiceService : Service() {
         when (command) {
             BackgroundVoiceWindow.Command.WAKE -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.WAKE)
-                speak("I'm listening. Say status, Pause, Resume, Play the next episode, or go to sleep.")
+                speak("I'm listening.")
             }
             BackgroundVoiceWindow.Command.SLEEP -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.SLEEP)
@@ -243,10 +317,13 @@ class BackgroundVoiceService : Service() {
                 val result = if (session.replySerial != prior && session.claimSpokenReply(session.replySerial)) {
                     observedReply = session.replySerial
                     session.lastReply
-                } else "Stopped. Say Hey Assistant to wake me."
+                } else "Stopped."
                 speak(result)
             }
             BackgroundVoiceWindow.Command.OFF -> {
+                trace("voice_off")
+                session.cancel()
+                session.setVoiceMode(false)
                 finish("Background voice stopped. Open the panel to enable it again.")
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.MIC_OFF)
             }
@@ -315,6 +392,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun stopCapture() {
+        if(held){held=false;speech.hold(false)}
         capture?.stop()
         capture = null
         captureApproval = null
@@ -322,6 +400,7 @@ class BackgroundVoiceService : Service() {
 
     private fun stopSpeech() {
         speechTicket++
+        if(speaking)echoUntil=SystemClock.elapsedRealtime()+1800L
         speaking = false
         speech.stop()
     }
@@ -331,6 +410,8 @@ class BackgroundVoiceService : Service() {
         stopSpeech()
         stopCapture()
         speaking = true
+        lastSpoken=text
+        trace("speaking")
         val ticket = speechTicket
         val id = "background-voice-$ticket"
         fun done(spoken: Boolean) {

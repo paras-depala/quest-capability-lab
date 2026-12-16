@@ -26,11 +26,11 @@ internal object StremioImport {
         return (0 until array.length()).map { requireNotNull(StremioBackground.manifest(array.getString(it))) }
     }
 
-    fun lookup(context: Context, series: String, episode: EpisodeNumber?, stop: () -> Boolean): StremioBackground.Result {
+    fun lookup(context: Context, series: String, episode: EpisodeNumber?, recovery:StreamRecovery?=null, stop: () -> Boolean): StremioBackground.Result {
         val deadline = System.nanoTime() + 18_000_000_000L
         val cancelled = { stop() || System.nanoTime() >= deadline }
         return try {
-            StremioBackground.resolve(read(context), series, episode, cancelled) { request(it, cancelled) }
+            StremioBackground.resolveWithPolicy(read(context), series, episode, recovery, cancelled) { request(it, cancelled) }
         } catch (_: Exception) {
             StremioBackground.Result("unavailable")
         }

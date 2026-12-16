@@ -1,0 +1,76 @@
+package dev.quest.assistant
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ContinuousVoiceTest {
+    private fun heard(text:String)=QuietTranscript(text,.95f,.07f)
+    @Test fun noWakeNoIdleExpiryAndImmediateOff(){
+        val w=BackgroundVoiceWindow(100,true)
+        val later=8*60*60*1000L
+        assertTrue(w.awake(later))
+        assertFalse(w.expired(later))
+        assertEquals(BackgroundVoiceWindow.Command.NEXT_EPISODE,w.accept(heard("play the next episode"),later,false))
+        assertEquals(BackgroundVoiceWindow.Command.STOP,w.accept(heard("Stop"),later,true))
+        assertTrue(w.awake(later+100000L))
+        assertEquals(BackgroundVoiceWindow.Command.OFF,w.accept(heard("Rosie, stop listening"),later,true))
+        assertFalse(w.awake(later+1))
+    }
+    @Test fun mediaEchoAndLowConfidenceNeverBecomeChat(){
+        fun keep(s:String)=ContinuousVoice.accept(heard(s),true,false,"")
+        assertFalse(keep("Thanks for watching"))
+        assertFalse(keep("They went into town on Tuesday."))
+        assertFalse(keep("He told me to play the next episode."))
+        assertFalse(keep("Approve"))
+        assertFalse(ContinuousVoice.accept(QuietTranscript("Play the next episode",.59f,.4f),true,false,""))
+        assertFalse(ContinuousVoice.accept(heard("search youtube for dragons"),true,false,"You can search YouTube for dragons."))
+        assertTrue(keep("Play Invincible season 1 episode 2 on Stremio 2D"))
+        assertTrue(keep("It's buffering"))
+        assertTrue(keep("Go back and search for an artist"))
+        assertTrue(ContinuousVoice.accept(heard("What is a nebula?"),false,false,""))
+        assertFalse(ContinuousVoice.accept(heard("Stop listening"),false,false,""))
+        val tools=DeviceTools.definitions(true,true,true,true).toString()
+        assertTrue(tools.contains(YouTubeTool.NAME))
+        assertFalse(tools.contains("force_stop_app"))
+        assertFalse(tools.contains("open_app_settings"))
+    }
+    @Test fun scopedCompoundAndFollowUpCommands(){
+        assertEquals(MediaConversation.Search("chinese dragons",true),
+            MediaConversation.parse("Close Stremio and search YouTube for Chinese dragons."))
+        assertEquals(MediaConversation.Search("markiplier",contextual=true),
+            MediaConversation.parse("Go back and search for Markiplier"))
+        assertEquals(MediaConversation.Pick(0),MediaConversation.parse("Select the first video"))
+        assertEquals(MediaConversation.Pick(title="lunar landing"),MediaConversation.parse("The one with lunar landing in the title"))
+        assertNull(MediaConversation.parse("Don't close Stremio and search YouTube for dragons"))
+        assertNull(MediaConversation.parse("Close Stremio and search for dragons"))
+        assertNull(MediaConversation.parse("Search YouTube for dragons and then open settings"))
+        assertEquals(MediaConversation.Seek(-30),MediaConversation.parse("Go back thirty seconds."))
+        assertNull(MediaConversation.parse("Skip forward 99 minutes"))
+        assertEquals(MediaConversation.Faster(),MediaConversation.parse("It's buffering, find a higher speed link which works faster"))
+        assertEquals(MediaConversation.Faster(),MediaConversation.parse("It's still buffering"))
+        assertEquals(MediaConversation.Faster(1080),MediaConversation.parse("Drop to 1080p"))
+    }
+    @Test fun ambiguousAndMissingTitlesNeverClick(){
+        val titles=listOf("Space travel","Space station","Ocean")
+        assertNull(MediaConversation.choose(titles,MediaConversation.Pick(title="space")))
+        assertNull(MediaConversation.choose(titles,MediaConversation.Pick(3)))
+        assertEquals(1,MediaConversation.choose(titles,MediaConversation.Pick(title="station")))
+    }
+    @Test fun excludeTriedStreamsDropQualityAndBreakTiesBySize(){
+        fun option(id:String,res:Int,seeds:Int,bytes:Long=9000)=StreamRecovery.Option(id,StremioEpisodeRules.StreamRank(seeds,res),bytes)
+        val candidates=listOf(option("original",2160,300),option("other",2160,500),
+            option("a",1080,30),option("b",1080,90),option("c",1080,90,2000),option("d",720,91))
+        assertEquals(4,StreamRecovery(setOf("original"),2160).select(candidates))
+        assertEquals(5,StreamRecovery(setOf("original","c"),1080).select(candidates))
+        assertEquals(3,StreamRecovery(setOf("original","c"),1080,1080).select(candidates))
+        assertNull(StreamRecovery(setOf("original"),2160).select(candidates.take(1)))
+        assertEquals(1_500_000_000L,StreamRecovery.bytes("1.5 GB"))
+        assertNull(StreamRecovery.bytes("1080p 80 seeders"))
+    }
+    @Test fun onlySeekOnAClockConsistentRange(){
+        val clock=StremioPlayer.Clock(120,600)
+        assertNull(StremioPlayer.slider(0f,100f,90f,clock,90))
+        assertNull(StremioPlayer.slider(0f,0f,0f,clock,90))
+        assertEquals(15f,requireNotNull(StremioPlayer.slider(0f,100f,20f,clock,90)),.001f)
+    }
+}

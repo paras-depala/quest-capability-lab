@@ -36,6 +36,13 @@ internal class StremioPlayer {
     }
 
     companion object {
+        fun slider(min:Float,max:Float,current:Float,clock:Clock,seconds:Int):Float? {
+            if(!min.isFinite()||!max.isFinite()||!current.isFinite()||min!=0f||max<=0f||
+                current !in min..max||seconds !in 0 until clock.duration)return null
+            if(kotlin.math.abs(current/max*clock.duration-clock.position)>3f)return null
+            return max*(seconds.toFloat()/clock.duration)
+        }
+
         private val stamp = Regex("""(?:(\d{1,2}):)?(\d{1,2}):([0-5]\d)""")
         private val ordinal = Regex("""\b(?:s(\d{1,4}) ?e(\d{1,4})|(\d{1,4})x(\d{1,4})|season (\d{1,4}) episode (\d{1,4}))\b""")
         private val controls = setOf("subtitles", "audio tracks", "playback speed")
