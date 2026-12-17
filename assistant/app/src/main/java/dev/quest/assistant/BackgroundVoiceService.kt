@@ -349,6 +349,8 @@ class BackgroundVoiceService : Service() {
                 requireUnsilenced = true,
                 backgroundCommands = false,
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
+                stremioPicker=continuous&&session.mediaPreauthorized&&
+                    MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod",
                 queuedTurn={id->
                     if(continuous&&canListen()&&session.mediaPreauthorized){
                         if(turnTargets.size>=3)turnTargets.remove(turnTargets.keys.first())

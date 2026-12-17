@@ -66,6 +66,40 @@ class ObserverTest(unittest.TestCase):
         self.assertEqual("FAIL",observer.progress("stremio-film",ok+[event(4,"skipped")])[0])
         self.assertEqual("FAIL",observer.progress("stremio-film",prefix+[event(3,"skipped","PAUSED")])[0])
 
+    def test_unknown_original_prevents_a_restore_pass(self):
+        for job, original in (("stremio-restore", 6), ("stremio-alternate", 7)):
+            app, count, _ = observer.JOBS[job]
+            events = []
+
+            def receipt(step, state, proof):
+                return f"check {app} step={step} {state} attempt=47 evidence={proof}"
+
+            for n, proof in enumerate(observer.expected_proofs(app), 1):
+                if original < n <= original + 3:
+                    events.append(receipt(n, "skipped", "UNVERIFIED"))
+                    continue
+                events.append(receipt(n, "running", "UNVERIFIED"))
+                if n == original:
+                    events.append(receipt(n, "limited", "UNVERIFIED"))
+                else:
+                    events.append(receipt(n, "partial" if n == count else "observed", proof))
+            self.assertEqual(("FAIL", original, "limited"), observer.progress(job, events))
+            fake = [e.replace("skipped", "observed") for e in events]
+            self.assertEqual("invalid-skip", observer.progress(job, fake)[2])
+            self.assertEqual("evidence", observer.progress(job, events[:-1] + [
+                receipt(count, "observed", "MENU")])[2])
+
+    def test_episode_scroll_does_not_count_as_picker_motion(self):
+        events = []
+        for n, proof in enumerate(observer.expected_proofs("TRACKS"), 1):
+            events.append(f"check TRACKS step={n} running attempt=99 evidence=UNVERIFIED")
+            state = "partial" if n == 16 else "observed"
+            if n in (10, 11):
+                state, proof = "limited", "UNVERIFIED"
+            events.append(f"check TRACKS step={n} {state} attempt=99 evidence={proof}")
+        self.assertEqual(("FAIL", 10, "limited"), observer.progress("stremio-tracks", events))
+        self.assertEqual("sequence", observer.progress("stremio-tracks", events[:-4]+events[-2:])[2])
+
     def test_no_raw_log_payload_returned(self):
         events = ["check YOUTUBE step=1 running", "personal", "check YOUTUBE step=1 unverified"]
         self.assertEqual(("FAIL", 1, "unverified"), observer.progress("youtube-flow", events))

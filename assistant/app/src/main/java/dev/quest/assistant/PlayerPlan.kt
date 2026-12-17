@@ -28,6 +28,9 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     private var reopened=false
     private var picked=false
     private var preview=false
+    private var selectedAt:Long?=null
+    private var observedAt=0L
+    fun selectionAccepted(now:Long){if(picked&&!terminal)selectedAt=now}
     private var checkedPrior=false
     private var terminal=false
     private var preflight=request.other!=null
@@ -66,6 +69,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     fun stop(){terminal=true}
     fun advance(v:PlayerView,now:Long,audible:Boolean=false):PlayerEffect{
         if(terminal)return waitMore()
+        observedAt=now
         val effect=decide(v,now,audible)
         if(effect is PlayerEffect.End)terminal=true
         return effect
@@ -276,6 +280,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
                 audioDone=true
                 if(second){kind=TrackKind.AUDIO;want=request.track;recheck=true;second=false}
                 else{kind=TrackKind.SUBS;want=request.other;second=true}
+                selectedAt=null
                 picked=false;preview=false;opened=false;reopened=false
                 visited.clear();found.clear();previousCandidates=emptySet();returning=false;scanDown=false
                 closing=true
@@ -289,7 +294,12 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             (spec.code=="off"||rows.any{spec.matches(it.text)}))
             return end("Stremio shows several subtitle sources without an active marker. Choose one in the menu.")
         if(recheck)return end("The final audio selection is unverified.")
-        if(picked)return waitMore()
+        if(picked){
+            val sentAt=selectedAt
+            if(sentAt!=null&&observedAt-sentAt>=2200L)
+                return end("Stremio didn't mark "+spec.label+" as selected. Check the track menu.")
+            return waitMore()
+        }
         if(spec.code=="off"&&active==null&&rows.none{it.spec?.code=="off"})
             return end("Stremio doesn't show an active source or a subtitles off control.")
         if(spec.code=="off"&&active!=null){

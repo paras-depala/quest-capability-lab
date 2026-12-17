@@ -75,6 +75,36 @@ internal object ContinuousVoice {
         return value.usableForPrompt()&&value.confidence in .70f..1f&&value.noSpeech in 0f..0.35f&&
             MediaConversation.searchOnly(value.text)
     }
+    enum class Retry { STATUS, PAUSED, PICKER, SEARCH }
+    fun retryMode(first:QuietTranscript?,stremio:Boolean,samples:Int,paused:Boolean,brief:Boolean,statusBudget:Boolean):Retry?=when{
+        stremio&&clearPicker(first)->null
+        stremio&&samples<=64_000&&retryPicker(first)->Retry.PICKER
+        paused->if(retryPaused(first))Retry.PAUSED else null
+        statusBudget&&retryLocalStatus(first)->Retry.STATUS
+        !brief&&needsSearchRetry(first)->Retry.SEARCH
+        else->null
+    }
+    fun resolveRetry(pass:Retry,first:QuietTranscript?,second:QuietTranscript?)=when(pass){
+        Retry.STATUS->recoverStatus(first,second)
+        Retry.PAUSED->recoverPaused(first,second)
+        Retry.PICKER->recoverPicker(first,second)
+        Retry.SEARCH->recover(first,second)
+    }
+    // Recovery may show a named picker only when two independent passes agree.
+    // Never grant a track change, Back, exit, selection or agent action here.
+    private fun picker(v:QuietTranscript?):TrackKind?{
+        if(v==null||!v.confidence.isFinite()||!v.noSpeech.isFinite())return null
+        val step=PlayerWords.parse(v.text)?:return null
+        return step.kind.takeIf{step.op==PlayerOp.OPEN}
+    }
+    fun clearPicker(v:QuietTranscript?)=v!=null&&v.usableForControl()&&v.noSpeech in 0f..0.35f&&
+        v.confidence in 0.80f..1f&&picker(v)!=null
+    fun retryPicker(v:QuietTranscript?)=v!=null&&v.confidence in 0f..1f&&v.noSpeech in 0f..0.70f&&
+        picker(v)!=null&&!clearPicker(v)
+    fun recoverPicker(first:QuietTranscript?,second:QuietTranscript?):QuietTranscript?{
+        if(AbortWords.recognized(second)!=null)return second
+        return if(retryPicker(first)&&clearPicker(second)&&picker(first)==picker(second))second else first
+    }
     fun retryPaused(v:QuietTranscript?)=needsSearchRetry(v)||v!=null&&
         (MediaRules.normalized(v.text).isBlank()||resumeWords(v)&&!resumeMatch(v))
     fun recoverPaused(first:QuietTranscript?,second:QuietTranscript?):QuietTranscript?{

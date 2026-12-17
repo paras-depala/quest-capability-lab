@@ -16,11 +16,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
-internal data class QuietTranscript(val text:String,val confidence:Float,val noSpeech:Float) {
-    fun usableForPrompt()=text.isNotBlank()&&text.length<=4000&&confidence.isFinite()&&noSpeech.isFinite()&&confidence>=.50f&&noSpeech<=.70f
-    fun usableForControl()=usableForPrompt()&&confidence>=.80f&&noSpeech<=.45f
-}
-
 /** Only our own CPU-only JNI library. No system speech recognition service. */
 internal object QuietNative {
     init{System.loadLibrary("questquiet")}
@@ -43,6 +38,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
     private val mediaNearby:Boolean=false,private val continuous:Boolean=false,private val pausedPlayer:Boolean=false,
+    private val stremioPicker:Boolean=false,
     private val queuedTurn:((Long)->Unit)?=null,
     private val onTurn:((Long,Long)->Unit)?=null,private val onDecode:((Boolean)->Unit)?=null,private val onSpeech:((Boolean)->Unit)?=null,
     private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
@@ -153,28 +149,21 @@ internal class QuietSpeechCapture(private val context:Context,
                     val first=android.os.SystemClock.elapsedRealtime()
                     fallback=fallback||early.retried
                     val focused=pausedPlayer&&clip.size<=40_000
-                    val statusOnly=mediaNearby&&!focused&&!fallback&&clip.size<=40_000&&
-                        first>=nextStatusRetry&&slots.availablePermits()>0&&first-lastVoice<=4000L&&
-                        ContinuousVoice.retryLocalStatus(value)
-                    val useful=if(focused)ContinuousVoice.retryPaused(value)
-                        else statusOnly||!brief&&ContinuousVoice.needsSearchRetry(value)
+                    val pass=ContinuousVoice.retryMode(value,stremioPicker,clip.size,focused,brief,
+                        mediaNearby&&!fallback&&clip.size<=40_000&&first>=nextStatusRetry&&
+                        slots.availablePermits()>0&&first-lastVoice<=4000L)
+                    val useful=pass!=null
                     val retry=useful&&!stale()&&ContinuousVoice.recoveryBudget(first-lastVoice,slots.availablePermits()==0,fallback)
                     if(useful&&!retry)android.util.Log.i("QuestContinuous","recovery_budget id="+id)
-                    val answer=if(retry){
-                        // An unprompted second pass. The only extra action available
-                        // for a verified paused window is an exact local Resume.
-                        if(statusOnly)nextStatusRetry=first+8000L
-                        val second=QuietDecoder.decode(clip,true,focused,false,stale)
-                        when {
-                            statusOnly->ContinuousVoice.recoverStatus(value,second)
-                            focused->ContinuousVoice.recoverPaused(value,second)
-                            else->ContinuousVoice.recover(value,second)
-                        }
+                    val answer=if(retry&&pass!=null){
+                        if(pass==ContinuousVoice.Retry.STATUS)nextStatusRetry=first+8000L
+                        val second=QuietDecoder.decode(clip,true,pass==ContinuousVoice.Retry.PAUSED,false,stale)
+                        ContinuousVoice.resolveRetry(pass,value,second)
                     }else value
                     if(!stale()){
                         val kind=ContinuousVoice.kind(answer)
                         android.util.Log.i("QuestContinuous","decoded="+kind+" retry="+retry+
-                            " id="+id+" endpoint_ms="+(queued-lastVoice)+" queue_ms="+(began-queued)+
+                            " pass="+(pass?.name?:"NONE")+" id="+id+" endpoint_ms="+(queued-lastVoice)+" queue_ms="+(began-queued)+
                             " first_ms="+(first-began)+" fallback="+fallback+" retry_ms="+(android.os.SystemClock.elapsedRealtime()-first)+
                             " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
                         val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer))answer else null

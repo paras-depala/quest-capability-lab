@@ -295,6 +295,37 @@ class StremioControlsTest {
         assertEquals(PlayerEffect.Scroll(1,false),up.advance(page(3),0))
         assertEquals(MediaEvidence.UNVERIFIED,(up.advance(page(5),500) as PlayerEffect.End).evidence)
     }
+    @Test fun unmarkedChoiceTimesOutLocallyWithoutRepeatingTheClick(){
+        val menu=PlayerView(listOf(PlayerNode("Drag handle"),PlayerNode("Subtitles"),
+            PlayerNode("English",click=true),PlayerNode("Japanese",click=true)))
+        val p=PlayerPlan(requireNotNull(command("Japanese subtitles")),true,true)
+        assertEquals(PlayerEffect.Click(3),p.advance(menu,0))
+        p.selectionAccepted(100)
+        assertEquals(PlayerEffect.Wait,p.advance(menu,700))
+        val outcome=p.advance(menu,2400) as PlayerEffect.End
+        assertEquals(MediaEvidence.UNVERIFIED,outcome.evidence)
+        assertEquals(PlayerEffect.Wait,p.advance(menu,3100))
+        val verified=PlayerPlan(requireNotNull(command("Japanese subtitles")),true,true)
+        verified.advance(menu,0)
+        verified.selectionAccepted(100)
+        val selected=PlayerView(menu.nodes.dropLast(1)+menu.nodes.last().copy(selected=true))
+        assertEquals(MediaEvidence.TRACK,(verified.advance(selected,2400) as PlayerEffect.End).evidence)
+    }
+    @Test fun menuRetryCannotMutateOrEscalateSpeech(){
+        fun transcript(text:String,c:Float)=QuietTranscript(text,c,.1f)
+        val low=transcript("audio tracks",.62f)
+        val clear=transcript("Audio tracks",.96f)
+        assertTrue(ContinuousVoice.retryPicker(low))
+        assertEquals(clear,ContinuousVoice.recoverPicker(low,clear))
+        assertFalse(ContinuousVoice.retryPicker(transcript("Subtitles",.96f)))
+        for(text in listOf("English audio","Go back","Turn subtitles off","Play","Main menu",
+            "Buy a thing","Don't open audio tracks","Subtitles")){
+            assertEquals(low,ContinuousVoice.recoverPicker(low,transcript(text,.99f)))
+        }
+        assertEquals(low,ContinuousVoice.recoverPicker(low,clear.copy(noSpeech=.6f)))
+        assertEquals(low,ContinuousVoice.recoverPicker(low,clear.copy(confidence=.70f)))
+        assertFalse(ContinuousVoice.retryPicker(transcript("Don't open audio tracks",.66f)))
+    }
     @Test fun proofRequiresDirectionAndStableIdentity(){
         val a=listOf("en","ja","it")
         assertTrue(PlayerView.moved(a,listOf("it","ar","fr"),true))

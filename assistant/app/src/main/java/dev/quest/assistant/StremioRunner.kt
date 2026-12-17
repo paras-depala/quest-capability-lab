@@ -114,6 +114,7 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
     private var failure="none"
     private var retryReason=""
     private var settled=false
+    private var revealAt:Long?=null
     private fun lost(code:String="scope"):Unit{
         failure=code
         finish("The player or permission changed.",MediaEvidence.INTERRUPTED)
@@ -178,6 +179,12 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
             if(summary!=surface){surface=summary;android.util.Log.i("QuestContinuous",summary)}
             val audio=ContinuousVoice.playing(service)
             if(enteredWithAudio&&v.sheet!=null&&!audio)observedMenuPause=true
+            // A still-hidden first poll may be an in-flight Compose animation.
+            // Sample again before spending the single alternate reveal.
+            if(v.hidden&&revealAt?.let{now-it<950L}==true){
+                ui.postDelayed(tick,160L)
+                return
+            }
             val action=plan.advance(v,now,audio)
             if(v.overlay&&plan.expectedSheet!=null&&action is PlayerEffect.Click)enteredWithAudio=audio
             if(s.refs.isEmpty()&&action !is PlayerEffect.End&&action!=PlayerEffect.Wait)return lost("receipt_only")
@@ -221,6 +228,8 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
                 return finish("Stremio didn't accept that control.",MediaEvidence.UNVERIFIED)
             }
             effects++
+            if(action is PlayerEffect.Reveal)revealAt=SystemClock.elapsedRealtime()
+            if(action is PlayerEffect.Click&&v.sheet!=null)plan.selectionAccepted(SystemClock.elapsedRealtime())
             retried=false
             ui.postDelayed(tick,if(action is PlayerEffect.Reveal)420L else 500L)
         }catch(_:Exception){failure="exception";if(active)finish("The Stremio controls couldn't be verified.",MediaEvidence.UNVERIFIED)}
