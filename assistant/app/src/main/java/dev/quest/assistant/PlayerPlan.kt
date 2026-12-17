@@ -206,6 +206,13 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     private fun tracks(v:PlayerView):PlayerEffect{
         if(page!=null)return scroll(v,true)
         val rows=v.languages
+        if(v.unnamedAudio){
+            if(op==PlayerOp.LIST){
+                val options=(rows.mapNotNull{it.spec?.label}+"5.1 surround AAC with no language label").distinct()
+                return end("Available audio includes "+options.take(8).joinToString()+".",MediaEvidence.OPTIONS)
+            }
+            return end("Stremio gives a sound format without a language. Check the audio menu.")
+        }
         if(rows.isEmpty())return waitMore()
         val active=v.activeSource(version215)
         val selected=(v.sources+rows).filter{it.selected||it==active}.distinctBy{it.spec}

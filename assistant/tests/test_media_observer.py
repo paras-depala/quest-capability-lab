@@ -19,13 +19,13 @@ class ObserverTest(unittest.TestCase):
         for job, (app, count, _) in observer.JOBS.items():
             events = []
             for n in range(1, count + 1):
-                player = app in ("PLAYER", "TRACKS", "FILM", "RESTORE")
+                player = app in ("PLAYER", "TRACKS", "FILM", "RESTORE", "ALTERNATE")
                 events.append(f"check {app} step={n} running" + (" attempt=17 evidence=UNVERIFIED" if player else ""))
                 self.assertEqual("WAIT", observer.progress(job, events)[0])
                 if n == 2:
                     events.append("result=MATCHING_RESULTS" if job == "youtube" else "result=PLAYER_CONTROL")
                 events.append(f"check {app} step={n} observed" + (
-                    " attempt=17 evidence=" + (observer.RESTORE_PROOFS if app=="RESTORE" else observer.PLAYER_PROOFS)[n-1] if player else ""))
+                    " attempt=17 evidence=" + observer.expected_proofs(app)[n-1] if player else ""))
             self.assertEqual(("PASS", count, "observed"), observer.progress(job, events))
             self.assertEqual("FAIL", observer.progress(job, events[1:])[0])
             if job == "youtube-flow":

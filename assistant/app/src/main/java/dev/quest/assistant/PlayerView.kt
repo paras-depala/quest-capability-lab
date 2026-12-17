@@ -17,13 +17,14 @@ internal class PlayerView(val nodes:List<PlayerNode>){
     fun owner(i:Int)=ancestors(i).take(4).firstOrNull{nodes[it].click}
     // The compact audio dialog has no drag handle. Require a static heading,
     // followed by only actionable language rows in a single sibling list.
+    private fun formatOnly(i:Int)=keys[i]=="5 1 surround sound aac"
     private fun compactAudio():Boolean {
         val labels=keys.indices.filter{keys[it].isNotBlank()}
         val header=labels.firstOrNull()?:return false
         if(keys[header]!="audio tracks"||owner(header)!=null||labels.size<2)return false
         val parents=labels.drop(1).map{i->
             val own=owner(i)?:return false
-            if(TrackSpec.read(keys[i])?.code in setOf(null,"off")||nodes[own].parent<0)return false
+            if((!formatOnly(i)&&TrackSpec.read(keys[i])?.code in setOf(null,"off"))||nodes[own].parent<0)return false
             nodes[own].parent
         }
         return parents.distinct().size==1&&nodes[parents.first()].parent==nodes[header].parent
@@ -88,6 +89,7 @@ internal class PlayerView(val nodes:List<PlayerNode>){
     val options=languages.mapNotNull{it.spec}.takeIf{
         it.size==languages.size&&it.distinct().size==it.size
     }.orEmpty()
+    val unnamedAudio=sheet==TrackKind.AUDIO&&keys.indices.any{formatOnly(it)&&owner(it)!=null}
     val disabled=sheet==TrackKind.SUBS&&"subtitles disabled" in keys
     val delay=sheet==TrackKind.SUBS&&keys.any{it=="delay"||it=="subtitle delay"||it=="subtitles delay"}
     val sources=rows-languages.toSet()
@@ -135,6 +137,8 @@ internal class PlayerView(val nodes:List<PlayerNode>){
         return if(nodes[pair[0]].width.toFloat()/nodes[pair[1]].width in 1.85f..2.15f)pair[0] to null else null
     }
     companion object{
+        fun emptyBoardField(readingBoard:Boolean,password:Boolean,focused:Boolean,empty:Boolean,leaf:Boolean)=
+            readingBoard&&!password&&!focused&&empty&&leaf
         // Only for the read-only observation after an explicit episode exit.
         fun inertDescription(label:String,readingEpisodes:Boolean,interactive:Boolean):Boolean =
             readingEpisodes&&!interactive&&label.length>80&&

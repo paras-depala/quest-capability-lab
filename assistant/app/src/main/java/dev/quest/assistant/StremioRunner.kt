@@ -40,7 +40,17 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
         val refs=mutableListOf<Node>()
         val tree=mutableListOf<PlayerNode>()
         fun visit(n:Node,p:Int,depth:Int):Boolean{
-            if(depth>22||tree.size>=350||n.childCount>80||n.packageName?.toString()!=pkg||n.isPassword||n.isEditable)return false
+            if(depth>22||tree.size>=350||n.childCount>80||n.packageName?.toString()!=pkg)return false
+            if(n.isPassword){failure="protected";return false}
+            if(n.isEditable){
+                // Board has an empty search field. Never traverse or act on the field,
+                // and only omit it in the terminal, observation-only destination phase.
+                if(plan.readingDestination&&request.op==PlayerOp.HOME&&
+                    n.className?.toString()=="android.widget.EditText"&&
+                    PlayerView.emptyBoardField(true,n.isPassword,n.isFocused,
+                        n.isShowingHintText||n.text.isNullOrBlank(),n.childCount==0))return true
+                failure="editable";return false
+            }
             if(!n.isVisibleToUser)return true
             val labels=listOfNotNull(n.text,n.contentDescription).map{it.toString().take(200)}.filter{it.isNotBlank()}.distinct()
             var text=labels.firstOrNull{it.isNotBlank()}.orEmpty()

@@ -246,6 +246,25 @@ class StremioControlsTest {
         assertEquals(PlayerEffect.Click(2),plan.advance(overlay,1100))
         assertEquals(MediaEvidence.UNVERIFIED,(plan.advance(subs,1800) as PlayerEffect.End).evidence)
     }
+    @Test fun formatOnlyIsAnOptionButNeverALanguage(){
+        val v=PlayerView(listOf(PlayerNode(),PlayerNode("Audio Tracks",0),PlayerNode(parent=0),
+            PlayerNode(parent=2,click=true),PlayerNode("5.1 Surround Sound (AAC)",3)))
+        assertEquals(TrackKind.AUDIO,v.sheet)
+        assertTrue(v.options.isEmpty())
+        fun run(t:String)=PlayerPlan(requireNotNull(command(t)),true,true).advance(v,0) as PlayerEffect.End
+        assertEquals(MediaEvidence.OPTIONS,run("What audio tracks are available?").evidence)
+        assertEquals(MediaEvidence.UNVERIFIED,run("English audio").evidence)
+        assertEquals(MediaEvidence.UNVERIFIED,run("Current audio").evidence)
+        assertNull(PlayerView(v.nodes.dropLast(1)+PlayerNode("Continue",3)).sheet)
+    }
+    @Test fun homeObservationCannotTurnAnInputIntoAnAction(){
+        assertTrue(PlayerView.emptyBoardField(true,false,false,true,true))
+        assertFalse(PlayerView.emptyBoardField(false,false,false,true,true))
+        assertFalse(PlayerView.emptyBoardField(true,true,false,true,true))
+        assertFalse(PlayerView.emptyBoardField(true,false,true,true,true))
+        assertFalse(PlayerView.emptyBoardField(true,false,false,false,true))
+        assertFalse(PlayerView.emptyBoardField(true,false,false,true,false))
+    }
     @Test fun proofRequiresDirectionAndStableIdentity(){
         val a=listOf("en","ja","it")
         assertTrue(PlayerView.moved(a,listOf("it","ar","fr"),true))
