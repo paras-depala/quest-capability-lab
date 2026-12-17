@@ -20,6 +20,12 @@ The case filter matches a substring. Failures show the scenario, virtual time, d
 3. Run the focused case after each edit. Run the entire local suite, observer tests and diff checks before spending a build. Batch related changes. Confirm signing and the full Android suite once, then run the affected fixed jobs and one short wearer check.
 4. Keep a redacted checkpoint with build, first-attempt result, verified effects, missing evidence and cleanup. A green simulation cannot close a physical acceptance criterion.
 
+## Reproduce the v0.12.77 subtitle failure
+
+Run `python assistant/scripts/replay-stremio.py --diagnose-pgs`. This diagnostic applies identical success criteria with and without a visible drag handle, across same-window and child-window menus. It opens a menu with a nested PGS format label and six adjustment buttons. The Delay, Size and Vertical offset fields are visible either immediately or after opening. It then changes language twice, closes Subtitles, switches unmarked audio and asks to resume. The numbers and source qualifier are synthetic. No test reads the headset.
+
+The .77 reference passes the four cases with a handle. The diagnostic returns a nonzero exit for the four failures without a handle. Keep these failures visible separately from the existing regression count. When fixing the reader, include both sets in the default suite. Preserve the tests that prevent a blind Back without a known parent and a blind toggle without a verified pause.
+
 ## Test boundary
 
 The script compiles the production QuietDecoder (with synthetic native returns), StremioRunner, PlayerPlan, PlayerView, PlayerWords, StremioPlayer, MediaConversation, voice gates, retry policy and endpoint directly. The host supplies synthetic Android nodes, an advancing playback clock, virtual Handler, controlled audio state, fixture title and a minimal command adapter. Stubs for unrelated integrations stop on unexpected use. No replay classes enter the APK.

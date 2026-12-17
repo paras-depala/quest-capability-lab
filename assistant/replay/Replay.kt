@@ -97,7 +97,42 @@ private fun transport(){
     scenario("hidden without binding"){expect(PlayerCommand(PlayerOp.PAUSE),UNVERIFIED,trusted=false)}
 }
 
+// Reuse the identical success criteria for the two renderings. The explicit
+// diagnostic also exercises the handle-free layout that failed on .77.
+private fun pgsMenus(handle:Boolean){
+    for(same in listOf(true,false))for(expanded in listOf(false,true)){
+        scenario("PGS dialog handle=$handle same=$same expanded=$expanded"){
+            sameWindow=same;compact=!handle;pgs=true;showAdjustments=expanded
+            say("Subtitles",MENU,"reveal","subs")
+            showAdjustments=true
+            say("Japanese subtitles",TRACK,"subtitle-Japanese")
+            say("English subtitles",TRACK,"subtitle-English")
+            say("Close subtitles",MENU,"back")
+            autoDismissAudio=true
+            say("Open audio tracks",MENU,"audio")
+            say("Switch to Japanese",UNVERIFIED,"audio-Japanese")
+            check(!playing&&knownPause)
+            say("Resume",RESUMED,"toggle")
+        }
+    }
+}
+
 private fun menus(){
+    pgsMenus(true)
+    scenario("PGS late handle with no player binding never permits a blind Back"){
+        screen=Screen.SUBS;playing=false;compact=false;pgs=true;showAdjustments=true
+        expect(PlayerCommand(PlayerOp.BACK,TrackKind.SUBS),UNVERIFIED,trusted=false)
+        check(screen==Screen.SUBS&&!playing)
+    }
+    scenario("PGS manual return without pause evidence never permits a blind toggle"){
+        screen=Screen.PLAYER;playing=false;knownPause=false
+        autoDismissAudio=true
+        say("Open audio tracks",MENU,"audio")
+        say("Japanese audio",UNVERIFIED,"audio-Japanese")
+        check(!knownPause)
+        val result=run(PlayerCommand(PlayerOp.RESUME))
+        check(effects.isEmpty()&&!playing&&result.evidence!=RESUMED)
+    }
     for(same in listOf(false,true)){
         scenario("live dismiss named menu same=$same"){
             sameWindow=same
@@ -474,8 +509,13 @@ private fun speech(){
 }
 
 fun main(args:Array<String>){
-    filter=args.joinToString(" ")
-    transport();menus();interruptions();speech();latencyScenarios()
+    if(args.singleOrNull()=="--diagnose-pgs"){
+        pgsMenus(true)
+        pgsMenus(false)
+    }else{
+        filter=args.joinToString(" ")
+        transport();menus();interruptions();speech();latencyScenarios()
+    }
     check(count>0){"No matching scenario"}
     println("Synthetic Stremio replay: ${count-failures}/$count passed, $failures failed")
     check(failures==0)

@@ -20,6 +20,8 @@ internal class FakeStremio(val film:Boolean=false) {
     var languages=listOf("English","Japanese")
     var marked=false
     var showDelay=false
+    var pgs=false
+    var showAdjustments=false
     var disabledAdjustment=false
     var extraLabel=false
     var autoDismissAudio=false
@@ -152,8 +154,18 @@ internal class FakeStremio(val film:Boolean=false) {
                     add(node("disabled","Subtitles disabled"));add(node("empty","No track selected"))
                 }else{
                     add(node("sources",children=listOf(node("source",children=listOf(
-                        node("source-label",subtitle),node("format","SSA")),click=true))))
-                    repeat(6){i->add(node("adjust-"+i,click=true).also{it.isEnabled=!disabledAdjustment||i!=0})}
+                        node("source-label",if(pgs)"$subtitle (Full)" else subtitle),
+                        if(pgs)node("wrapper",children=listOf(node("format","PGS"))) else node("format","SSA")
+                    ),click=true))))
+                    if(showAdjustments){
+                        // Separate nodes on the 2.1.5 menu. These numbers are synthetic.
+                        for((i,name) in listOf("Delay","Size","Vertical offset").withIndex()){
+                            add(node("minus-$i",click=true))
+                            add(node("field-$i",name))
+                            add(node("value-$i",if(i==1)"100%" else "0"))
+                            add(node("plus-$i",click=true))
+                        }
+                    }else repeat(6){i->add(node("adjust-"+i,click=true).also{it.isEnabled=!disabledAdjustment||i!=0})}
                     if(extraLabel)add(node("unrelated","Other options"))
                     if(showDelay)add(node("delay","Delay"))
                 }
