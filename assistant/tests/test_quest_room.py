@@ -89,6 +89,7 @@ class SyntheticTests(unittest.TestCase):
         app.instrument = Mock(return_value=fixture())
         owner = "u0 com.oculus.vrshell/.MainActivity"
         samples = {
+            "settings": "dev.quest.assistant/.MediaNavigationService",
             "am": "0", "cmd": "package:com.oculus.vrshell uid:10069",
             "power": "  lastUserActivityTime=3000000 (131000 ms ago)",
             "battery": "level: 41", "input_method": "mInputShown=false",
@@ -132,6 +133,17 @@ class SyntheticTests(unittest.TestCase):
         app.run("0.12.91", "a" * 64, report)
         app.instrument.assert_called_once_with("synthetic-room-voice")
         self.assertEqual(report["result"], "SYNTHETIC_VERIFIED")
+        self.assertEqual(report["follow_up"], "verify-media-service-connection")
+
+    def test_an_enabled_service_and_a_live_connection_are_separate(self):
+        enabled = "dev.quest.assistant/.MediaNavigationService"
+        running = "ServiceRecord{def u0 " + enabled + "}\n app=ProcessRecord{abc}\n hasBound=true"
+        self.assertEqual(room.media_connection(enabled, running), "bound")
+        self.assertEqual(room.media_connection("null", running), "not-enabled")
+        for state in ("", running.replace("hasBound=true", "hasBound=false"),
+                      running.replace("app=ProcessRecord{abc}", "app=null"),
+                      running.replace("MediaNavigationService", "OtherService")):
+            self.assertEqual(room.media_connection(enabled, state), "enabled-unconfirmed")
 
 
 class RoomTests(unittest.TestCase):

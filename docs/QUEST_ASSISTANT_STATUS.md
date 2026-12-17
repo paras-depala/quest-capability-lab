@@ -1,12 +1,27 @@
 # Quest Assistant development checkpoint
 
-Updated 2026-12-17. Latest installed candidate **v0.12.92 (114)** at `9104aac`. The completion contract in this directory defines acceptance criteria.
+Updated 2026-12-17. Latest installed candidate **v0.12.93 (115)** at `57673b8`. The completion contract in this directory defines acceptance criteria.
 
 ## Immersive decoder timing, v0.12.93 (115), 2026-12-17
 
-**LOCAL_PASS, pending signed build.** The new decoder checks its own [allowed CPU set](https://github.com/aosp-mirror/platform_bionic/blob/main/libc/include/sched.h#L217) each pass. It uses two workers on a two- or three-CPU set, one on a single CPU and the original four on larger or unknown sets. No device affinity, clock or power setting is changed. The synthetic job separately measures worker count, UI wait and fallback. The room can silently prepare an opening during streaming. Playback still requires a fresh reply claim with an exact text match. Offline replay 180/180, host tests 111/111, local Kotlin tests 353/353. Native compile-time assertions run in the Android build.
+**INSTALLED, synthetic room checks verified.** The new decoder checks its own [allowed CPU set](https://github.com/aosp-mirror/platform_bionic/blob/main/libc/include/sched.h#L217) each pass. It uses two workers on a two- or three-CPU set, one on a single CPU and the original four on larger or unknown sets. No device affinity, clock or power setting is changed. The synthetic job separately measures worker count, UI wait and fallback. The room can silently prepare an opening during streaming. Playback still requires a fresh reply claim with an exact text match. Offline replay 180/180, host tests 112/112 including the final service connection report, local Kotlin tests 353/353. The Android build includes native compile-time checks for the worker limits.
 
-**Next step.** Sign once, verify the APK, update in place when idle, then compare room decoding, reply claims and real playback against the previous instrumentation. Keep the microphone off until a volunteered wearer session.
+**Signed build and installation.** [Run 50179224395](https://github.com/paras-depala/quest-capability-lab/actions/runs/50179224395) at `57673b87d7ecebe1fdb618e19768eb4480412311` passed 353 Android tests with none skipped, lint (0 errors, 144 warnings), packaging and signing. APK artifact `17173558002`, reports `17174297382`. Verified the v3 signing identity, source installation and idle Home twice. Installed over v0.12.92 and matched the installed SHA-256 to `5d234c7b3d89e5a92c9b502b73b598ae5483a058070d48d7061a16cc21e1dc4e`. No app data cleared or OS grants changed. Routine preferences and the included plan connection persisted.
+
+**Measured on Quest 3.** Both jobs used the same fixed locally generated weather question under OpenXR focus. Each recognized the words exactly, passed prompt and continuous gates with two workers and no fallback, and produced a fresh automatic 24 kHz Rosie reply. The 24 kHz audio had a nonzero level and the Android speech track advanced. The test paused and resumed playback through the room callback, then observed completion. The existing global media filter still detected the silent OpenSL player. Only the focused room matched its startup player and reported no competing media.
+
+| Job | Local decode | UI wait inside decode | ChatGPT request | First playback frame after reply |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed local reply | 678 ms | 3 ms | None | 2,553 ms |
+| Fixed included-plan reply | 667 ms | 0 ms | 1,335 ms | 2,006 ms |
+
+The previous build took 4,729–6,702 ms on these synthetic decodes. These are individual cold-room measurements. The plan check verified the expected response from the existing account client and passed its text to the room reply observer. It did not include private history, save a turn, enable tools or open a microphone. Avatar changes, preserving the unsent draft and real device readouts were checked on v0.12.92 below.
+
+**Separate decoder check.** Compared the signed v0.12.93 assets with v0.12.91. Recognition and Rosie model files were unchanged. The isolated USB benchmark used six generated clips twice with the candidate and pinned v0.12.60 baseline. Both produced 8/12 exact matches, 12/12 prompt gate passes, 10/12 control passes and two fallbacks. No lost matches or gates. Median decode was 423 ms for the candidate and 427 ms for the baseline. Confirmed removal of temporary files. A gate pass can include incorrect words.
+
+**Final device state.** Finishing USB instrumentation left Android reporting the media accessibility service as crashed despite its existing grant. No Rosie fatal exception appeared in the checked log interval. After the last test, verified idle Home, reapplied the identical signed v0.12.93 APK in place and matched its installed hash again. Confirmed a running MediaNavigationService with a live binding, no crash entry and unchanged access preferences. The host job now reports connection state separately from speech success. Home was idle, microphone off, no active recording, keyboard or background voice service, speaker unmuted at 11/15 and battery 13% on USB. Android microphone access and accessibility remained enabled. Scene geometry remained ungranted.
+
+**Next step — wearer test only when volunteered.** Check an ordinary spoken question using Start listening in the room, listen for the selected voice, interrupt a reply and ask a follow-up after switching avatars. Confirm Stop listening turns off the microphone. Repeat the handoff from Start Rosie in the standard window, checking for a single recorder and a single reply. Capture only redacted state and timings. Live microphone quality, wearer audibility, natural interruption, actual turn continuity and cross-window ownership remain unverified. No live voice test or payment was performed.
 
 ## Focused room playback, v0.12.92 (114), 2026-12-17
 

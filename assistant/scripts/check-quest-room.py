@@ -73,6 +73,17 @@ def decoder_evidence(metrics):
         raise Blocked("missing-decoder-evidence")
 
 
+def media_connection(enabled, services):
+    expected = r"dev\.quest\.assistant/(?:dev\.quest\.assistant)?\.MediaNavigationService"
+    if not any(re.fullmatch(expected, entry) for entry in enabled.strip().split(":")):
+        return "not-enabled"
+    for section in services.split("ServiceRecord{")[1:]:
+        if (re.search(expected + r"\b", section.split("}", 1)[0])
+                and "app=ProcessRecord{" in section and "hasBound=true" in section):
+            return "bound"
+    return "enabled-unconfirmed"
+
+
 class SyntheticVoice(routes.controls.Controls):
     """Named, idle-only USB job. Instrumentation restarts the target process."""
 
@@ -124,6 +135,14 @@ class SyntheticVoice(routes.controls.Controls):
             raise Blocked("non-shell-focus")
         return match[1]
 
+    def check_connection(self):
+        try:
+            return media_connection(
+                self.shell("settings", "get", "secure", "enabled_accessibility_services"),
+                self.shell("dumpsys", "activity", "services", APP))
+        except Blocked:
+            return "unknown"
+
     def instrument(self, job):
         if job not in SYNTHETIC:
             raise Blocked("unknown-job")
@@ -158,9 +177,17 @@ class SyntheticVoice(routes.controls.Controls):
         original = self.idle_level()
         if token != self.idle_shell() or original != self.idle_level():
             raise Blocked("session-changed")
+        report["media_access_before"] = self.check_connection()
         report["stage"] = "instrumentation"
-        synthetic_evidence(self.instrument(report["job"]), report["job"] != "synthetic-voice", report,
-                           legacy=build == (0, 12, 91))
+        try:
+            synthetic_evidence(self.instrument(report["job"]), report["job"] != "synthetic-voice", report,
+                               legacy=build == (0, 12, 91))
+        finally:
+            # Finishing instrumentation may kill the app's accessibility service.
+            # A successful speech check alone cannot verify media navigation.
+            report["media_access_after"] = self.check_connection()
+            if report["media_access_after"] == "enabled-unconfirmed":
+                report["follow_up"] = "verify-media-service-connection"
         if build >= (0, 12, 93):
             decoder_evidence(report["evidence"])
         report["stage"] = "postflight"
