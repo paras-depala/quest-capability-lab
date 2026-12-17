@@ -85,7 +85,7 @@ class PanelActivity : Activity() {
     private lateinit var chatButton:Button
     private lateinit var workButton:Button
     private lateinit var force:CheckBox
-    private var voicePractice:VoicePractice?=null
+    private var voicePractice:PracticeSession?=null
     private val speech by lazy { OfflineSpeech(this) }
     private var foreground=false
     private var observedReply=0L
@@ -318,7 +318,7 @@ class PanelActivity : Activity() {
         talkButton=action("Start listening"){toggleVoiceMode()}.apply{contentDescription="Start listening"}
         sendButton=action("Send"){requestSend()}.apply{backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setTextColor(Color.BLACK)}
         stopButton=action("Stop"){stopEverything()}
-        row(box,talkButton,action("Voice setup"){calibrateVoice()},stopButton,sendButton)
+        row(box,talkButton,action("Voice setup"){calibrateVoice()},action("Mic test"){calibrateVoice(levels=true)},stopButton,sendButton)
         root.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
         row(root,action("Hear Rosie"){
             if(!session.busy&&voicePractice==null&&!voiceApprovals.isActive()){
@@ -1087,7 +1087,7 @@ class PanelActivity : Activity() {
         talkButton.text=title;talkButton.contentDescription=title
         talkButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(active)orange else blue)
     }
-    private fun calibrateVoice(){
+    private fun calibrateVoice(levels:Boolean=false){
         if(voicePractice!=null||!foreground||!hasWindowFocus()||interrupting()||voiceApprovals.isActive())return
         fun permitted()=foreground&&session.voiceModeActive&&session.microphoneAllowed&&
             !interrupting()&&!voiceApprovals.isActive()&&
@@ -1098,9 +1098,10 @@ class PanelActivity : Activity() {
         }
         voiceNav.suspendAudio()
         BackgroundVoiceService.yieldAudio()
-        val practice=VoicePractice(this,::permitted,{voiceNav.register(it)},
-            {mute->if(mute)stopListening() else stopEverything()},
-            {detail->voicePractice=null;voiceDetail=detail;updateVoiceLine();voiceNav.suspendAudio()})
+        val stopped:(Boolean)->Unit={mute->if(mute)stopListening() else stopEverything()}
+        val done:(String)->Unit={detail->voicePractice=null;voiceDetail=detail;updateVoiceLine();voiceNav.suspendAudio()}
+        val practice=if(levels) VoiceLevelTest(this,{permitted()&&!session.busy},voiceNav::register,stopped,done)
+            else VoicePractice(this,::permitted,voiceNav::register,stopped,done)
         voicePractice=practice
         practice.show()
     }

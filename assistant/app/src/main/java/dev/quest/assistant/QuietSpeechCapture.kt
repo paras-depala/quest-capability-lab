@@ -44,7 +44,9 @@ internal class QuietSpeechCapture(private val context:Context,
     private val stremioPicker:Boolean=false,
     private val queuedTurn:((Long)->Unit)?=null,
     private val onTurn:((Long,Long)->Unit)?=null,private val onDecode:((Boolean)->Unit)?=null,private val onSpeech:((Boolean)->Unit)?=null,
-    private val practiceInput:Boolean?=null,private val onHold:((Boolean)->Unit)?=null){
+    private val practiceInput:Boolean?=null,
+    private val levelTest:((AudioRecord,Boolean,Boolean)->Unit)?=null,
+    private val onHold:((Boolean)->Unit)?=null){
     companion object {
         fun useAlternate(context:Context)=context.getSharedPreferences("local_voice_fit",Context.MODE_PRIVATE)
             .getBoolean("alternate_input",false)
@@ -269,6 +271,12 @@ internal class QuietSpeechCapture(private val context:Context,
                         error("Android silenced the microphone")
                 }
                 checkSilenced()
+                // The attended level test uses the actual playback recorder and echo profile.
+                // Its fixed windows never enter live recognition, dispatch or conversation.
+                levelTest?.let { test ->
+                    test(r,alternate,runCatching { echo?.enabled==true }.getOrDefault(false))
+                    return
+                }
                 postReady()
                 while(!cancelled.get()){
                     var n=0

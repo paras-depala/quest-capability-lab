@@ -2,6 +2,14 @@
 
 Updated 2026-12-17. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Speaker leakage and voice thresholds, 2026-12-17
+
+**VOICE-01/02, diagnostic only.** Baseline `082bfd6`, signed v0.12.79 (101), authorised Quest 3 at 52%, Android media volume 15/15 on speakers. No volume change. The old foreground meter samples once per second and shows the base threshold. That cannot establish the highest 20 ms level, the three consecutive frames needed to begin a turn, or the actual gate during playback.
+
+**v0.12.80 (102) candidate.** In a foreground session with local Voice Mode, choose Mic test, then Start test. Pause other audio first. Stay quiet through four local dialogue clips. Read the four on-screen prompts in quiet and then over the same four clips. The final clip deliberately names a different control. The recorder uses the normal playback input and echo settings throughout. Audio remains transient. No live commands, network, volume adjustment, settings writes or other player are involved. Cancel, leaving the panel or lost permission ends the test. A recognised Stop can also end the test. Microphone access for normal Voice Mode resumes after leaving the dialog if still enabled.
+
+**Evidence.** 130/130 synthetic replays and 37/37 host tests passed before CI. No device result yet. Observe only `adb -d logcat -v raw -s QuestLevels:I`. Feed a single begin to end block to `python assistant/scripts/voice-levels.py --floor 125 --score 45`. Check loudest 20 ms and sustained 60 ms levels, trial starts and completions. Each 3.5 s window resets simulated noise history and compares 19 minimum RMS levels. The single fixed-window decoder pass is independent of those simulations. No threshold change or live routing is inferred. Unavailable scores, empty input, clipping, competing voices and uncertainty must stay visible. Four generated clips establish a sample maximum only. Keep individual readings local.
+
 ## Voice speed and microphone investigation, 2026-12-17
 
 **VOICE-01/02, investigation only.** [Findings, test inputs and sources](QUEST_ASSISTANT_VOICE_INVESTIGATION.md) follow the event-only retest at `ea50a01`. The last verified installation remains v0.12.79 (101) at `e7e5da8`, [signed CI 50070903193](https://github.com/paras-depala/quest-capability-lab/actions/runs/50070903193). No change to the app, Rosie, 45% control threshold, dependencies or account. No additional build or install. Local replay 130/130 and host tests 31/31 passed.

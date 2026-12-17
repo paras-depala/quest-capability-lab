@@ -49,9 +49,16 @@ internal class OfflineSpeech(context: Context) {
     @Volatile private var generation = 0L
     private var track: AudioTrack? = null
     private val lock = Any()
-    private companion object {
-        val output = Executors.newSingleThreadExecutor { r -> Thread(r, "quest-voice-output") }
-        val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "quest-local-voice") }
+    companion object {
+        // Flite has process-wide state. Keep the fixed test dialogue on its single worker.
+        fun testDialogue(lines:List<String>,ready:(List<ShortArray>)->Unit) {
+            worker.execute {
+                val samples=runCatching { lines.map { requireNotNull(BundledSynth.render(it)) } }.getOrDefault(emptyList())
+                Handler(Looper.getMainLooper()).post { ready(samples) }
+            }
+        }
+        private val output = Executors.newSingleThreadExecutor { r -> Thread(r, "quest-voice-output") }
+        private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "quest-local-voice") }
     }
 
     private var warmed=false

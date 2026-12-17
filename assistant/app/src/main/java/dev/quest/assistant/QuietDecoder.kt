@@ -61,6 +61,12 @@ internal object QuietDecoder {
         return finishPreview(clip,first,cancelled,accept,measureFallback)
     }
 
+    /** One fixed-window measurement. No recovery, dispatch or action history. */
+    fun levelSample(clip:ShortArray,cancelled:()->Boolean):QuietTranscript? {
+        require(clip.size in 32_000..64_000)
+        return nativePass(clip,context(clip.size),false,false,cancelled)
+    }
+
     fun interrupt(clip:ShortArray,cancelled:()->Boolean):QuietTranscript? {
         val window=context(clip.size)
         val fast=if(window==0)null else nativePass(clip,window,false,false,cancelled)

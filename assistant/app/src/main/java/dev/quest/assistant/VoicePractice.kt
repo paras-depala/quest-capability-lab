@@ -9,6 +9,11 @@ import android.os.Looper
 import android.widget.TextView
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal interface PracticeSession {
+    fun show()
+    fun close()
+}
+
 /** Foreground-only practice. No route to the composer, approvals, or media tools. */
 internal class VoicePractice(
     private val activity: Activity,
@@ -16,7 +21,7 @@ internal class VoicePractice(
     private val register: (AlertDialog) -> Unit,
     private val stopped: (Boolean) -> Unit,
     private val finished: (String) -> Unit
-) {
+) : PracticeSession {
     private val ui = Handler(Looper.getMainLooper())
     private val output = OfflineSpeech(activity)
     private var capture: QuietSpeechCapture? = null
@@ -39,7 +44,7 @@ internal class VoicePractice(
         }.create()
     private var closed = false
 
-    fun show() {
+    override fun show() {
         dialog.setOnDismissListener { close() }
         display.text = "Practice only. No actions will run. Only the chosen microphone setting is saved."
         dialog.show()
@@ -57,7 +62,7 @@ internal class VoicePractice(
     private fun active(): Boolean = !closed && dialog.isShowing && allowed() &&
         dialog.window?.decorView?.hasWindowFocus() == true
 
-    fun close() {
+    override fun close() {
         if (closed) return
         closed = true
         generation++
