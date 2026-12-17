@@ -11,6 +11,33 @@ A standalone assistant for Quest 3 and Quest 3S. The Android package is `dev.que
 5. Choose **+ → Enter room**. Select either 3D avatar using controller or pinch to open the corresponding conversation window. The spatial controls allow repositioning, real room data loading, and returning to windowed mode. Use **Menu → Avatar settings** for Stationary / Follow / Patrol and adjustable Wave / Pulse / None reactions and cooldown. Stationary is default. Experimental short-step motion requires real current-room geometry, is stopped on missing room/permission/tracking, checks floor support and raycast clearance, and is not certified collision avoidance. Do not follow avatars physically.
 6. During a separate fully immersive game, use Quest's system interface to reopen the 2D Quest Assistant panel, subject to OS focus/overlay support. Do not expect freestanding avatars to render in another exclusive immersive app.
 
+## Control your Quest
+
+Choose **Menu → Headset controls** for buttons, type a request or say it after **Start Rosie**. These requests run on the headset. They use no model calls or extra credits.
+
+| Try saying | What Rosie does |
+| --- | --- |
+| “How much battery is left?” “Is it charging?” “How much space is left?” | Checks the current level, charging state or available storage. |
+| “Am I online?” “Is Wi-Fi on?” “Where is my audio going?” | Checks Android’s connection status or media output. Network and device names stay private. |
+| “Turn it down.” “Set volume to forty percent.” “Turn it up by ten percent.” | Adjusts media by one step, to a level or by percentage points. Rosie reads back the nearest level the headset reached. |
+| “Mute the sound.” “Unmute.” | Mutes or restores media. Muting can silence replies too. Use “Stop listening” to turn off the microphone. |
+| “What’s my brightness?” “Dim the screen.” “Set brightness to 40%.” | Reads manual brightness. Changing it requires an authorized connection in **Menu → Device control**, as for window sizing. The range is 5–100%. |
+| “Open Quest settings.” “Open Bluetooth.” “Open display settings.” “Show my downloads.” | Requests the system page. Quest may show general settings. Pairing and protected switches stay in your hands. “Open settings” alone refers to Rosie. |
+| “Recenter my view.” “Turn on passthrough.” “Restart the Quest.” | Gives short instructions for Navigator or the headset button. |
+
+Ask for one change at a time. **Custom access** restrictions apply. Volume, battery, storage and network status work without a developer connection.
+
+The optional developer checks share `--adb`, `--serial`, `--version` and `--sha256`. Run the shortcuts from the Assistant panel when the composer is empty. Tests use normal typed requests with the mic off and leave the panel open. An existing draft, a changed window or other playback stops the test.
+
+| Script in `assistant/scripts` | Scope |
+| --- | --- |
+| `check-quest-controls.py --job control-checks` | Battery, volume and a one-step reduction with conditional restoration. |
+| `check-quest-controls.py --job audio-checks` | One step lower by percentage and back, then mute and unmute. Requires idle built-in speakers and an unchanged saved speaker level. Check the restoration result even if a reply failed. |
+| `check-quest-status.py --job status-checks` | Ten readouts and guidance replies, including comparison with Android's independently observed state. |
+| `check-quest-routes.py --job route-checks --group all --reserve 5` | Request shortcuts until the group finishes or battery reaches the specified percentage. Add `--include-files` to include Files, Downloads and Media. Only an exact new reply counts as acceptance. The job never taps or reads the system page. |
+
+For an offline run use `python assistant/scripts/replay-stremio.py "headset command"` and `python -m unittest discover -s assistant/tests`. These test supplied transcripts, dispatch rules and failure handling. They cannot establish speech recognition accuracy or the visible system page.
+
 ## Resize an open Quest window
 
 With device control enabled for this session, say or type “Make Stremio 50% bigger” or “Shrink Stremio by twenty percent”. While the app is in front, “Make this window bigger” uses the active app reported by Android accessibility. A request without an amount changes both dimensions by 25%. Each percentage applies to the current width and height. Increasing by 50% and then decreasing by 50% leaves a window smaller than its original size.

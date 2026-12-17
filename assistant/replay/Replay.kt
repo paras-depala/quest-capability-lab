@@ -635,7 +635,7 @@ fun main(args:Array<String>){
         pgsMenus(false)
     }else{
         filter=args.joinToString(" ")
-        transport();menus();interruptions();speech();latencyScenarios()
+        transport();menus();interruptions();speech();latencyScenarios();questScenarios()
     }
     check(count>0){"No matching scenario"}
     println("Synthetic Stremio replay: ${count-failures}/$count passed, $failures failed")
