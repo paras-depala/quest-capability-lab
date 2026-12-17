@@ -19,7 +19,7 @@ class ObserverTest(unittest.TestCase):
         for job, (app, count, _) in observer.JOBS.items():
             events = []
             for n in range(1, count + 1):
-                player = app in ("PLAYER", "TRACKS")
+                player = app in ("PLAYER", "TRACKS", "FILM")
                 events.append(f"check {app} step={n} running" + (" attempt=17 evidence=UNVERIFIED" if player else ""))
                 self.assertEqual("WAIT", observer.progress(job, events)[0])
                 if n == 2:
@@ -41,6 +41,19 @@ class ObserverTest(unittest.TestCase):
         self.assertEqual("evidence", observer.progress("stremio-player", events[:1]+[events[1].replace("PLAYER_CONTROL","MENU")])[2])
         self.assertEqual("sequence", observer.progress("stremio", events)[2])
         self.assertFalse(observer.EVENT.fullmatch("check PLAYER step=15 running"))
+
+    def test_short_picker_cannot_pass_or_mask_later_failures(self):
+        events = []
+        for n, proof in enumerate(observer.PLAYER_PROOFS, 1):
+            events.append(f"check PLAYER step={n} running attempt=5 evidence=UNVERIFIED")
+            state = "partial" if n == len(observer.PLAYER_PROOFS) else "observed"
+            if n in (10, 11):
+                state, proof = "limited", "BOUNDARY"
+            events.append(f"check PLAYER step={n} {state} attempt=5 evidence={proof}")
+        self.assertEqual(("FAIL", 10, "limited"), observer.progress("stremio-player", events))
+        self.assertEqual("duplicate", observer.progress("stremio-player", events + events[-1:])[2])
+        events[-1] = "check PLAYER step=14 unverified attempt=5 evidence=UNVERIFIED"
+        self.assertEqual(("FAIL", 14, "unverified"), observer.progress("stremio-player", events))
 
     def test_no_raw_log_payload_returned(self):
         events = ["check YOUTUBE step=1 running", "personal", "check YOUTUBE step=1 unverified"]

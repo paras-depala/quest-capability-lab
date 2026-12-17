@@ -9,10 +9,10 @@ internal object ContinuousChecks {
     private val ui=Handler(Looper.getMainLooper())
     private val session get()=AssistantSession
     private class Job(val app:MediaApp,val epoch:Long,val thread:String,val started:Long,
-        val flow:Boolean=false,val context:Boolean=false,val player:Boolean=false,var index:Int=0,var serial:Long=0,val alternate:Boolean=false){
+        val flow:Boolean=false,val context:Boolean=false,val player:Boolean=false,var index:Int=0,var serial:Long=0,val alternate:Boolean=false,val movie:Boolean=false){
         var limited=false
     }
-    private val Job.label get()=if(alternate)"TRACKS" else if(player)"PLAYER" else if(context)"CONTEXT" else app.name
+    private val Job.label get()=if(movie)"FILM" else if(alternate)"TRACKS" else if(player)"PLAYER" else if(context)"CONTEXT" else app.name
     private val playerSequence=listOf(
         "Play Wistoria Wand and Sword season one episode one on Stremio 2D" to MediaEvidence.PLAYER_CONTROL,
         "Pause" to MediaEvidence.PAUSED,
@@ -75,12 +75,13 @@ internal object ContinuousChecks {
             else "Play Overlord season one episode one on Stremio 2D"
         dispatch(j,text)
     }
-    fun startPlayer(alternate:Boolean=false){
+    fun startPlayer(alternate:Boolean=false,movie:Boolean=false){
         if(job!=null||session.busy||!session.playerCheckAvailable()||!MediaNavigation.available())return
         val j=Job(MediaApp.STREMIO,session.nativePermissionEpoch,session.activeThreadId(),
-            SystemClock.elapsedRealtime(),player=true,alternate=alternate)
+            SystemClock.elapsedRealtime(),player=true,alternate=alternate,movie=movie)
         job=j
-        dispatch(j,if(alternate)"Play Overlord season one episode one on Stremio 2D" else playerSequence.first().first)
+        dispatch(j,if(movie)"Play the film Night of the Living Dead (1968) on Stremio 2D"
+            else if(alternate)"Play Overlord season one episode one on Stremio 2D" else playerSequence.first().first)
     }
     fun startContext(){
         if(job!=null||session.busy||!session.checkContextAvailable()||!MediaNavigation.available())return

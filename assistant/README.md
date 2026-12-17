@@ -11,6 +11,17 @@ A native, standalone Quest 3 / Quest 3S assistant. This is the actual applicatio
 5. Press **Enter room**. Select either 3D avatar using controller or pinch to open the corresponding conversation window. The spatial controls allow repositioning, real room data loading, and returning to windowed mode. Use Settings for Stationary / Follow / Patrol and adjustable Wave / Pulse / None reactions and cooldown. Stationary is default. Experimental short-step motion requires real current-room geometry, is stopped on missing room/permission/tracking, checks floor support and raycast clearance, and is not certified collision avoidance. Do not follow avatars physically.
 6. During a separate fully immersive game, use Quest's system interface to reopen the 2D Quest Assistant panel, subject to OS focus/overlay support. Do not expect freestanding avatars to render in another exclusive immersive app.
 
+## Stremio 2D player controls
+
+In **Permissions**, enable Voice Mode and **Keep listening in other apps** for this session. Allow native tools and installed apps and opt into **Skip confirmations for media and ordinary device actions** for hands-free controls. Use **Continue**, then ask Rosie to play an episode. Leave Stremio in front. Earphones can help keep show dialogue out of the microphone.
+
+- Try “Pause”, “Carry on”, “Show the controls” or “Play”. Hidden controls require a player Rosie recently verified. If you opened it yourself, show the controls first.
+- Say “Audio tracks” or “Subtitles”, then “What audio tracks are available?” or “What subtitle languages are available?” Rosie reads the options exposed in that view. “Scroll down” and “Scroll up” act on one accessible list. Use “Go back” to dismiss the picker. Stremio can pause when it opens a menu. Ask for playback explicitly after closing it.
+- Try “Japanese audio”, “English subtitles”, “Turn subtitles off” or “Japanese audio with English subtitles”. Available choices depend on the stream. Some versions show several sources with no active marker. If Rosie can't verify the selection, check the picker before retrying. Stremio can retain choices itself.
+- “Main menu” and “Back to the episode list” may leave playback. “Stop” cancels pending actions. “Stop listening” ends the voice session.
+
+For development, turn Voice Mode off and keep the session media authorization. Under **Checks**, **Check Stremio player** runs Wistoria S1E1, **Check Overlord menus** runs Overlord S1E1 and **Check movie menus** runs Night of the Living Dead (1968). Each uses fixed local requests without simulated speech. All three try transport, options, one page each way, dismissal and an explicit destination. No fixed test changes track preferences. The USB observer accepts `--job stremio-player`, `--job stremio-tracks` and `--job stremio-film`. Start it before starting the matching check. A limited step prevents a pass even if the rest of the job succeeds. Use a separate wearer test for spoken commands and audible language.
+
 ## Privacy and authorization
 
 Based on OpenAI's documented open-source Sign in with ChatGPT flow:

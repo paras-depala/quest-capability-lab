@@ -26,7 +26,7 @@ internal enum class MediaEvidence { UNVERIFIED, MATCHING_RESULTS, PLAYER_CONTROL
 internal data class MediaOutcome(val detail:String,val evidence:MediaEvidence=MediaEvidence.UNVERIFIED,
                                  val player:PlaybackTarget?=null,val searchObserved:Boolean=false,
                                  val episode:StremioEpisodeCursor?=null,val moviePlaying:Boolean=false,val clock:StremioPlayer.Clock?=null,val subtitle:TrackSpec?=null,
-                                 val menuPaused:Boolean=false){
+                                 val menuPaused:Boolean=false,val choices:List<TrackSpec> = emptyList()){
     val episodePlaying get()=(episode!=null||moviePlaying||player?.app==MediaApp.YOUTUBE) && evidence==MediaEvidence.PLAYER_CONTROL
 }
 internal data class PlaybackTarget(val app:MediaApp,val packageName:String,val windowId:Int)

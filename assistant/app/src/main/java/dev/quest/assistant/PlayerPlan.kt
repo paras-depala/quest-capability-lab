@@ -195,9 +195,12 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         }
         if(op==PlayerOp.LIST){
             val labels=rows.mapNotNull{it.spec?.label}.distinct()
+            if(labels.isEmpty())return end("Stremio didn't expose any identifiable languages.")
             return end("Visible options include "+labels.take(8).joinToString()+".",MediaEvidence.OPTIONS)
         }
         if(op==PlayerOp.PICK&&want==null){
+            if(request.index!=null&&(request.choices.isEmpty()||request.choices!=v.options))
+                return end("Please list the current options before choosing a number.")
             val row=if(request.index!=null)rows.getOrNull(request.index) else rows.singleOrNull{it.focused}
             want=row?.spec?:return end("Which visible track?")
         }

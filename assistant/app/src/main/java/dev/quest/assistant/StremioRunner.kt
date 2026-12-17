@@ -18,6 +18,7 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
     private var window=target.windowId
     private var parent:Int?=original
     private var retried=false
+    private var choices=emptyList<TrackSpec>()
     private var surface=""
     private var enteredWithAudio=false
     private var observedMenuPause=false
@@ -73,7 +74,7 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
         android.util.Log.i("QuestContinuous","player_end="+e.name+" effects="+effects+" ms="+(SystemClock.elapsedRealtime()-started))
         val paused=observedMenuPause&&e in setOf(MediaEvidence.TRACK,MediaEvidence.MENU,MediaEvidence.OPTIONS)
         val hint=if(paused)" Playback audio stopped when the menu opened. I left it alone." else ""
-        complete(MediaOutcome(reason+note+hint,e,target,subtitle=plan.applied,menuPaused=paused))
+        complete(MediaOutcome(reason+note+hint,e,target,subtitle=plan.applied,menuPaused=paused,choices=choices))
     }
     private fun valid()=active&&allowed()&&service.getSystemService(android.os.PowerManager::class.java).isInteractive
     private fun lost()=finish("The player or permission changed.",MediaEvidence.INTERRUPTED)
@@ -109,7 +110,12 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
             if(enteredWithAudio&&v.sheet!=null&&!audio)observedMenuPause=true
             val action=plan.advance(v,now,audio)
             if(v.overlay&&plan.expectedSheet!=null&&action is PlayerEffect.Click)enteredWithAudio=audio
-            if(action is PlayerEffect.End)return finish(action.detail,action.evidence)
+            if(action is PlayerEffect.End){
+                if(!valid()||service.activePlaybackTarget()!=target.copy(windowId=window))return lost()
+                if(v.sheet!=null&&action.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.MOVED))
+                    choices=v.options
+                return finish(action.detail,action.evidence)
+            }
             if(action==PlayerEffect.Wait){ui.postDelayed(tick,210L);return}
             if(effects>=if(request.other!=null)24 else 14)return finish("Menu action limit reached.",MediaEvidence.UNVERIFIED)
             val fresh=snapshot()?:return lost()

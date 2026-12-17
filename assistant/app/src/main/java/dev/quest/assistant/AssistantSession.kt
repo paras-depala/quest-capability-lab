@@ -640,7 +640,7 @@ internal object AssistantSession {
     private fun playerIdentity(target:PlaybackTarget)=streamFor(target)?.destination?.let{PlayerIdentity(it.series,it.episode)}
     private var playerQuestion:PlayerQuestion?=null
     private class PlayerQuestion(val target:PlaybackTarget,val op:Long,val thread:String,val epoch:Long,
-        val until:Long,val language:TrackSpec?,val kind:TrackKind?,val serial:Long)
+        val until:Long,val language:TrackSpec?,val kind:TrackKind?,val serial:Long,val choices:List<TrackSpec>)
     private var previousSubtitle:Pair<RecentStream,TrackSpec>?=null
     fun playerAnswer(text:String):PlayerCommand?{
         val q=playerQuestion?:return null
@@ -669,7 +669,9 @@ internal object AssistantSession {
         val last=streamFor(target)
         val current=playerQuestion?.takeIf{it.op==operation&&it.target==target&&it.epoch==nativePermissionEpoch&&
             it.thread==activeThread&&it.serial==replySerial&&SystemClock.elapsedRealtime()<it.until}
-        val next=if(command.kind==null&&command.track?.code=="on"){
+        val next=if(command.op==PlayerOp.PICK&&command.index!=null){
+            command.copy(choices=current?.choices.orEmpty())
+        }else if(command.kind==null&&command.track?.code=="on"){
             if(current?.kind!=TrackKind.SUBS){reportLocalReply("Which subtitles should I enable?");return}
             command.copy(kind=TrackKind.SUBS)
         }else command
@@ -696,11 +698,11 @@ internal object AssistantSession {
             }
             val silent=!result.menuPaused&&result.evidence in setOf(MediaEvidence.MENU,MediaEvidence.MOVED,MediaEvidence.TRACK)
             publishReply(result.detail,episodePlaying=silent)
-            if(result.detail=="Audio or subtitles?"||next.kind!=null&&
+            if(result.detail=="Audio or subtitles?"||result.choices.isNotEmpty()||next.kind!=null&&
                 (result.detail.endsWith("?")||result.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.TRACK))){
                 playerQuestion=PlayerQuestion(MediaNavigation.playbackTarget()?.takeIf{it.packageName==target.packageName}?:target,
                     token,activeThread,nativePermissionEpoch,SystemClock.elapsedRealtime()+30000L,
-                    next.track.takeIf{result.detail=="Audio or subtitles?"},next.kind,replySerial)
+                    next.track.takeIf{result.detail=="Audio or subtitles?"},next.kind?:current?.kind,replySerial,result.choices)
             }
             notice(result.detail)
         }

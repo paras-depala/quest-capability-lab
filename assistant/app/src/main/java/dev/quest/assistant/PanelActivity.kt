@@ -962,16 +962,17 @@ class PanelActivity : Activity() {
             }
         }
         val checkHint=label("These checks use fixed requests without speech. YouTube searches twice, plays the first video, pauses, resumes and pauses again. Stremio plays Overlord S1E1, changes stream, then plays the next episode. Say Stop to cancel. "+ContinuousChecks.report,14f,soft)
-        val playerHint=label("With Voice Mode off, test Wistoria S1E1 or Overlord S1E1. Pause, resume, list audio and subtitles, scroll, then go to Home or Episodes. Leaves track choices unchanged.",14f,soft)
-        fun playerCheck(title:String,alternate:Boolean)=action(title){
+        val playerHint=label("With Voice Mode off, test Wistoria S1E1, Overlord S1E1 or Night of the Living Dead (1968). Pause, resume, list audio and subtitles, scroll, then go to Home or Episodes. Leaves track choices unchanged.",14f,soft)
+        fun playerCheck(title:String,alternate:Boolean,movie:Boolean=false)=action(title){
             if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&session.playerCheckAvailable()&&
                 !session.busy&&submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
                 stopReplySpeech()
                 dialog.dismiss()
-                ContinuousChecks.startPlayer(alternate)
+                ContinuousChecks.startPlayer(alternate,movie)
             }
         }
         val checkPlayer=playerCheck("Check Stremio player",false)
+        val checkFilm=playerCheck("Check movie menus",false,true)
         val checkTracks=playerCheck("Check Overlord menus",true)
         val checkContext=action("Check title and ChatGPT pause"){
             if(foreground&&dialog.window?.decorView?.hasWindowFocus()==true&&session.checkContextAvailable()&&
@@ -1009,7 +1010,7 @@ class PanelActivity : Activity() {
         }
         val stop=action("Stop checks or discovery"){stopEverything()}.apply{contentDescription="Stop automatic checks"}
         val report=label("")
-        listOf(instructions,playerHint,checkPlayer,checkTracks,contextHint,checkContext,checkHint,checkFlow,checkYouTube,checkStremio,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
+        listOf(instructions,playerHint,checkPlayer,checkTracks,checkFilm,contextHint,checkContext,checkHint,checkFlow,checkYouTube,checkStremio,setupDetail,appInfo,accessibility,start,scanDetail,discoverStremio,exportStremio,testEpisode,exportEpisode,stop,report)
             .forEach{content.addView(it)}
         refreshAcceptanceDialog={
             val running=HeadsetAcceptance.media.running()||session.stremioDiscoveryRunning
@@ -1031,6 +1032,8 @@ class PanelActivity : Activity() {
             checkPlayer.visibility=if(!running&&!waiting&&session.playerCheckAvailable())View.VISIBLE else View.GONE
             playerHint.visibility=checkPlayer.visibility
             checkPlayer.isEnabled=!session.busy&&MediaNavigation.available()
+            checkFilm.visibility=checkPlayer.visibility
+            checkFilm.isEnabled=checkPlayer.isEnabled
             checkTracks.visibility=checkPlayer.visibility
             checkTracks.isEnabled=checkPlayer.isEnabled
             checkContext.isEnabled=!session.busy&&MediaNavigation.available()

@@ -15,12 +15,13 @@ JOBS = {
     "youtube-flow": ("YOUTUBE", 9, "Check YouTube while playing"),
     "youtube": ("YOUTUBE", 6, "Check YouTube follow-ups"),
     "stremio-player": ("PLAYER", 14, "Check Stremio player"),
+    "stremio-film": ("FILM", 14, "Check movie menus"),
     "stremio-tracks": ("TRACKS", 14, "Check Overlord menus"),
     "stremio": ("STREMIO", 3, "Check stream recovery"),
 }
 PLAYER_PROOFS = ("PLAYER_CONTROL", "PAUSED", "RESUMED", "MENU", "MENU", "OPTIONS", "MENU",
                  "MENU", "OPTIONS", "MOVED", "MOVED", "MENU", "MENU", "MENU")
-EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT|PLAYER|TRACKS) step=([1-9]|1[0-4]) "
+EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT|PLAYER|TRACKS|FILM) step=([1-9]|1[0-4]) "
                    r"(running|observed|stopped|expired|changed|unverified|unavailable|no_background|lost_focus|unrecognized|limited|partial)"
                    r"(?: attempt=([0-9]{1,19}) evidence=(UNVERIFIED|STOPPED|INTERRUPTED|PLAYER_CONTROL|"
                    r"PAUSED|RESUMED|MENU|OPTIONS|MOVED|BOUNDARY))?")
@@ -42,7 +43,7 @@ def progress(job, messages):
             return "FAIL", step, "duplicate"
         if name != app or int(n) != step or running == (state == "running"):
             return "FAIL", step, "sequence"
-        if app in ("PLAYER", "TRACKS"):
+        if app in ("PLAYER", "TRACKS", "FILM"):
             attempt = attempt or token
             if not token or attempt != token:
                 return "FAIL", step, "attempt"

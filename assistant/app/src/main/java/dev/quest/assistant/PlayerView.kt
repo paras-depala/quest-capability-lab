@@ -28,7 +28,30 @@ internal class PlayerView(val nodes:List<PlayerNode>){
         }
         return parents.distinct().size==1&&nodes[parents.first()].parent==nodes[header].parent
     }
-    private val modal=compactAudio()||keys.any{it in setOf("drag handle","close sheet","close bottom sheet")}
+    // 2.1.5 also presents a handle-free subtitle dialog on Quest. Its
+    // language and source columns sit beside six anonymous adjustment actions.
+    // Those actions identify the layout only. They are never selection targets.
+    private fun compactSubtitles():Boolean{
+        val header=keys.indexOfFirst{it.isNotEmpty()}
+        if(header<0||keys[header]!="subtitles"||owner(header)!=null)return false
+        val root=nodes[header].parent
+        val group=children[root]?:return false
+        if(root<0||group.size!=9||group.first()!=header||group.takeLast(6).any{
+            !nodes[it].click||keys[it].isNotEmpty()||it in children
+        })return false
+        val lang=group[1]
+        val sources=group[2]
+        val labels=keys.indices.filter{keys[it].isNotEmpty()&&it!=header}
+        if(labels.none{lang in ancestors(it)}||labels.none{sources in ancestors(it)})return false
+        return labels.all{i->
+            when{
+                lang in ancestors(i)->owner(i)!=null&&TrackSpec.read(keys[i])!=null
+                sources in ancestors(i)->owner(i)!=null||keys[i]=="subtitles disabled"
+                else->false
+            }
+        }
+    }
+    private val modal=compactAudio()||compactSubtitles()||keys.any{it in setOf("drag handle","close sheet","close bottom sheet")}
     val sheet=if(modal)TrackKind.entries.singleOrNull{k->keys.contains(MediaRules.normalized(k.title))} else null
     val clock=StremioPlayer.clock(labels)?:if(keys.contains("audio tracks")&&keys.contains("playback speed")&&
         nodes.any{it.range!=null}&&keys.any{it.contains(Regex("""\b(?:s\d+ ?e\d+|\d+x\d+)\b"""))})
@@ -61,6 +84,10 @@ internal class PlayerView(val nodes:List<PlayerNode>){
         langColumn!=null->rows.filter{it.column==langColumn}
         else->rows
     }
+    // Only bind ordinals when spoken labels and enabled rows correspond one-to-one.
+    val options=languages.mapNotNull{it.spec}.takeIf{
+        it.size==languages.size&&it.distinct().size==it.size
+    }.orEmpty()
     val disabled=sheet==TrackKind.SUBS&&"subtitles disabled" in keys
     val delay=sheet==TrackKind.SUBS&&keys.any{it=="delay"||it=="subtitle delay"||it=="subtitles delay"}
     val sources=rows-languages.toSet()

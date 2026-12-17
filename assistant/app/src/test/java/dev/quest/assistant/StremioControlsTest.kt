@@ -135,6 +135,25 @@ class StremioControlsTest {
         val list=PlayerPlan(requireNotNull(command("What subtitle languages are available?")),true,true)
         assertEquals(MediaEvidence.OPTIONS,(list.advance(first,0) as PlayerEffect.End).evidence)
     }
+    @Test fun compactPickerRequiresTheWholeDialog(){
+        val body=listOf(PlayerNode(),PlayerNode(text="Subtitles",parent=0),PlayerNode(parent=0),
+            PlayerNode(parent=2,click=true),PlayerNode(text="English",parent=3),
+            PlayerNode(parent=2,click=true),PlayerNode(text="Japanese",parent=5),PlayerNode(parent=0),
+            PlayerNode(parent=7,click=true),PlayerNode(parent=8,text="English (full)"),PlayerNode(parent=8,text="SSA"))
+        val panel=body+List(6){PlayerNode(parent=0,click=true)}
+        assertNull(PlayerView(body).sheet)
+        val v=PlayerView(panel)
+        assertEquals(TrackKind.SUBS,v.sheet)
+        assertEquals(2,v.languages.size)
+        assertNull(v.activeSource(true))
+        assertNull(PlayerView(panel+PlayerNode(text="Playback speed")).sheet)
+        assertNull(PlayerView(panel+PlayerNode(text="Confirm",click=true)).sheet)
+        val pick=PlayerCommand(PlayerOp.PICK,index=1,choices=v.options)
+        val changed=PlayerView(panel.map{if(it.text=="Japanese")it.copy(text="French") else it})
+        val stale=PlayerPlan(pick,true,true)
+        assertEquals(MediaEvidence.UNVERIFIED,(stale.advance(changed,0) as PlayerEffect.End).evidence)
+        assertEquals(PlayerEffect.Click(5),PlayerPlan(pick,true,true).advance(v,0))
+    }
     @Test fun proofRequiresDirectionAndStableIdentity(){
         val a=listOf("en","ja","it")
         assertTrue(PlayerView.moved(a,listOf("it","ar","fr"),true))
