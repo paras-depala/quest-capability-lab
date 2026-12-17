@@ -54,7 +54,7 @@ class SyntheticTests(unittest.TestCase):
         samples = {
             "am": "0", "cmd": "package:com.oculus.vrshell uid:10069",
             "battery": "level: 41", "input_method": "mInputShown=false",
-            "services": "MediaNavigationService",
+            "services": "MediaNavigationService", "audio": "riid 123; active? false",
             "activities": "mResumedActivity: ActivityRecord{222 " + owner + " t1}",
             "window": "Display: mDisplayId=0\nmCurrentFocus=Window{abcd " + owner + "}\n",
         }
@@ -64,7 +64,10 @@ class SyntheticTests(unittest.TestCase):
 
         app.shell = shell
         report = {"job": "synthetic-room-voice"}
+        bar = "topResumedActivity=ActivityRecord{c u0 com.oculus.vrshell/com.oculus.panelapp.controlbar.ControlBarActivity t2}"
         for key, changed in (("services", "BackgroundVoiceService"), ("services", "VisionCaptureService"),
+                             ("audio", "riid 24; active? true"), ("activities", bar),
+                             ("activities", samples["activities"] + "\n" + bar.replace("ControlBar", "Library")),
                              ("activities", samples["activities"] + "\nActivityRecord{a u0 dev.quest.assistant/.RoomActivity}"),
                              ("activities", "mResumedActivity: ActivityRecord{b u0 other/.App}"),
                              ("window", samples["window"].replace("MainActivity", "intents.AndroidIntentsRelayActivity")),
@@ -74,6 +77,7 @@ class SyntheticTests(unittest.TestCase):
                 app.run("0.12.91", "a" * 64, report)
             samples[key] = old
             app.instrument.assert_not_called()
+        samples["activities"] += "\n" + bar
         app.run("0.12.91", "a" * 64, report)
         app.instrument.assert_called_once_with("synthetic-room-voice")
         self.assertEqual(report["result"], "SYNTHETIC_VERIFIED")

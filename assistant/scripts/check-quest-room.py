@@ -67,8 +67,18 @@ class SyntheticVoice(routes.controls.Controls):
             raise Blocked("assistant-activity")
         resumed = [line for line in activities.splitlines() if "resumedactivity" in line.lower()]
         owner = r"\bu0 com\.oculus\.vrshell/(?:com\.oculus\.vrshell)?\.MainActivity\b"
-        if not resumed or not all(re.search(owner, line) for line in resumed):
+        # Horizon reports separate system bars as resumed on private displays.
+        # Require the shell itself and accept only the exact companion activities
+        # observed alongside it. A Library, app or dialog still blocks the run.
+        companion = (r"\bu0 (?:com\.oculus\.vrshell/com\.oculus\.panelapp\."
+                     r"(?:controlbar\.ControlBarActivity|displaybar\.DisplayBarActivity|"
+                     r"toasts\.ToastsActivity|bloom\.BloomActivity)|"
+                     r"com\.oculus\.systemux/com\.oculus\.panelapp\.activetaskbar\.ActiveTaskBarActivity)\b")
+        if (not any(re.search(owner, line) for line in resumed)
+                or any(not re.search(owner, line) and not re.search(companion, line) for line in resumed)):
             raise Blocked("non-shell-activity")
+        if re.search(r"\bactive\? true\b", self.shell("dumpsys", "audio")):
+            raise Blocked("recording-active")
         windows = self.shell("dumpsys", "window", "displays")
         role, token = routes.focus_kind(windows)
         if role != "shell" or not re.search(r"mCurrentFocus=Window\{" + token + " " + owner, windows):
