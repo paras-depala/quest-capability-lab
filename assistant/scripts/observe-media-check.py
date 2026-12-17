@@ -15,16 +15,19 @@ JOBS = {
     "youtube-flow": ("YOUTUBE", 9, "Check YouTube while playing"),
     "youtube": ("YOUTUBE", 6, "Check YouTube follow-ups"),
     "stremio-player": ("PLAYER", 14, "Check Stremio player"),
+    "stremio-restore": ("RESTORE", 11, "Check subtitle restore"),
     "stremio-film": ("FILM", 14, "Check movie menus"),
     "stremio-tracks": ("TRACKS", 14, "Check Overlord menus"),
     "stremio": ("STREMIO", 3, "Check stream recovery"),
 }
 PLAYER_PROOFS = ("PLAYER_CONTROL", "PAUSED", "RESUMED", "MENU", "MENU", "OPTIONS", "MENU",
                  "MENU", "OPTIONS", "MOVED", "MOVED", "MENU", "MENU", "MENU")
-EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT|PLAYER|TRACKS|FILM) step=([1-9]|1[0-4]) "
-                   r"(running|observed|stopped|expired|changed|unverified|unavailable|no_background|lost_focus|unrecognized|limited|partial)"
+RESTORE_PROOFS = ("PLAYER_CONTROL", "MENU", "OPTIONS", "MOVED", "MOVED", "OPTIONS",
+                  "TRACK", "TRACK", "TRACK", "MENU", "MENU")
+EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT|PLAYER|TRACKS|FILM|RESTORE) step=([1-9]|1[0-4]) "
+                   r"(running|observed|stopped|expired|changed|unverified|unavailable|no_background|lost_focus|unrecognized|limited|skipped|partial)"
                    r"(?: attempt=([0-9]{1,19}) evidence=(UNVERIFIED|STOPPED|INTERRUPTED|PLAYER_CONTROL|"
-                   r"PAUSED|RESUMED|MENU|OPTIONS|MOVED|BOUNDARY))?")
+                   r"PAUSED|RESUMED|MENU|OPTIONS|MOVED|BOUNDARY|TRACK))?")
 
 
 def progress(job, messages):
@@ -32,6 +35,8 @@ def progress(job, messages):
     step, running = 1, False
     second_result = attempt = limited = None
     complete = False
+    resume_at = 0
+    proofs = RESTORE_PROOFS if app == "RESTORE" else PLAYER_PROOFS
     for message in messages:
         match = EVENT.fullmatch(message)
         if not match:
@@ -41,21 +46,29 @@ def progress(job, messages):
         name, n, state, token, proof = match.groups()
         if complete:
             return "FAIL", step, "duplicate"
-        if name != app or int(n) != step or running == (state == "running"):
+        if resume_at > step:
+            if (name != app or int(n) != step or token != attempt or state != "skipped" or
+                    proof not in ("UNVERIFIED", "BOUNDARY")):
+                return "FAIL", step, "invalid-skip"
+            step += 1
+            continue
+        if name != app or int(n) != step or state == "skipped" or running == (state == "running"):
             return "FAIL", step, "sequence"
-        if app in ("PLAYER", "TRACKS", "FILM"):
+        if app in ("PLAYER", "TRACKS", "FILM", "RESTORE"):
             attempt = attempt or token
             if not token or attempt != token:
                 return "FAIL", step, "attempt"
             if state == "running" and proof != "UNVERIFIED":
                 return "FAIL", step, "stale"
             if state == "limited":
-                if step not in (6, 9, 10, 11) or proof not in ("UNVERIFIED", "BOUNDARY"):
+                allowed = (4, 5, 6) if app == "RESTORE" else (2, 3, 5, 6, 8, 9, 10, 11)
+                if step not in allowed or proof not in ("UNVERIFIED", "BOUNDARY"):
                     return "FAIL", step, "invalid-limit"
+                resume_at = ({6: 10} if app == "RESTORE" else {2: 4, 5: 8, 8: 13}).get(step, 0)
                 limited = limited or step
                 step, running = step + 1, False
                 continue
-            if state in ("observed", "partial") and (proof != PLAYER_PROOFS[step-1] or
+            if state in ("observed", "partial") and (proof != proofs[step-1] or
                     (state == "partial") != (limited is not None and step == count)):
                 return "FAIL", step, "evidence"
         elif token or state in ("partial", "limited"):

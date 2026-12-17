@@ -637,6 +637,8 @@ internal object AssistantSession {
     private fun streamFor(target:PlaybackTarget)=recentStream?.takeIf{
         it.player==MediaNavigation.parentPlayer(target)&&it.epoch==nativePermissionEpoch&&it.thread==activeThread&&it.revision==StremioImport.revision
     }
+    fun checkPlayerBound(target:PlaybackTarget)=playerCheckAvailable()&&
+        target.packageName=="com.stremio.twod"&&streamFor(target)!=null
     private fun playerIdentity(target:PlaybackTarget)=streamFor(target)?.destination?.let{PlayerIdentity(it.series,it.episode)}
     private var playerQuestion:PlayerQuestion?=null
     private class PlayerQuestion(val target:PlaybackTarget,val op:Long,val thread:String,val epoch:Long,
@@ -678,7 +680,9 @@ internal object AssistantSession {
         playerQuestion=null
         val token=++operation
         val revision=StremioImport.revision
-        val allowed={operation==token&&busy&&scope()&&acceptanceScreenActive()&&revision==StremioImport.revision}
+        val owner=account?.id
+        val allowed={operation==token&&busy&&scope()&&acceptanceScreenActive()&&revision==StremioImport.revision&&
+            account?.id==owner&&(last==null||last===recentStream)}
         busy=true
         notice("Checking Stremio controls…")
         val prior=previousSubtitle?.takeIf{it.first===last}?.second
@@ -721,7 +725,11 @@ internal object AssistantSession {
             resumeUntil=SystemClock.elapsedRealtime()+6500L
         }
         notice("Checking the active media player…")
-        val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&scope()}
+        val owner=account?.id
+        val thread=activeThread
+        val revision=StremioImport.revision
+        val permitted={busy&&operation==attempt&&nativePermissionEpoch==epoch&&scope()&&account?.id==owner&&activeThread==thread&&
+            (target.packageName!="com.stremio.twod"||revision==StremioImport.revision)}
         val completed:(MediaOutcome)->Unit={result->
             if(operation==attempt){
                 busy=false
@@ -1119,6 +1127,11 @@ internal object AssistantSession {
         val attempt=if(tool==null)++operation else operation
         val persona=mode
         mediaRevision++
+        playerQuestion=null
+        if(request.app==MediaApp.STREMIO&&request.seekSeconds==null&&request.recovery==null){
+            recentStream=null
+            previousSubtitle=null
+        }
         busy=true;pendingPrompt=prompt;draftAnswer="";status="Starting local media navigation…";changed()
         val permitted={attempt==operation&&policy!=null&&nativeToolsAllowed&&installedAppsAllowed&&
             nativePermissionEpoch==epoch&&account?.id==currentAccount&&activeThread==currentThread&&busy&&

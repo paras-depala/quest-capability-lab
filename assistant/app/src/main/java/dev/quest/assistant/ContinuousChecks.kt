@@ -9,10 +9,10 @@ internal object ContinuousChecks {
     private val ui=Handler(Looper.getMainLooper())
     private val session get()=AssistantSession
     private class Job(val app:MediaApp,val epoch:Long,val thread:String,val started:Long,
-        val flow:Boolean=false,val context:Boolean=false,val player:Boolean=false,var index:Int=0,var serial:Long=0,val alternate:Boolean=false,val movie:Boolean=false){
+        val flow:Boolean=false,val context:Boolean=false,val player:Boolean=false,var index:Int=0,var serial:Long=0,val alternate:Boolean=false,val movie:Boolean=false,val restore:Boolean=false){
         var limited=false
     }
-    private val Job.label get()=if(movie)"FILM" else if(alternate)"TRACKS" else if(player)"PLAYER" else if(context)"CONTEXT" else app.name
+    private val Job.label get()=if(restore)"RESTORE" else if(movie)"FILM" else if(alternate)"TRACKS" else if(player)"PLAYER" else if(context)"CONTEXT" else app.name
     private val playerSequence=listOf(
         "Play Wistoria Wand and Sword season one episode one on Stremio 2D" to MediaEvidence.PLAYER_CONTROL,
         "Pause" to MediaEvidence.PAUSED,
@@ -28,6 +28,19 @@ internal object ContinuousChecks {
         "Back to the video" to MediaEvidence.MENU,
         "Show the controls" to MediaEvidence.MENU,
         "Main menu" to MediaEvidence.MENU)
+    private val restoreSequence=listOf(
+        "Play Breaking Bad season one episode one on Stremio 2D" to MediaEvidence.PLAYER_CONTROL,
+        "Subtitles" to MediaEvidence.MENU,
+        "What subtitle languages are available?" to MediaEvidence.OPTIONS,
+        "Scroll down" to MediaEvidence.MOVED,
+        "Scroll up" to MediaEvidence.MOVED,
+        "Current subtitles" to MediaEvidence.OPTIONS,
+        "French subtitles" to MediaEvidence.TRACK,
+        "Turn subtitles off" to MediaEvidence.TRACK,
+        "English subtitles" to MediaEvidence.TRACK,
+        "Back to the video" to MediaEvidence.MENU,
+        "Show the controls" to MediaEvidence.MENU)
+    private val Job.steps get()=if(restore)restoreSequence else playerSequence
     private val contextSequence=listOf(
         "Search YouTube for Chinese dragons" to MediaEvidence.MATCHING_RESULTS,
         "Play the first video" to MediaEvidence.PLAYER_CONTROL,
@@ -51,7 +64,8 @@ internal object ContinuousChecks {
         if(job!==j)return
         job=null
         record(j,if(j.limited&&why=="observed")"partial" else why)
-        session.report("Media check "+report)
+        val warning=if(j.restore&&j.index in 6..8)" English may need restoring. Check Subtitles." else ""
+        session.report("Media check "+report+warning)
     }
     fun active()=job!=null
     fun stop(){job?.let{end(it,"stopped")}}
@@ -75,12 +89,12 @@ internal object ContinuousChecks {
             else "Play Overlord season one episode one on Stremio 2D"
         dispatch(j,text)
     }
-    fun startPlayer(alternate:Boolean=false,movie:Boolean=false){
+    fun startPlayer(alternate:Boolean=false,movie:Boolean=false,restore:Boolean=false){
         if(job!=null||session.busy||!session.playerCheckAvailable()||!MediaNavigation.available())return
         val j=Job(MediaApp.STREMIO,session.nativePermissionEpoch,session.activeThreadId(),
-            SystemClock.elapsedRealtime(),player=true,alternate=alternate,movie=movie)
+            SystemClock.elapsedRealtime(),player=true,alternate=alternate,movie=movie,restore=restore)
         job=j
-        dispatch(j,if(movie)"Play the film Night of the Living Dead (1968) on Stremio 2D"
+        dispatch(j,if(restore)restoreSequence.first().first else if(movie)"Play the film Night of the Living Dead (1968) on Stremio 2D"
             else if(alternate)"Play Overlord season one episode one on Stremio 2D" else playerSequence.first().first)
     }
     fun startContext(){
@@ -99,8 +113,13 @@ internal object ContinuousChecks {
         session.resetCheckEvidence()
         record(j,"running")
         if(j.player&&j.index>0){
+            val current=MediaNavigation.playbackTarget()?:return end(j,"lost_focus")
+            if(!session.checkPlayerBound(current))return end(j,"changed")
             val step=MediaConversation.parse(text)?:return end(j,"unrecognized")
-            session.followMedia(text,step,false){valid(j)}
+            val prior=if(j.restore)when(j.index){5,6->"en";7->"fr";8->"off";else->null} else null
+            val bound=if(prior!=null)(step as? PlayerCommand)?.copy(testPrior=prior)
+                ?:return end(j,"unrecognized") else step
+            session.followMedia(text,bound,false){valid(j)}
         }else if(j.context){
             when(j.index){
                 3->if(!session.checkModelPause{valid(j)})return end(j,"unavailable")
@@ -121,7 +140,7 @@ internal object ContinuousChecks {
         if(!valid(j)){end(j,"expired");return}
         if(session.busy){ui.postDelayed({observe(j)},500L);return}
         val expected=when{
-            j.player->playerSequence[j.index].second
+            j.player->j.steps[j.index].second
             j.context->contextSequence[j.index].second
             j.flow->sequence[j.index].second
             j.app==MediaApp.YOUTUBE&&j.index<2->MediaEvidence.MATCHING_RESULTS
@@ -130,20 +149,26 @@ internal object ContinuousChecks {
             else->MediaEvidence.PLAYER_CONTROL
         }
         val current=MediaNavigation.playbackTarget()
-        val optional=j.player&&j.index in setOf(5,8,9,10)&&
+        // Only a scoped unavailable result may skip to a new phase. An interrupted
+        // operation, lost identity, cancellation or ambiguous mutation ends the job.
+        val optional=j.player&&current!=null&&session.checkPlayerBound(current)&&
+            (if(j.restore)j.index in setOf(3,4,5) else j.index in setOf(1,2,4,5,7,8,9,10))&&
             session.checkEvidence in setOf(MediaEvidence.UNVERIFIED,MediaEvidence.BOUNDARY)
+        val next=if(!optional)j.index+1 else if(j.restore){
+            if(j.index==5)9 else j.index+1
+        }else when(j.index){1->3;4->7;7->12;else->j.index+1}
         if(session.replySerial!=j.serial+1||!optional&&session.checkEvidence!=expected||
             current?.app!=j.app||j.player&&current.packageName!="com.stremio.twod"){end(j,"unverified");return}
         if(optional)j.limited=true
-        if(j.index==(if(j.player)playerSequence.lastIndex else if(j.context)contextSequence.lastIndex else if(j.flow)sequence.lastIndex else if(j.app==MediaApp.YOUTUBE)5 else 2)){end(j,"observed");return}
+        if(j.index==(if(j.player)j.steps.lastIndex else if(j.context)contextSequence.lastIndex else if(j.flow)sequence.lastIndex else if(j.app==MediaApp.YOUTUBE)5 else 2)){end(j,"observed");return}
         val target=MediaNavigation.playbackTarget()?:return end(j,"lost_focus")
         val token=session.operationToken()
         record(j,if(optional)"limited" else "observed")
         ui.postDelayed({
             if(!valid(j)||session.busy||session.operationToken()!=token||session.replySerial!=j.serial+1||
                 MediaNavigation.playbackTarget()!=target){end(j,"changed");return@postDelayed}
-            j.index++
-            val text=if(j.alternate&&j.index==playerSequence.lastIndex)"Back to the episode list" else if(j.player)playerSequence[j.index].first else if(j.context)contextSequence[j.index].first else if(j.flow)sequence[j.index].first else if(j.app==MediaApp.YOUTUBE) {
+            while(++j.index<next)record(j,"skipped")
+            val text=if(j.alternate&&j.index==playerSequence.lastIndex)"Back to the episode list" else if(j.player)j.steps[j.index].first else if(j.context)contextSequence[j.index].first else if(j.flow)sequence[j.index].first else if(j.app==MediaApp.YOUTUBE) {
                 when(j.index){1->"Go back and search for Markiplier";2->"Select the first video";4->"Resume";else->"Pause"}
             }else if(j.index==1)"It's buffering" else "Play the next episode"
             dispatch(j,text)

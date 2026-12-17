@@ -100,10 +100,31 @@ internal class PlayerView(val nodes:List<PlayerNode>){
     val viewport=scroll?.let{c->keys.indices.filter{keys[it].isNotEmpty()&&c in ancestors(it)}.map{keys[it]}}.orEmpty()
     val listPage=!modal&&!overlay&&scroll!=null
     val title=if(!overlay)null else keys.firstOrNull{it.contains(Regex("""\b(?:s\d+ ?e\d+|\d+x\d+|season \d+ episode \d+)\b"""))}
-    fun transport():Pair<Int,PlaybackControl?>?{
+    fun matches(identity:PlayerIdentity):Boolean {
+        val episode=identity.episode
+        return if(episode==null)StremioPlayer.matchesMovie(labels,identity.series)
+            else StremioPlayer.matches(labels,identity.series,episode)
+    }
+    fun compatible(other:PlayerView):Boolean =
+        sheet==other.sheet&&overlay==other.overlay&&hidden==other.hidden&&title==other.title&&
+        clock?.duration==other.clock?.duration&&languages==other.languages&&sources==other.sources&&
+        viewport==other.viewport&&disabled==other.disabled&&delay==other.delay&&loading==other.loading&&
+        multipleSources==other.multipleSources&&nodes.size==other.nodes.size
+    fun transport(movie:StremioSeries?=null):Pair<Int,PlaybackControl?>?{
         if(!overlay||loading)return null
         val named=nodes.indices.mapNotNull{i->MediaRules.playbackButton(nodes[i].text)?.let{op->owner(i)?.let{it to op}}}.distinct()
         if(named.isNotEmpty())return named.singleOrNull()
+        if(movie?.movieYear!=null){
+            if(!StremioPlayer.matchesMovie(labels,movie))return null
+            val width=nodes.first().width
+            if(width<=0)return null
+            val principal=nodes.indices.singleOrNull{i->
+                val n=nodes[i]
+                n.click&&i !in children&&n.text.isEmpty()&&n.parent>=0&&
+                    kotlin.math.abs(n.width-n.height)<=2&&n.width.toFloat()/width in 0.30f..0.35f
+            }?:return null
+            return if(children[nodes[principal].parent]?.size==1)principal to null else null
+        }
         // 2.1.5 transport group: exactly two unlabeled leaf actions. The
         // principal square is twice the size of the adjacent secondary one.
         val groups=children.filterKeys{it>=0}.values.filter{group->group.size==2&&group.all{
@@ -114,6 +135,11 @@ internal class PlayerView(val nodes:List<PlayerNode>){
         return if(nodes[pair[0]].width.toFloat()/nodes[pair[1]].width in 1.85f..2.15f)pair[0] to null else null
     }
     companion object{
+        // Only for the read-only observation after an explicit episode exit.
+        fun inertDescription(label:String,readingEpisodes:Boolean,interactive:Boolean):Boolean =
+            readingEpisodes&&!interactive&&label.length>80&&
+                Regex("""(?i)\bregister\b""").containsMatchIn(label)&&
+                !MediaRules.unsafe(label.replace(Regex("""(?i)\bregister\b""")," "))
         fun moved(before:List<String>,after:List<String>,down:Boolean):Boolean{
             if(before==after||before.isEmpty()||after.isEmpty())return false
             val a=if(down)before else after

@@ -154,6 +154,98 @@ class StremioControlsTest {
         assertEquals(MediaEvidence.UNVERIFIED,(stale.advance(changed,0) as PlayerEffect.End).evidence)
         assertEquals(PlayerEffect.Click(5),PlayerPlan(pick,true,true).advance(v,0))
     }
+    private val movie=StremioSeries("tt0000001","Fixture Film",emptyList(),1968)
+    private fun film(second:Int, extra:Boolean=false):PlayerView{
+        val nodes=listOf(PlayerNode(width=500,height=495),PlayerNode(text="Fixture Film"),
+            PlayerNode(text="0:0$second"),PlayerNode(text="22:00"),PlayerNode(text="Subtitles"),
+            PlayerNode(text="Audio Tracks"),PlayerNode(text="Playback Speed"),PlayerNode(parent=0),
+            PlayerNode(parent=7,click=true,width=163,height=163))
+        return PlayerView(if(extra)nodes+listOf(PlayerNode(parent=0),nodes.last().copy(parent=9)) else nodes)
+    }
+    @Test fun solitaryMovieActionRequiresIdentityVersionAndMotion(){
+        val v=film(1)
+        assertNull(v.transport())
+        assertNull(v.transport(movie.copy(title="Wrong")))
+        assertNull(film(1,true).transport(movie))
+        val pause=PlayerCommand(PlayerOp.PAUSE)
+        val p=PlayerPlan(pause,true,true,movie)
+        assertEquals(PlayerEffect.Wait,p.advance(v,0,true))
+        assertEquals(PlayerEffect.Click(8),p.advance(film(2),900,true))
+        assertEquals(PlayerEffect.Wait,p.advance(film(2),1400,false))
+        assertEquals(MediaEvidence.PAUSED,(p.advance(film(2),3100,false) as PlayerEffect.End).evidence)
+        assertEquals(MediaEvidence.UNVERIFIED,(PlayerPlan(pause,true,false,movie).advance(v,0) as PlayerEffect.End).evidence)
+        val resume=PlayerPlan(PlayerCommand(PlayerOp.RESUME),true,true,movie,true)
+        resume.advance(v,0)
+        assertEquals(PlayerEffect.Click(8),resume.advance(v,1800))
+        assertEquals(PlayerEffect.Wait,resume.advance(v,2300))
+        assertEquals(MediaEvidence.RESUMED,(resume.advance(film(2),3000,true) as PlayerEffect.End).evidence)
+        val episodes=PlayerPlan(PlayerCommand(PlayerOp.EPISODES),true,true,movie)
+        assertEquals(MediaEvidence.UNVERIFIED,(episodes.advance(v,0) as PlayerEffect.End).evidence)
+    }
+    @Test fun onlyReadOnlyDestinationMayOmitAnInertDescription(){
+        val description="A character learns why a distant town asks everyone to register for a competition each year."
+        assertTrue(PlayerView.inertDescription(description,true,false))
+        assertFalse(PlayerView.inertDescription(description,false,false))
+        assertFalse(PlayerView.inertDescription(description,true,true))
+        assertFalse(PlayerView.inertDescription("Register",true,false))
+        assertFalse(PlayerView.inertDescription("$description Sign in",true,false))
+    }
+    @Test fun episodeDestinationDispatchesOnceAndNeedsBothMarkers(){
+        val s=movie.copy(movieYear=null)
+        val p=PlayerPlan(PlayerCommand(PlayerOp.EPISODES),true,true,s)
+        assertEquals(PlayerEffect.Destination,p.advance(film(1),0))
+        assertEquals(PlayerEffect.Wait,p.advance(film(1),600))
+        assertEquals(PlayerEffect.Wait,p.advance(PlayerView(listOf(PlayerNode("Season 1"))),900))
+        val after=PlayerView(listOf(PlayerNode(s.title),PlayerNode("Season 1")))
+        assertEquals(MediaEvidence.MENU,(p.advance(after,1300) as PlayerEffect.End).evidence)
+    }
+    @Test fun stoppedAndCompletedPlansCannotDispatchAgain(){
+        val p=PlayerPlan(PlayerCommand(PlayerOp.PAUSE),true,true)
+        p.advance(video(1),0)
+        p.stop()
+        assertEquals(PlayerEffect.Wait,p.advance(video(2),800))
+        val after=PlayerPlan(PlayerCommand(PlayerOp.PAUSE),true,true)
+        after.advance(video(1),0)
+        assertEquals(PlayerEffect.Click(6),after.advance(video(2),850))
+        after.stop()
+        assertEquals(PlayerEffect.Wait,after.advance(video(3),1600))
+        val show=PlayerPlan(PlayerCommand(PlayerOp.SHOW),true,true)
+        assertTrue(show.advance(video(1),0) is PlayerEffect.End)
+        assertEquals(PlayerEffect.Wait,show.advance(PlayerView(listOf(PlayerNode())),500))
+    }
+    @Test fun foreignEpisodeAndMovedMenuAreRejected(){
+        val episode=StremioEpisode(EpisodeNumber(1,1),"Pilot")
+        val id=PlayerIdentity(StremioSeries("tt0000001","Fixture",listOf(episode)),episode)
+        val correct=PlayerView(video(1).nodes+PlayerNode("Fixture S1E1 Pilot"))
+        val wrong=PlayerView(video(1).nodes+PlayerNode("Fixture S1E2 Pilot"))
+        assertTrue(correct.matches(id))
+        assertFalse(wrong.matches(id))
+        assertFalse(correct.compatible(wrong))
+        assertTrue(video(1).compatible(video(2)))
+    }
+    @Test fun restoreNeedsKnownOriginalAndUniqueChoices(){
+        val entries=listOf(PlayerNode("Drag handle"),PlayerNode("Subtitles"),PlayerNode(),
+            PlayerNode("English",2,true),PlayerNode("French",2,true))
+        val en=PlayerView(entries+listOf(PlayerNode("English",click=true),PlayerNode("Delay")))
+        val fr=PlayerView(entries+listOf(PlayerNode("French",click=true),PlayerNode("Delay")))
+        fun test()=PlayerPlan(requireNotNull(command("French subtitles")).copy(testPrior="en"),true,true)
+        for(v in listOf(fr,PlayerView(entries),PlayerView(en.nodes+PlayerNode("French",2,true)))){
+            assertEquals(MediaEvidence.UNVERIFIED,(test().advance(v,0) as PlayerEffect.End).evidence)
+        }
+        val change=test()
+        assertEquals(PlayerEffect.Click(4),change.advance(en,0))
+        assertEquals(MediaEvidence.TRACK,(change.advance(fr,800) as PlayerEffect.End).evidence)
+    }
+    @Test fun compoundRequestChecksBothMenusBeforeMutation(){
+        val plan=PlayerPlan(requireNotNull(command("Japanese audio with English subtitles")),true,true)
+        val overlay=PlayerView(video(1).nodes.map{it.copy(click=it.text in setOf("Subtitles","Audio Tracks"))})
+        val audio=PlayerView(listOf(PlayerNode("Drag handle"),PlayerNode("Audio Tracks"),PlayerNode("Japanese",click=true)))
+        val subs=PlayerView(listOf(PlayerNode("Drag handle"),PlayerNode("Subtitles"),PlayerNode("French",click=true)))
+        assertEquals(PlayerEffect.Click(3),plan.advance(overlay,0))
+        assertEquals(PlayerEffect.Back,plan.advance(audio,500))
+        assertEquals(PlayerEffect.Click(2),plan.advance(overlay,1100))
+        assertEquals(MediaEvidence.UNVERIFIED,(plan.advance(subs,1800) as PlayerEffect.End).evidence)
+    }
     @Test fun proofRequiresDirectionAndStableIdentity(){
         val a=listOf("en","ja","it")
         assertTrue(PlayerView.moved(a,listOf("it","ar","fr"),true))

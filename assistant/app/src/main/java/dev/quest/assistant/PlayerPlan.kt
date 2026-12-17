@@ -28,6 +28,10 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     private var reopened=false
     private var picked=false
     private var preview=false
+    private var checkedPrior=false
+    private var terminal=false
+    private var preflight=request.other!=null
+    private var preflightAudio=false
     private var closing=false
     private var startSheet:TrackKind?=null
     private var began=false
@@ -42,10 +46,13 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     private var originalSubtitle:TrackSpec?=null
     private var scanDown=false
     private val found=linkedSetOf<String>()
+    private var previousCandidates=emptySet<String>()
     private var returning=false
     var applied:TrackSpec?=null
         private set
     val changed get()=sent||picked||audioDone||preview
+    val readingDestination get()=sent&&op in setOf(PlayerOp.EPISODES,PlayerOp.HOME)
+    fun transportOwner(v:PlayerView)=v.transport(series?.takeIf{trusted&&version215&&it.movieYear!=null})
     val expectedSheet get()=kind.takeIf{opened&&!closing}
     val expectsParent get()=closing||picked
     private fun end(detail:String,e:MediaEvidence=MediaEvidence.UNVERIFIED)=
@@ -56,9 +63,22 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(reveals>=if(sent)1 else 2)return waitMore()
         return PlayerEffect.Reveal(reveals++%2==0)
     }
+    fun stop(){terminal=true}
     fun advance(v:PlayerView,now:Long,audible:Boolean=false):PlayerEffect{
-        if(!began){startSheet=v.sheet;began=true}
+        if(terminal)return waitMore()
+        val effect=decide(v,now,audible)
+        if(effect is PlayerEffect.End)terminal=true
+        return effect
+    }
+    private fun decide(v:PlayerView,now:Long,audible:Boolean):PlayerEffect{
+        if(!began){
+            startSheet=v.sheet;began=true
+            // Only preflight from a player whose initial depth we can restore.
+            if(startSheet!=null&&preflight)return end("Close the track menu first for a two-language request.")
+        }
         if(v.loading)return waitMore()
+        if(request.testPrior!=null&&(!trusted||v.sheet!=TrackKind.SUBS))
+            return end("The original test picker is no longer available.",MediaEvidence.INTERRUPTED)
         val clock=v.clock
         if(v.overlay&&clock!=null){
             if(duration!=null&&duration!=clock.duration||heading!=null&&v.title!=null&&v.title!=heading)
@@ -74,7 +94,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
                 return if(ok&&!v.overlay&&v.sheet==null)end("Stremio destination verified.",MediaEvidence.MENU) else waitMore()
             }
             if(v.hidden)return reveal()
-            if(!v.overlay||op==PlayerOp.EPISODES&&(series==null||!trusted||
+            if(!v.overlay||op==PlayerOp.EPISODES&&(series==null||series.movieYear!=null||!trusted||
                 v.labels.none{MediaRules.normalized(it).startsWith(MediaRules.normalized(series.title))}))
                 return end("I couldn't confirm the destination for this player.")
             sent=true
@@ -94,7 +114,9 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(closing){
             if(v.sheet!=null)return waitMore()
             if(!v.overlay&&!v.hidden)return waitMore()
-            if(!second&&!recheck)return end("Track selection verified.",MediaEvidence.TRACK)
+            if(!second&&!recheck&&!preflightAudio)return end(
+                if(audioDone)"Audio and subtitles verified." else "Track selection verified.",MediaEvidence.TRACK)
+            preflightAudio=false
             closing=false
         }
         if(v.hidden)return reveal()
@@ -125,7 +147,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     }
     private fun transport(v:PlayerView,now:Long,audible:Boolean):PlayerEffect{
         val clock=v.clock?:return end("No verifiable Stremio clock.")
-        val button=v.transport()?:return if(sent)waitMore() else end("No unique playback control.")
+        val button=transportOwner(v)?:return if(sent)waitMore() else end("No unique playback control.")
         val pause=op==PlayerOp.PAUSE
         val expected=if(pause)PlaybackControl.PAUSE else PlaybackControl.RESUME
         val label=button.second
@@ -187,6 +209,31 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(rows.isEmpty())return waitMore()
         val active=v.activeSource(version215)
         val selected=(v.sources+rows).filter{it.selected||it==active}.distinctBy{it.spec}
+        if(preflight){
+            val required=want?:return end("Which language?")
+            val matches=rows.filter{required.matches(it.text)}
+            if(matches.size>1)return end("Several tracks match. Which version?")
+            if(v.scroll==null&&matches.isEmpty()&&required.code!="on"&&
+                !(required.code=="off"&&(active!=null||v.disabled)))return end("I couldn't find "+required.label+" in this menu.")
+            if(kind==TrackKind.AUDIO){
+                kind=TrackKind.SUBS;want=request.other
+            }else{
+                if(v.multipleSources&&active==null)return end("Choose a specific subtitle source first.")
+                preflight=false
+                kind=TrackKind.AUDIO;want=request.track
+            }
+            preflightAudio=true
+            closing=true;opened=false;reopened=false
+            return PlayerEffect.Back
+        }
+        if(request.testPrior!=null&&!checkedPrior){
+            val original=if(v.disabled)"off" else active?.spec?.code
+            if(original!=request.testPrior||v.multipleSources||v.scroll!=null||
+                listOf("en","fr").any{code->rows.count{it.spec==TrackSpec(code)}!=1}||
+                selected.size>1||active?.spec?.variant?.isNotEmpty()==true)
+                return end("This check needs a verified original and unique English and French choices.")
+            checkedPrior=true
+        }
         if(active!=null&&originalSubtitle==null&&!picked)originalSubtitle=active.spec
         if(v.disabled&&op==PlayerOp.CURRENT)return end("Subtitles are off.",MediaEvidence.OPTIONS)
         if(op==PlayerOp.CURRENT){
@@ -218,7 +265,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
                 if(second){kind=TrackKind.AUDIO;want=request.track;recheck=true;second=false}
                 else{kind=TrackKind.SUBS;want=request.other;second=true}
                 picked=false;preview=false;opened=false;reopened=false
-                visited.clear();found.clear();returning=false;scanDown=false
+                visited.clear();found.clear();previousCandidates=emptySet();returning=false;scanDown=false
                 closing=true
                 return PlayerEffect.Back
             }
@@ -248,7 +295,11 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(!preview&&list!=null&&op!=PlayerOp.PICK&&!returning){
             if(!scanDown&&list.up)return scroll(v,true)
             scanDown=true
-            found.addAll(candidates.map{it.text})
+            val onPage=candidates.map{it.text}.toSet()
+            if(onPage.any{it in found&&it !in previousCandidates})
+                return end("The same language appeared on separate pages. Choose a visible track.")
+            found.addAll(onPage)
+            previousCandidates=onPage
             if(found.size>1)return end("Several tracks match. Which version?")
             if(list.down)return scroll(v,true)
             returning=true

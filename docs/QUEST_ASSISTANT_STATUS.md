@@ -2,7 +2,9 @@
 
 Updated 2026-12-17. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
-## Resume here — Stremio player handoff, 2026-12-17
+**v0.12.71 (93) grouped candidate from d4aa8f8.** Reconfirmed .70 on the idle Quest. Reproduced Overlord step 14. The season list was present and the sensitive match was a long non-clickable TextView containing “register”, with a non-clickable parent. Closed the player. Added a read-only destination exception for that inert description only, paired fresh observations before dispatch, bounded settling with redacted outcomes, verified movie shape and identity, guarded compound preflight, stale context checks, independent check phases and a separate Breaking Bad subtitle restore check. Python 26/26. Next verify signed CI and device jobs before a live voice check.
+
+## Previous Stremio player handoff, 2026-12-17
 
 **Installed candidate v0.12.70 (92).** Branch `codex/stremio-compose-scan`, app commit `ea83ff826ddd19a526dba48a8671dba293aca70d`, [signed run 49938776179](https://github.com/paras-depala/quest-capability-lab/actions/runs/49938776179), APK 17063917132, reports 17063667498. Installed SHA-256 `8ac89d3fec65c1f39d77ae055d04fef55aec3f5ec86a7577458db833aa8327b7`. Certificate matched the persistent identity. In-place update from v0.12.69 with no unsent draft, pending work or unrelated audio. Assistant data and accessibility retained. 231 Android tests passed, zero skipped, 25 Python tests passed, lint 0 errors and 94 existing warnings. Native checks, packaging and diff check passed. No new permissions, dependencies, paid usage or production release. Prior signed artifacts remain available. The user requested a review and handoff before another build.
 
