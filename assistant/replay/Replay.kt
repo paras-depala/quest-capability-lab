@@ -29,12 +29,14 @@ private fun FakeStremio.say(text:String,want:MediaEvidence,vararg steps:String){
 private fun FakeStremio.say(speech:QuietTranscript,want:MediaEvidence,vararg steps:String){
     val text=speech.text
     val spoken=voice.accept(speech,SystemClock.now,false)
+    val local=ContinuousVoice.localPlayer(speech)
     val cmd=when(spoken){
         BackgroundVoiceWindow.Command.PAUSE->PlayerCommand(PlayerOp.PAUSE)
         BackgroundVoiceWindow.Command.RESUME->PlayerCommand(PlayerOp.RESUME)
         else->{
-            check(ContinuousVoice.accept(speech,playing,false,"",MediaRules.normalized(text)=="subtitles")){"Speech gate rejected $text"}
-            when(val step=MediaConversation.parse(text)){
+            check(ContinuousVoice.accept(speech,playing,false,"",true)){"Speech gate rejected $text"}
+            when(val step=local?:MediaConversation.parse(text)){
+                is MediaConversation.Control->PlayerCommand(if(step.value==PlaybackControl.PAUSE)PlayerOp.PAUSE else PlayerOp.RESUME)
                 is PlayerCommand->step
                 is MediaConversation.Pick->if(step.back)PlayerCommand(PlayerOp.BACK) else error("Unexpected ordinal")
                 else->error("Unrouted: $text")
@@ -191,7 +193,7 @@ private fun speech(){
     }
     for(phrase in listOf("Audio tracks","Subtitles","Japanese subtitles","English subtitles")){
         scenario("decoder checks weak $phrase before slow fallback"){
-            val low=QuietTranscript(phrase,.61f,.1f)
+            val low=QuietTranscript(phrase,.41f,.1f)
             val high=low.copy(confidence=.91f)
             val clip=ShortArray(32_000)
             QuietNative.reset(low,null,high)
@@ -233,7 +235,7 @@ private fun speech(){
         check(QuietNative.calls==listOf("beam"))
     }
     scenario("decoder stays scoped and respects fallback budget"){
-        val low=QuietTranscript("Audio tracks",.61f,.1f)
+        val low=QuietTranscript("Audio tracks",.41f,.1f)
         val clip=ShortArray(32_000)
         QuietNative.reset(low,null,null)
         check(QuietDecoder.decode(clip,false,false,true,{false},
@@ -256,7 +258,48 @@ private fun speech(){
         check(ContinuousVoice.recoveryBudget(6001,false,false))
         val a=low.copy(text="Japanese subtitles")
         check(ContinuousVoice.retryMode(a,true,clip.size,false,true,false)==null)
-        check(ContinuousVoice.retryMode(a,false,clip.size,false,false,false)==null)
+        check(ContinuousVoice.retryMode(a,false,clip.size,false,false,false)==ContinuousVoice.Retry.SEARCH)
+    }
+    scenario("clean menu lower score without a second pass"){
+        val request=QuietTranscript("Audio tracks",.66f,.1f)
+        QuietNative.reset(request,request,request.copy(confidence=.73f))
+        val heard=QuietDecoder.stremioProbe(ShortArray(32000))
+        check(QuietNative.calls==listOf("fast"))
+        check(heard!=null&&ContinuousVoice.accept(heard,true,false,"",true))
+        check(!heard.usableForControl()&&!ContinuousVoice.accept(heard,true,false,"",false))
+        check(!ContinuousVoice.accept(heard,true,false,"Audio tracks",true))
+        say(heard,MENU,"reveal","audio")
+    }
+    scenario("lower score sequence is typed and local only"){
+        fun recognition(text:String):QuietTranscript{
+            val spoken=QuietTranscript(text,.45f,.2f)
+            QuietNative.reset(spoken,null,null)
+            val result=requireNotNull(QuietDecoder.stremioProbe(ShortArray(32000)))
+            check(result==spoken&&QuietNative.calls==listOf("fast"))
+            check(!result.usableForControl()&&!ContinuousVoice.accept(result,true,false,"",false))
+            return result
+        }
+        say(recognition("Pause"),PAUSED,"reveal","toggle")
+        say(recognition("Carry on"),RESUMED,"toggle")
+        say(recognition("Audio tracks"),MENU,"audio")
+        say(recognition("Go back"),MENU,"back")
+        say(recognition("Subtitles"),MENU,"subs")
+        say(recognition("Japanese subtitles"),UNVERIFIED,"subtitle-Japanese")
+        say(recognition("English subtitles"),UNVERIFIED,"subtitle-English")
+        check(subtitle=="English")
+    }
+    scenario("lower score never authorizes general tools or dialogue"){
+        for(t in listOf("Approve","Do not open subtitles","I use English subtitles sometimes",
+            "The audio track sounds great","We arrived just before the rain began.","No audio",
+            "Turn off English subtitles","English","Audio","Next episode","Open YouTube",
+            "Play a movie","Go back and search for dragons","Buy it","Main menu","Close Stremio",
+            "Select the first one","Japanese audio with English subtitles")){
+            check(ContinuousVoice.localPlayer(QuietTranscript(t,.65f,.1f))==null){t}
+        }
+        for(v in listOf(QuietTranscript("Pause",.449f,.1f),QuietTranscript("Audio tracks",.72f,.4f),
+            QuietTranscript("Play",Float.NaN,.1f))){
+            check(ContinuousVoice.localPlayer(v)==null)
+        }
     }
     scenario("speech endpoint and brief controls"){
         val e=QuietEndpoint(32,5,adaptive=true)
@@ -266,7 +309,7 @@ private fun speech(){
         check(ContinuousVoice.briefAllowed(QuietTranscript("Audio tracks",.94f,.08f),false))
     }
     scenario("weak audio tracks only recovered by agreement"){
-        val first=QuietTranscript("Audio tracks",.61f,.1f)
+        val first=QuietTranscript("Audio tracks",.41f,.1f)
         val second=first.copy(confidence=.92f)
         check(!ContinuousVoice.accept(first,true,false,"",true))
         check(ContinuousVoice.retryPicker(first))
@@ -287,7 +330,7 @@ private fun speech(){
                 say("Carry on",RESUMED,"toggle")
             }
             screen=Screen.HIDDEN
-            val first=QuietTranscript("Audio tracks",.61f,.1f)
+            val first=QuietTranscript("Audio tracks",.41f,.1f)
             val pass=requireNotNull(ContinuousVoice.retryMode(first,true,22_000,false,true,false))
             check(pass==ContinuousVoice.Retry.PICKER)
             val result=requireNotNull(ContinuousVoice.resolveRetry(pass,first,first.copy(confidence=.89f)))
@@ -304,17 +347,18 @@ private fun speech(){
         }
     }
     scenario("local decoder retry modes preserve nearby media limits"){
-        val audio=QuietTranscript("Audio tracks",.62f,.1f)
+        val audio=QuietTranscript("Audio tracks",.42f,.1f)
         val clean=audio.copy(confidence=.94f)
         fun mode(a:QuietTranscript,st:Boolean)=ContinuousVoice.retryMode(a,st,22_000,false,false,false)
-        check(mode(audio,false)==null)
+        check(mode(audio,false)==ContinuousVoice.Retry.SEARCH)
+        check(mode(audio.copy(confidence=.62f),false)==null)
         check(mode(audio,true)==ContinuousVoice.Retry.PICKER)
         check(mode(clean,true)==null)
         check(mode(clean.copy(text="Subtitles"),true)==null)
         check(ContinuousVoice.resolveRetry(requireNotNull(mode(audio,true)),audio,clean)==clean)
         check(ContinuousVoice.resolveRetry(ContinuousVoice.Retry.SEARCH,audio,clean)==audio)
         check(!ContinuousVoice.recoveryBudget(5000,true,true))
-        check(ContinuousVoice.retryMode(audio,true,65_000,false,false,false)==null)
+        check(ContinuousVoice.retryMode(audio,true,65_000,false,false,false)==ContinuousVoice.Retry.SEARCH)
     }
     scenario("duplicate English and changed ordinals refuse to select"){
         screen=Screen.SUBS;languages=listOf("English","English")

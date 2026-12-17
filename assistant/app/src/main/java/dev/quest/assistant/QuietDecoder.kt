@@ -56,6 +56,20 @@ internal object QuietDecoder {
         return result.copy(recoveredTrack=PlayerWords.parse(result.text)?:return null)
     }
 
+    // Fixed synthetic benchmark entry point. No microphone, dispatch or stored speech.
+    fun stremioProbe(clip:ShortArray):QuietTranscript?{
+        val start=android.os.SystemClock.elapsedRealtime()
+        var fallback=false
+        val first=decode(clip,false,false,true,{false},
+            {v,n->ContinuousVoice.retainPreview(v,false,true,n)}){fallback=true}
+        val age=android.os.SystemClock.elapsedRealtime()-start
+        val pass=ContinuousVoice.retryMode(first,true,clip.size,false,false,
+            !fallback&&clip.size<=40_000&&age<=4000L)?:return first
+        if(!ContinuousVoice.recoveryBudget(age,false,fallback,pass))
+            return if(ContinuousVoice.trackCheck(pass))null else first
+        return retry(clip,pass,first){android.os.SystemClock.elapsedRealtime()-start>15_000L}
+    }
+
     class Preview {
         @Volatile var retried=false
             private set

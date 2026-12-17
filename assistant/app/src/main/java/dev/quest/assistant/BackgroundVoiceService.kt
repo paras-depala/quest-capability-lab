@@ -305,7 +305,24 @@ class BackgroundVoiceService : Service() {
                     if (canListen() && (AbortWords.recognized(value)!=null ||
                         !stalePlayer&&epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
+                        val local=if(armedTarget?.packageName=="com.stremio.twod")ContinuousVoice.localPlayer(value) else null
                         if(AbortWords.recognized(value)!=null)acceptTurn(value,approval,interruptOnly)
+                        else if(local!=null&&value!=null){
+                            val text=ContinuousVoice.clean(value.text)
+                            val time=SystemClock.elapsedRealtime()
+                            if(echo)trace("ignored kind=echo")
+                            else if(!session.mediaPreauthorized||!window.awake(time)||speaking||
+                                !ContinuousVoice.localScope(armedTarget,MediaNavigation.playbackTarget(),session.playerAnswer(text))){
+                                trace("ignored kind=track_scope")
+                            }else if(resuming&&session.busy&&local==MediaConversation.Control(PlaybackControl.PAUSE)){
+                                trace("queued_opposite")
+                                afterResume(requireNotNull(armedTarget),op,epoch,thread,time+4000L)
+                            }else if(!session.busy){
+                                ContinuousChecks.stop()
+                                trace("local_player")
+                                session.followMedia(text,local,true,::canListen)
+                            }
+                        }
                         else if(value?.recoveredTrack!=null&&(!session.mediaPreauthorized||
                             !ContinuousVoice.recoveryInScope(value,armedTarget,MediaNavigation.playbackTarget(),
                                 session.playerAnswer(ContinuousVoice.clean(value.text))))){

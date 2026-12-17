@@ -11,7 +11,7 @@ python -m unittest discover -s assistant/tests
 git diff --check
 ```
 
-The case filter matches a substring. Failures show the scenario, virtual time, dispatched actions and last anonymous stage. A nonzero exit means the replay failed or the requested scenario was missing. Source changes invalidate the local cache in assistant/build/replay. A cached run on the original PC took about 0.8 seconds for 59 cases. Compiling changed Kotlin took about six seconds.
+The case filter matches a substring. Failures show the scenario, virtual time, dispatched actions and last anonymous stage. A nonzero exit means the replay failed or the requested scenario was missing. Source changes invalidate the local cache in assistant/build/replay. A cached run on the original PC took about 0.8 seconds for 62 cases. Compiling changed Kotlin took about six seconds.
 
 ## How to use this during development
 
@@ -27,5 +27,9 @@ The script compiles the production QuietDecoder (with synthetic native returns),
 The fixtures cover the observed paired episode controls, single movie action, compact and expanded menus, unmarked sources, alternate disabled state, navigation anchors and nested season tabs. Marked tracks, long pages, delayed owners and injected failures also exercise supported or adverse conditions. The test clock skips real delays. CPU replay time does not predict headset latency.
 
 For a signed candidate, the separate `check-voice-latency.py --stremio` job runs synthetic speech in the actual Quest recognizer. Supply the verified APK, SHA-256, ADB and authorized USB serial using the same flags as the existing latency job, omitting the baseline. It compares fast and full recognition on Audio tracks, Subtitles, English subtitles, Japanese subtitles, Pause and Carry on (IDs 0–5) in quiet and mixed with a second artificial voice. It also checks the independent beam pass for IDs 0–3. The report counts exact typed commands and the subset meeting control thresholds. It does not use the microphone or dispatch actions.
+
+Use `--stremio-flow` with the same candidate arguments to measure the combined recognition and scoring policy. This covers the same six phrases plus "Open audio tracks" (6), descriptive sentences (7–8), a negated request (9) and unrelated speech (10), each clean and with interference. Inspect both the accepted matches and false positives. These synthetic clips bypass real microphone capture, speaker feedback, action dispatch and UI verification.
+
+For an approved hands-free session, start `assistant/scripts/observe-media-check.py --job stremio-voice` with the existing ADB, serial, installed version and SHA-256 flags before speaking. It verifies the candidate, then reads only new allowlisted stages, timings and outcomes for up to three minutes or until Voice Mode stops. It issues no commands to apps. Exit code zero means observation ended. Check the actual effects separately with the wearer.
 
 Android service lifecycle, AssistantSession, microphone capture, native transcription accuracy, speaker bleed, TTS, ChatGPT tool calls, actual Stremio accessibility trees and rendered media still require separate verification. Distinguish a recognized phrase, a routed command, an accepted action, confirmed UI state and what the wearer heard or saw.

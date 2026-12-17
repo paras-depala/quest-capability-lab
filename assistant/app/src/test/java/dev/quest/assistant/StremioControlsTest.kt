@@ -327,7 +327,7 @@ class StremioControlsTest {
         assertFalse(ContinuousVoice.retryPicker(transcript("Don't open audio tracks",.66f)))
     }
     @Test fun preauthorizedTrackRetryPreservesIntentAndOwnership(){
-        val low=QuietTranscript("English subtitles",.65f,.12f)
+        val low=QuietTranscript("English subtitles",.42f,.12f)
         fun mode(v:QuietTranscript)=ContinuousVoice.retryMode(v,true,32000,false,false,false)
         val pass=ContinuousVoice.Retry.LANGUAGE
         assertTrue(ContinuousVoice.retainPreview(low,false,true,32000))
@@ -352,6 +352,33 @@ class StremioControlsTest {
         assertTrue(ContinuousVoice.recoveryInScope(v,target,target,null))
         assertFalse(ContinuousVoice.recoveryInScope(v,target,target,command("French subtitles")))
         assertFalse(ContinuousVoice.recoveryInScope(v,target,target.copy(windowId=11),null))
+    }
+    @Test fun lowerScoreIsOnlyForLocalPlayerSteps(){
+        val t=QuietTranscript("Audio tracks",.45f,.2f)
+        val target=PlaybackTarget(MediaApp.STREMIO,"com.stremio.twod",8)
+        for(text in listOf("Audio tracks","Subtitles","English subtitles","Japanese audio","Pause","Carry on",
+            "Go back","Scroll down","Show controls")){
+            val input=t.copy(text=text)
+            assertNotNull(ContinuousVoice.localPlayer(input))
+            assertTrue(ContinuousVoice.accept(input,true,false,"",true))
+            assertFalse(ContinuousVoice.accept(input,true,false,"",false))
+            assertFalse(ContinuousVoice.accept(input,true,false,text,true))
+            assertNull(ContinuousVoice.retryMode(input,true,32000,false,false,false))
+            assertFalse(input.usableForControl())
+        }
+        assertTrue(ContinuousVoice.localScope(target,target,null))
+        assertFalse(ContinuousVoice.localScope(target,target.copy(windowId=3),null))
+        assertFalse(ContinuousVoice.localScope(target,target,command("French subtitles")))
+        assertFalse(ContinuousVoice.localScope(null,null,null))
+        assertTrue(ContinuousVoice.briefAllowed(t,false,true))
+        assertFalse(ContinuousVoice.briefAllowed(t,false))
+        assertFalse(ContinuousVoice.briefAllowed(t.copy(text="English subtitles"),false,true))
+        assertNull(ContinuousVoice.localPlayer(t.copy(confidence=.44f)))
+        assertNull(ContinuousVoice.localPlayer(t.copy(noSpeech=.36f)))
+        for(text in listOf("Do not open subtitles","no audio","Approve","Next episode","Buy now",
+            "Main menu","Close Stremio","Play a movie","Search YouTube for cats","Select the first one")){
+            assertNull(ContinuousVoice.localPlayer(t.copy(text=text)))
+        }
     }
     @Test fun proofRequiresDirectionAndStableIdentity(){
         val a=listOf("en","ja","it")

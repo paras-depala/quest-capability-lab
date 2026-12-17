@@ -4,9 +4,24 @@ import android.os.SystemClock
 
 /** Local, synthetic-only comparison. No Activity, microphone, network or device actions. */
 internal object SpeechTiming {
-    private fun stremio(){
-        val phrases=listOf("Audio tracks","Subtitles","English subtitles","Japanese subtitles","Pause","Carry on")
-        val background=checkNotNull(BundledSynth.render("We arrived just before the rain began."))
+    private fun flowCase(clip:ShortArray,index:Int,mix:String,expected:MediaConversation.Step?){
+        val start=SystemClock.elapsedRealtime()
+        val heard=QuietDecoder.stremioProbe(clip)
+        val match=heard?.let{MediaConversation.parse(it.text)}==expected
+        val command=BackgroundVoiceWindow(0,true).accept(heard,SystemClock.elapsedRealtime(),false)
+        val allowed=command==BackgroundVoiceWindow.Command.PAUSE||command==BackgroundVoiceWindow.Command.RESUME||
+            ContinuousVoice.accept(heard,true,false,"",true)
+        val elapsed=SystemClock.elapsedRealtime()-start
+        println("FLOW mix=$mix case=$index ms=$elapsed match=$match allowed=$allowed recovered="+
+            (heard?.recoveredTrack!=null))
+    }
+
+    private fun stremio(flow:Boolean){
+        val dialogue="We arrived just before the rain began."
+        val phrases=listOf("Audio tracks","Subtitles","English subtitles","Japanese subtitles","Pause","Carry on")+
+            if(flow)listOf("Open audio tracks","The audio track sounds great","I use English subtitles sometimes",
+                "Do not open subtitles",dialogue) else emptyList()
+        val background=checkNotNull(BundledSynth.render(dialogue))
         check(background.isNotEmpty())
         for((index,phrase) in phrases.withIndex()){
             val samples=checkNotNull(BundledSynth.render(phrase))
@@ -14,11 +29,17 @@ internal object SpeechTiming {
             check(samples.isNotEmpty()&&clip.size<=64000)
             samples.copyInto(clip,4800)
             samples.fill(0)
-            val expected=checkNotNull(MediaConversation.parse(phrase))
+            val expected=if(index<7)checkNotNull(MediaConversation.parse(phrase)) else null
             if(index==0)QuietDecoder.decode(clip,false,false,true,{false},{_,_->true})
             for(mix in listOf("clean","mixed")){
                 if(mix=="mixed")for(i in clip.indices){
-                    clip[i]=(clip[i]+background[i%background.size]/8).coerceIn(-32768,32767).toShort()
+                    // The final negative contains the competing dialogue alone.
+                    clip[i]=if(index==10)(clip[i]/8).toShort()
+                        else (clip[i]+background[i%background.size]/8).coerceIn(-32768,32767).toShort()
+                }
+                if(flow){
+                    flowCase(clip,index,mix,expected)
+                    continue
                 }
                 for(mode in listOf("fast","full","beam")){
                     if(mode=="beam"&&index>=4)continue
@@ -52,11 +73,11 @@ internal object SpeechTiming {
             }
             return
         }
-        require(args.size==1 && args.single() in listOf("baseline","candidate","profile","stremio"))
+        require(args.size==1 && args.single() in listOf("baseline","candidate","profile","stremio","stremio-flow"))
         val profile=args.single()=="profile"
         val fast=args.single()=="candidate"
         check(QuietNative.prepare("/data/local/tmp/quest-voice-bench-v34/model.bin"))
-        if(args.single()=="stremio")return stremio()
+        if(args.single()=="stremio"||args.single()=="stremio-flow")return stremio(args.single()=="stremio-flow")
         val phrases=listOf("Play Overlord season one episode one",
             "I want to watch Breaking Bad season one episode one",
             "Play the next episode","What time is it","Tell me about the weather tomorrow",

@@ -110,6 +110,60 @@ def receipts(data):
             yield stamp, message
 
 
+# Only closed sets, counts and durations. Never forward raw log lines or user content.
+_KIND = r"(?:empty|stop|resume_word|weak_resume|nonverbal|unclear|incidental|search|control_score|conversation_score)"
+_BOOL = r"(?:true|false)"
+_MS = r"[0-9]{1,8}"
+_PROOF = r"(?:PLAYER_CONTROL|PAUSED|RESUMED|UNVERIFIED|MENU|TRACK|OPTIONS|BOUNDARY|MOVED|STOPPED|INTERRUPTED)"
+_REASON = (r"(?:none|root|package|tree|protected|editable|child|empty|scope|deadline|settling|window|identity|expired|"
+           r"title|menu_changed|duration|animation|owner|receipt_only|focus|exception)")
+VOICE = re.compile("|".join((
+    r"session_started|local_player|mic_unavailable|voice_off|endpoint_drop|decode_failed|speaking|result=PLAYER_CONTROL",
+    rf"ready media={_BOOL} interrupt={_BOOL} speaking={_BOOL} paused={_BOOL}",
+    rf"decoded={_KIND} retry={_BOOL} pass=(?:PICKER|LANGUAGE|STATUS|PAUSED|SEARCH|NONE)(?: initial={_KIND})?"
+    rf" id={_MS} endpoint_ms={_MS} queue_ms={_MS} first_ms={_MS} fallback={_BOOL} retry_ms={_MS} ready_ms={_MS}",
+    rf"(?:expired_or_cancelled|queue_full|recovery_budget|ignored kind=brief) id={_MS}",
+    rf"ignored media={_BOOL} kind=(?:{_KIND}|resume_scope)",
+    r"ignored kind=(?:track_scope|echo|stale_owner|barge_gate|opposite_expired|resume_unverified)",
+    r"command=(?:PAUSE|RESUME|STOP|OFF|STATUS)|media=PlayerCommand",
+    rf"routed id={_MS} elapsed_ms={_MS}",
+    rf"player_end={_PROOF} effects=[0-9]{{1,3}} ms={_MS} reason={_REASON} retry={_REASON}",
+    rf"completed id={_MS} action_ms={_MS} total_ms={_MS} outcome=(?:{_PROOF}|superseded)",
+    r"player_ui=(?:SHOW|OPEN|LIST|CURRENT|SET|PICK|UP|DOWN|BACK|RETURN|PAUSE|RESUME)"
+    rf" sheet=(?:none|AUDIO|SUBS) overlay={_BOOL} hidden={_BOOL} transport={_BOOL}"
+    rf" rows=[0-9]{{1,3}} sources=[0-9]{{1,3}} selection=[0-9]{{1,3}} scroll={_BOOL}",
+)))
+
+
+def live_receipts(data):
+    for line in data.splitlines():
+        stamp, _, payload = line.lstrip().partition(" ")
+        tag, _, message = payload.partition(": ")
+        if (re.fullmatch(r"[0-9]+\.[0-9]+", stamp) and re.fullmatch(r"\s*[0-9]+\s+[0-9]+\s+I\s+QuestContinuous\s*", tag)
+                and VOICE.fullmatch(message.strip())):
+            yield stamp, message.strip()
+
+
+def observe_live(read, valid_owner, seconds=180):
+    # No scripted actions or automatic PASS. A wearer must confirm the actual result.
+    seen = set(read())
+    start = time.monotonic()
+    print("Ready for live Stremio voice. Observation only.", flush=True)
+    while time.monotonic() - start < seconds:
+        if not valid_owner():
+            raise device.Blocked("assistant-restarted")
+        for row in read():
+            if row in seen:
+                continue
+            seen.add(row)
+            print(json.dumps(dict(job="stremio-voice", elapsed_s=round(time.monotonic() - start, 1),
+                                  event=row[1])), flush=True)
+            if row[1] == "voice_off":
+                return 0
+        time.sleep(1)
+    return 0
+
+
 def observe(args):
     q = device.Quest(args.adb, args.serial)
     q.verify_candidate(args.version, args.sha256)
@@ -125,8 +179,10 @@ def observe(args):
     def read():
         data = q.call("shell", "logcat", "-d", "-v", "epoch", "--pid=" + pid,
                       "-s", "QuestContinuous:I", stage="check-events")
-        yield from receipts(data)
+        yield from (live_receipts(data) if args.job == "stremio-voice" else receipts(data))
 
+    if args.job == "stremio-voice":
+        return observe_live(read, lambda: owner() == pid)
     seen = set(read())
     print("Ready for " + JOBS[args.job][2], flush=True)
     start = time.monotonic()
@@ -159,7 +215,7 @@ def observe(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--job", required=True, choices=JOBS)
+    parser.add_argument("--job", required=True, choices=(*JOBS, 'stremio-voice'))
     for field in ("adb", "serial", "version", "sha256"):
         parser.add_argument("--" + field, required=True)
     try:

@@ -50,6 +50,31 @@ def stremio_summary(output):
     return result
 
 
+def flow_summary(output):
+    row = re.compile(r"FLOW mix=(clean|mixed) case=([0-9]|10) ms=([1-9][0-9]{0,4}) "
+                     r"match=(true|false) allowed=(true|false) recovered=(true|false)")
+    rows = {"clean": {}, "mixed": {}}
+    for line in output.splitlines():
+        if not line.strip().startswith("FLOW"):
+            continue
+        match = row.fullmatch(line.strip())
+        if not match:
+            raise RuntimeError("invalid-flow-measurement")
+        mix, case, ms, exact, allowed, recovered = match.groups()
+        if case in rows[mix]:
+            raise RuntimeError("duplicate-flow-measurement")
+        rows[mix][case] = dict(ms=int(ms), match=exact == "true", allowed=allowed == "true",
+                               recovered=recovered == "true")
+    result = {}
+    for mix, cases in rows.items():
+        if len(cases) != 11:
+            raise RuntimeError("incomplete-flow-measurement")
+        result[mix] = dict(cases=cases, count=len(cases),
+                           matched_allowed=sum(r["match"] and r["allowed"] for i, r in cases.items() if int(i) < 7),
+                           false_positives=sorted(int(i) for i, r in cases.items() if int(i) >= 7 and r["allowed"]))
+    return result
+
+
 def summary(output):
     rows = {}
     for line in output.splitlines():
@@ -97,6 +122,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     versions = p.add_mutually_exclusive_group()
     versions.add_argument("--stremio", action="store_true", help="Candidate-only synthetic player commands, clean and mixed.")
+    versions.add_argument("--stremio-flow", action="store_true", help="Candidate-only fixed command and rejection probes.")
     versions.add_argument("--media-base", action="store_true", help="Compare v0.12.60 with the candidate using each APK's driver.")
     versions.add_argument("--previous", action="store_true", help="Compare the v0.12.41 fast path against the new build using each APK's own driver.")
     p.add_argument("--profile", action="store_true", help="Measure fixed context windows on v0.12.35+.")
@@ -106,10 +132,11 @@ def main():
     p.add_argument("--candidate", type=Path, required=True)
     p.add_argument("--apk-sha256", required=True, help="Verified candidate CI SHA-256")
     a = p.parse_args()
-    if a.stremio and (a.profile or a.baseline is not None):
-        p.error("--stremio uses only the candidate.")
-    if not a.stremio and a.baseline is None:
-        p.error("--baseline is required without --stremio.")
+    candidate_only = a.stremio or a.stremio_flow
+    if candidate_only and (a.profile or a.baseline is not None):
+        p.error("Stremio probes use only the candidate.")
+    if not candidate_only and a.baseline is None:
+        p.error("--baseline is required outside Stremio probes.")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", a.serial):
         p.error("Use a USB serial.")
 
@@ -131,7 +158,7 @@ def main():
     digest_before = baseline_digest(a.previous, a.media_base)
     own_driver = a.previous or a.media_base
     apks = [(a.candidate, a.apk_sha256.lower())]
-    if not a.stremio:
+    if not candidate_only:
         apks.append((a.baseline, digest_before))
     for apk, digest in apks:
         if hashlib.sha256(apk.read_bytes()).hexdigest() != digest:
@@ -148,7 +175,7 @@ def main():
         if hashlib.sha256(files["model.bin"].read_bytes()).hexdigest() != MODEL:
             raise RuntimeError("model-mismatch")
         asset(a.candidate, "lib/arm64-v8a/libquestvoice.so", "libquestvoice.so")
-        if not a.stremio:
+        if not candidate_only:
             asset(a.baseline, "lib/arm64-v8a/libquestquiet.so", "old.so")
         asset(a.candidate, "lib/arm64-v8a/libquestquiet.so", "new.so")
         files["driver.apk"] = a.candidate
@@ -174,7 +201,9 @@ def main():
                 output = shell("CLASSPATH=" + WORK + "/" + driver, "app_process",
                                "-Djava.library.path=" + WORK, "/system/bin",
                                "dev.quest.assistant.SpeechTiming", mode, stage="measure-" + mode, timeout=240)
-                if mode == "stremio":
+                if mode == "stremio-flow":
+                    samples = flow_summary(output)
+                elif mode == "stremio":
                     samples = stremio_summary(output)
                 elif mode == "profile":
                     samples = [line.strip() for line in output.splitlines() if re.fullmatch(
@@ -186,8 +215,8 @@ def main():
                 shell("rm", placed[-1], stage="remove-test-library")
                 placed.pop()
                 return samples
-            if a.stremio:
-                print(json.dumps(measure("stremio", "new.so")))
+            if candidate_only:
+                print(json.dumps(measure("stremio-flow" if a.stremio_flow else "stremio", "new.so")))
                 return
             if a.profile:
                 profile = measure("profile", "new.so")

@@ -166,7 +166,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             " pass="+(pass?.name?:"NONE")+" initial="+ContinuousVoice.kind(value)+" id="+id+" endpoint_ms="+(queued-lastVoice)+" queue_ms="+(began-queued)+
                             " first_ms="+(first-began)+" fallback="+fallback+" retry_ms="+(android.os.SystemClock.elapsedRealtime()-first)+
                             " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
-                        val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer))answer else null
+                        val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer,stremioPicker))answer else null
                         if(brief&&safe==null)android.util.Log.i("QuestContinuous","ignored kind=brief id="+id)
                         ui.post{
                             if(!cancelled.get()){

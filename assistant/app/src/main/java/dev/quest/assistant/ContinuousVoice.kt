@@ -16,7 +16,33 @@ internal object ContinuousVoice {
                 c.audioAttributes.contentType!=android.media.AudioAttributes.CONTENT_TYPE_UNKNOWN
         }
     }
+    // A lower score is sufficient only for an explicit local player operation.
+    // Never elevate this transcript's general confidence or forward it to chat.
+    fun localPlayer(v:QuietTranscript?):MediaConversation.Step? {
+        if(v==null||v.confidence !in .45f..1f||v.noSpeech !in 0f..0.35f||
+            v.text.length !in 1..100||v.usableForControl())return null
+        val text=clean(v.text)
+        val step=MediaConversation.parse(text)?:return null
+        return when(step){
+            is MediaConversation.Control->step
+            is MediaConversation.Pick->step.takeIf{it.back&&it.index==null}
+            is PlayerCommand->when(step.op){
+                PlayerOp.SHOW,PlayerOp.LIST,PlayerOp.CURRENT,PlayerOp.RESUME,
+                PlayerOp.BACK,PlayerOp.UP,PlayerOp.DOWN->step
+                PlayerOp.OPEN->step.takeUnless{MediaRules.normalized(text) in
+                    setOf("audio","voice","voices","dub","soundtrack")}
+                PlayerOp.SET->language(v)
+                else->null
+            }
+            else->null
+        }
+    }
+    fun localScope(armed:PlaybackTarget?,current:PlaybackTarget?,answer:PlayerCommand?)=
+        armed?.packageName=="com.stremio.twod"&&armed.app==MediaApp.STREMIO&&armed==current&&answer==null
+
     fun accept(value: QuietTranscript?, media: Boolean, followUp: Boolean, previous: String, stremio:Boolean=false): Boolean {
+        if(stremio&&value!=null&&localPlayer(value)!=null)
+            return previous.isEmpty()||!VoiceTurnRouter.echo(value.text,previous)
         if (value == null || !value.usableForPrompt() || value.confidence !in 0f..1f || value.noSpeech !in 0f..1f) return false
         val words = MediaRules.normalized(value.text)
         if (words.isEmpty() || words.length > 500 || incidental.matches(words) && !(stremio && words=="subtitles" && value.usableForControl() && value.noSpeech<=.35f) ||
@@ -58,7 +84,12 @@ internal object ContinuousVoice {
     fun recoverStatus(first:QuietTranscript?,second:QuietTranscript?)=
         if(second!=null&&second.usableForControl()&&second.noSpeech<=.35f&&statusRequest(second))second else first
 
-    fun briefAllowed(v:QuietTranscript?,paused:Boolean):Boolean {
+    fun briefAllowed(v:QuietTranscript?,paused:Boolean,stremio:Boolean=false):Boolean {
+        if(stremio)when(val step=localPlayer(v)){
+            is MediaConversation.Control->return true
+            is PlayerCommand->return step.op in setOf(PlayerOp.SHOW,PlayerOp.OPEN,PlayerOp.RESUME)
+            else->Unit
+        }
         if(statusRequest(v))return true
         if(AbortWords.recognized(v)!=null)return true
         if(paused&&resumeMatch(v))return true
@@ -84,7 +115,8 @@ internal object ContinuousVoice {
     // An early weak match is only a candidate for a second, independent decode.
     // It must never become a command without confirmation by the local decoder.
     fun retainPreview(value:QuietTranscript?,paused:Boolean,stremio:Boolean,samples:Int)=
-        finishEarly(value,paused)||stremio&&samples in 32_000..64_000&&trackRetry(value)!=null
+        finishEarly(value,paused)||stremio&&samples in 32_000..64_000&&
+            (localPlayer(value)!=null||trackRetry(value)!=null)
 
     private fun language(v:QuietTranscript?):PlayerCommand?{
         if(v==null||v.confidence !in 0f..1f||v.noSpeech !in 0f..0.70f)return null
@@ -105,12 +137,11 @@ internal object ContinuousVoice {
     fun recoveryInScope(v:QuietTranscript,armed:PlaybackTarget?,current:PlaybackTarget?,
                         clarification:PlayerCommand?):Boolean {
         val wanted=v.recoveredTrack?:return false
-        return armed?.packageName=="com.stremio.twod"&&armed.app==MediaApp.STREMIO&&armed==current&&
-            clarification==null&&MediaConversation.parse(clean(v.text))==wanted
+        return localScope(armed,current,clarification)&&MediaConversation.parse(clean(v.text))==wanted
     }
     fun retryMode(first:QuietTranscript?,stremio:Boolean,samples:Int,paused:Boolean,brief:Boolean,statusBudget:Boolean):Retry?{
         if(stremio&&samples<=64_000){
-            if(clearPicker(first))return null
+            if(localPlayer(first)!=null||clearPicker(first))return null
             trackRetry(first)?.let{return it.takeUnless{brief&&it==Retry.LANGUAGE}}
         }
         return when{

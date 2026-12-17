@@ -10,6 +10,25 @@ spec.loader.exec_module(check)
 
 
 class VoiceLatencyTest(unittest.TestCase):
+    def test_stremio_flow_distinguishes_matching_gate_and_negatives(self):
+        rows = [f"FLOW mix={mix} case={i} ms=710 match=true allowed={str(i < 7).lower()} recovered=false"
+                for mix in ("clean", "mixed") for i in range(11)]
+        data = "\n".join(rows)
+        changed = data.replace("match=true", "match=false", 1).replace("recovered=false", "recovered=true", 1)
+        changed = changed.replace("allowed=false", "allowed=true", 1)
+        report = check.flow_summary("private\n" + changed)
+        self.assertEqual(report["clean"]["matched_allowed"], 6)
+        self.assertEqual(report["clean"]["false_positives"], [7])
+        self.assertTrue(report["clean"]["cases"]["0"]["recovered"])
+        self.assertEqual(report["mixed"]["matched_allowed"], 7)
+        self.assertEqual(report["mixed"]["false_positives"], [])
+        self.assertNotIn("private", str(report))
+        for invalid in ("\n".join(rows[1:]), data + "\n" + rows[0], data + "\nFLOW invalid",
+                        data.replace("case=10", "case=11"), data.replace("ms=710", "ms=0", 1),
+                        data.replace("recovered=false", "recovered=false transcript", 1)):
+            with self.assertRaises(RuntimeError):
+                check.flow_summary(invalid)
+
     def test_stremio_strict_synthetic_report(self):
         rows = [f"STREMIO mix={mix} case={i} mode={mode} ms=900 exact=true control=true"
                 for mix in ("clean", "mixed") for mode in ("fast", "full", "beam")
