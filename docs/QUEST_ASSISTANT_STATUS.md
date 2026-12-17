@@ -4,7 +4,27 @@ Updated 2026-12-17. Last application release: v0.11.0, code commit `6491515a77b7
 
 ## Local replay and live findings, 2026-12-17
 
-**v0.12.76 (98) in progress.** Following the wearer's request, lower the recognition cutoff from .80 to .45 for explicit local Stremio playback, track, Back and scrolling commands only. Keep .35 silence, echo rejection, current preauthorized window and Stop priority. A single exact match can now dispatch locally. General chat, approvals, new media requests and unrelated apps do not inherit that score. 62/62 local scenarios and 31 Python checks passed. Next run the signed candidate's synthetic `--stremio-flow` job on Quest. Check for false positives on negatives separately from command hits. Verify the in-place update before one brief live comparison.
+**v0.12.76 (98)** at `272f6e7daf841a0e1b3b151cb835d4a8fb8a1bd6`, [signed CI 49959738460](https://github.com/paras-depala/quest-capability-lab/actions/runs/49959738460), APK 17073935939 and reports 17073316799. SHA-256 `undefined`, persistent signer verified. QA-02 CI_PASS, 246 Android tests with no skips, native checks and ARM64 preflight, 0 lint errors and 94 existing warnings. 62/62 replay cases and 31/31 Python tests passed. No new service, dependency or OS permission.
+
+**VOICE-01/02 and SAFE-01.** At the wearer's request, reduced the single-pass recognition cutoff from .80 to .45 for explicit local Stremio playback, track menu, single-language, Back and scroll commands. The .35 silence limit, echo rejection, unchanged preauthorized Stremio window and Stop priority remain. No increased authority for chat, approvals, new media or other apps. Below the direct threshold a menu or language candidate may still be checked by the .75 recovery path. The lower threshold can make dialogue sound like an instruction. Monitor first attempts and unwanted actions separately.
+
+**QA-01 DEVICE_PASS for installation and startup.** Tested the signed artifact on Quest before installing directly over .74 using `install -r`. No draft, pending action or competing playback. Hash and version matched after installation, app data and accessibility retained. Fresh Permissions panel at 42%, local Voice Mode preference retained, background and session preauthorization off. Stremio closed. Synthetic benchmark directory cleaned up.
+
+**Quest synthetic speech check, .76.** 22 fixed cases through the native model and local scoring, no microphone or UI dispatch. Clean speech 7/7 correct and eligible. Mixed with competing dialogue at one eighth amplitude 4/7 correct and eligible. 0/8 negative clips accepted across both runs, including a negated request and unrelated dialogue. This sample cannot establish the false trigger rate during real playback.
+
+| Phrase | Clean | Mixed |
+| --- | --- | --- |
+| Audio tracks | 389 ms | no match |
+| Subtitles | 3990 ms | 2704 ms |
+| English subtitles | 391 ms | 393 ms |
+| Japanese subtitles | 398 ms | 395 ms |
+| Pause | 380 ms | no match |
+| Carry on | 389 ms | no match |
+| Open audio tracks | 388 ms | 2727 ms |
+
+All three mixed misses failed to match the intended action. Score reduction alone cannot recover those words. These times exclude microphone detection, player response and verification.
+
+**Live .76 pending fresh wearer consent.** The three-minute read-only observer finished without a voice session. Android still showed the Assistant panel, mic off, 41% battery, no Stremio process and no test audio. Next run the scoped live observer again. In Permissions the wearer can enable Voice Mode, background listening and media preauthorization then Continue. Play Overlord S1E1 by voice and try Open audio tracks, Back only if it opens, Japanese subtitles, English subtitles. Record microphone route, score gate, effect count, selected-state proof, wearer outcome and cleanup. Do not infer spoken or rendered success from the synthetic check. The independent long-list, verifiable language selection and other .73 hardware limits below remain open.
 
 **v0.12.75 (97), tested without installation** at `fc40b3bc687fb3b1a5c36cf9566b3a9d9d69492b`, [signed build 49958205221](https://github.com/paras-depala/quest-capability-lab/actions/runs/49958205221), APK 17072602992 and reports 17071334636. SHA-256 `d45124f3affe474adc8701b10aef4f364bed122a14d3789fc07f05c4a0c56752`, persistent signer verified. **QA-02 CI_PASS** with native agreement checks, ARM64 preflight, 245 Android tests without skips, lint 0 errors and 94 existing warnings. 59/59 local replay (0.76 s warm) and 30/30 Python tests including the host-only live observer. No new permission, model, dependency or service cost. No production release.
 
