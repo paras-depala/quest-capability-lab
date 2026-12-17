@@ -2,6 +2,14 @@
 
 Updated 2026-12-17. Latest installed candidate **v0.12.85 (107)** at `8df193e`. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Resumed Quest controls batch on v0.12.85, 2026-12-17
+
+**Verified on the headset.** Reconnected at 99% with one authorized Quest 3. Matched the installed APK to the v0.12.85 digest below. No active media, mic off, composer empty, keyboard hidden. Menu → Headset controls → Volume succeeded using the exact focused Android buttons and Tab/Enter in the two named dialogs. The reading matched 10/15 (67%), the speaker level was unchanged and the composer remained empty. Coordinate taps in the older test were unreliable. No cause was established for the earlier draft.
+
+**Shortcut results on v0.12.85.** All 15 requests returned matching acknowledgements. The headset confirmed the Settings and Files apps in front, hand tracking controls, the selected Media and Downloads tabs and the Wi-Fi, Bluetooth, display and storage headings. Android's default inspector still reported the Assistant behind Settings. A filter running on the headset restricted additional observations to fixed system labels, selection flags and geometry. Sound still showed Display & Brightness. Accessibility, battery saver, apps and notifications still showed Storage. A focus change to the Settings app alone would have missed all five failures.
+
+**Combined fix for v0.12.86 (108).** Direct exported Android Settings intents for the five misrouted pages reached the matching system activities in a controlled host probe. App management redirected to SpaActivity with “All apps” at the top. Keep the four working Horizon routes, general Settings, hands and Files. Require the same trusted package, export and permission checks. Fall back to explicit general guidance if a direct handler is missing. Candidate build and standalone device checks pending.
+
 ## Headset controls, 2026-12-17
 
 **v0.12.85 (107) installed** from `8df193e44733f5fe8f37e03978d7457dc2529ca2`. [CI run 50108638080](https://github.com/paras-depala/quest-capability-lab/actions/runs/50108638080) passed all 324 Android unit tests with 0 lint errors and 133 warnings. APK artifact `17143180618`, reports `17143640246`. Verified the persistent signer and previous APK before the in-place update. Installed SHA-256 matched `47febc2ba5058bae0cdc1f054388cd2c168c24ce14f9a3010d7642e732babadf`. Accessibility remained enabled.

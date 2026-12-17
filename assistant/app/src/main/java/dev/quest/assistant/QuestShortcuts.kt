@@ -39,7 +39,12 @@ internal object QuestShortcuts {
         fun settings() = meta(context, SETTINGS)
             ?: androidSettings(context, Settings.ACTION_SETTINGS)
         fun page(action: String, label: String): Pair<Intent, String>? {
-            androidSettings(context, action)?.let { return it to "Requested $label settings." }
+            val intent = if (QuestControl.needsAndroidSettings(target)) {
+                // Keep the system page in its own task so returning to Rosie restores her panel.
+                trusted(context, Intent(action).setPackage(ANDROID), ANDROID)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            } else androidSettings(context, action)
+            if (intent != null) return intent to "Requested $label settings."
             return settings()?.let { it to "Requested Quest settings. Look for $label." }
         }
         return when (target) {
@@ -52,10 +57,7 @@ internal object QuestShortcuts {
             Open.ACCESSIBILITY -> page(Settings.ACTION_ACCESSIBILITY_SETTINGS, "accessibility")
             Open.BATTERY -> page(Settings.ACTION_BATTERY_SAVER_SETTINGS, "battery saver")
             Open.APPS -> page(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS, "app")
-            // This headset exposes a general notifications shortcut through the Horizon relay.
-            Open.NOTIFICATIONS -> trusted(context, Intent("android.settings.NOTIFICATION_SETTINGS")
-                .setPackage(SHELL), SHELL)?.let { it to "Requested notification settings." }
-                ?: settings()?.let { it to "Requested Quest settings. Choose Notifications." }
+            Open.NOTIFICATIONS -> page("android.settings.NOTIFICATION_SETTINGS", "notification")
             Open.HANDS -> meta(context, SETTINGS, "/hands")?.let { it to "Requested hand tracking settings." }
             Open.FILES -> meta(context, FILES)?.let { it to "Requested Files." }
             Open.DOWNLOADS -> meta(context, FILES, "/downloads/")?.let { it to "Requested Downloads." }

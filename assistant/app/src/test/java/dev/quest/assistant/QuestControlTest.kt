@@ -73,6 +73,16 @@ class QuestControlTest {
         }
     }
 
+    @Test fun avoidRelayOnlyForTheFiveMisroutedSettings(){
+        val direct=setOf(QuestCommand.Open.SOUND,QuestCommand.Open.ACCESSIBILITY,
+            QuestCommand.Open.BATTERY,QuestCommand.Open.APPS,QuestCommand.Open.NOTIFICATIONS)
+        assertEquals(direct,QuestCommand.Open.entries.filter(QuestControl::needsAndroidSettings).toSet())
+        for(phrase in listOf("Open sound settings","Open accessibility settings","Open battery settings",
+            "Open app settings","Open notification settings")){
+            assertTrue(QuestControl.needsAndroidSettings(QuestCommand.parse(phrase) as QuestCommand.Open))
+        }
+    }
+
     @Test fun preserveInterruptAndMediaPaths(){
         for(text in listOf("Stop listening","Stop","Abort","Mute Rosie")){
             assertNotNull(AbortWords.command(text))
