@@ -257,13 +257,43 @@ class StremioControlsTest {
         assertEquals(MediaEvidence.UNVERIFIED,run("Current audio").evidence)
         assertNull(PlayerView(v.nodes.dropLast(1)+PlayerNode("Continue",3)).sheet)
     }
-    @Test fun homeObservationCannotTurnAnInputIntoAnAction(){
-        assertTrue(PlayerView.emptyBoardField(true,false,false,true,true))
-        assertFalse(PlayerView.emptyBoardField(false,false,false,true,true))
-        assertFalse(PlayerView.emptyBoardField(true,true,false,true,true))
-        assertFalse(PlayerView.emptyBoardField(true,false,true,true,true))
-        assertFalse(PlayerView.emptyBoardField(true,false,false,false,true))
-        assertFalse(PlayerView.emptyBoardField(true,false,false,true,false))
+    @Test fun boardProofNeedsNavigationAndNeverSelectsTextInput(){
+        val anchors=listOf("discover","library","home","settings")
+        assertTrue(PlayerView.board(anchors))
+        assertFalse(PlayerView.board(anchors.drop(1)))
+        assertFalse(PlayerView.board(anchors+"playback speed"))
+        val home=PlayerPlan(PlayerCommand(PlayerOp.HOME),true,true)
+        assertEquals(PlayerEffect.Destination,home.advance(video(1),0))
+        assertTrue(home.readingDestination)
+        assertEquals(PlayerEffect.Wait,home.advance(PlayerView(listOf(PlayerNode(editable=true))),500))
+        val after=PlayerView(anchors.map{PlayerNode(it)})
+        assertEquals(MediaEvidence.MENU,(home.advance(after,1200) as PlayerEffect.End).evidence)
+        assertEquals(PlayerEffect.Wait,home.advance(video(2),1500))
+    }
+    @Test fun explicitDisabledPickerAndNoAccidentalToggle(){
+        val v=PlayerView(listOf(PlayerNode(),PlayerNode("Subtitles",0),PlayerNode(parent=0),
+            PlayerNode("Japanese",2,true),PlayerNode("Subtitles disabled",0),PlayerNode("No track selected",0)))
+        assertEquals(TrackKind.SUBS,v.sheet)
+        assertTrue(v.disabled)
+        val off=PlayerPlan(requireNotNull(command("Turn subtitles off")),true,true)
+        assertEquals(MediaEvidence.TRACK,(off.advance(v,0) as PlayerEffect.End).evidence)
+        val check=PlayerPlan(requireNotNull(command("French subtitles")).copy(testPrior="en"),true,true)
+        assertEquals(MediaEvidence.UNVERIFIED,(check.advance(v,0) as PlayerEffect.End).evidence)
+    }
+    @Test fun orderedEpisodePagesExcludeNestedSeasons(){
+        fun page(first:Int,title:String="Fixture")=PlayerView(listOf(PlayerNode("Fixture"),
+            PlayerNode(up=true,down=true,width=500,height=725),
+            PlayerNode(parent=1,down=true,width=500,height=83),PlayerNode("Season 1",2,true,width=100),
+            PlayerNode("$first. Story",1,true,width=500),PlayerNode("${first+1}. Story",1,true,width=500)),title)
+        assertEquals(1,page(1).scroll)
+        assertNull(page(1,"Other").scroll)
+        val p=PlayerPlan(PlayerCommand(PlayerOp.DOWN,episodeTitle="Fixture"),false,true)
+        assertEquals(PlayerEffect.Scroll(1,true),p.advance(page(1),0))
+        assertEquals(PlayerEffect.Wait,p.advance(page(1),400))
+        assertEquals(MediaEvidence.MOVED,(p.advance(page(3),1100) as PlayerEffect.End).evidence)
+        val up=PlayerPlan(PlayerCommand(PlayerOp.UP,episodeTitle="Fixture"),false,true)
+        assertEquals(PlayerEffect.Scroll(1,false),up.advance(page(3),0))
+        assertEquals(MediaEvidence.UNVERIFIED,(up.advance(page(5),500) as PlayerEffect.End).evidence)
     }
     @Test fun proofRequiresDirectionAndStableIdentity(){
         val a=listOf("en","ja","it")

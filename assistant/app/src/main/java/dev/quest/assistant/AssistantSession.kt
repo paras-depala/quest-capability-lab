@@ -130,6 +130,8 @@ internal object AssistantSession {
         playbackQuestion=null
         movieFollowUp=null
         recentStream=null
+        episodePage=null
+        previousSubtitle=null
         lastYouTubeAt=-1L
         activeThread=id
         history=threads.optJSONObject(id)?.optJSONArray("messages") ?: JSONArray()
@@ -637,8 +639,15 @@ internal object AssistantSession {
     private fun streamFor(target:PlaybackTarget)=recentStream?.takeIf{
         it.player==MediaNavigation.parentPlayer(target)&&it.epoch==nativePermissionEpoch&&it.thread==activeThread&&it.revision==StremioImport.revision
     }
-    fun checkPlayerBound(target:PlaybackTarget)=playerCheckAvailable()&&
-        target.packageName=="com.stremio.twod"&&streamFor(target)!=null
+    private data class EpisodePage(val window:PlaybackTarget,val stream:RecentStream,val until:Long)
+    private var episodePage:EpisodePage?=null
+    private fun episodePageFor(target:PlaybackTarget)=episodePage?.takeIf{
+        it.window==target&&it.stream.epoch==nativePermissionEpoch&&it.stream.thread==activeThread&&
+        it.stream.revision==StremioImport.revision&&android.os.SystemClock.elapsedRealtime()<it.until
+    }
+    fun checkPlayerBound(target:PlaybackTarget,episodeList:Boolean=false)=playerCheckAvailable()&&
+        target.packageName=="com.stremio.twod"&&
+        (if(episodeList)episodePageFor(target)!=null else streamFor(target)!=null)
     private fun playerIdentity(target:PlaybackTarget)=streamFor(target)?.destination?.let{PlayerIdentity(it.series,it.episode)}
     private var playerQuestion:PlayerQuestion?=null
     private class PlayerQuestion(val target:PlaybackTarget,val op:Long,val thread:String,val epoch:Long,
@@ -671,7 +680,9 @@ internal object AssistantSession {
         val last=streamFor(target)
         val current=playerQuestion?.takeIf{it.op==operation&&it.target==target&&it.epoch==nativePermissionEpoch&&
             it.thread==activeThread&&it.serial==replySerial&&SystemClock.elapsedRealtime()<it.until}
-        val next=if(command.op==PlayerOp.PICK&&command.index!=null){
+        val next=if(command.op in setOf(PlayerOp.UP,PlayerOp.DOWN,PlayerOp.TOP,PlayerOp.BOTTOM)){
+            command.copy(episodeTitle=episodePageFor(target)?.stream?.destination?.series?.title)
+        }else if(command.op==PlayerOp.PICK&&command.index!=null){
             command.copy(choices=current?.choices.orEmpty())
         }else if(command.kind==null&&command.track?.code=="on"){
             if(current?.kind!=TrackKind.SUBS){reportLocalReply("Which subtitles should I enable?");return}
@@ -698,6 +709,10 @@ internal object AssistantSession {
             }
             if(result.subtitle!=null&&last!=null)previousSubtitle=last to result.subtitle
             if(result.evidence==MediaEvidence.MENU&&next.op in setOf(PlayerOp.HOME,PlayerOp.EPISODES)){
+                episodePage=if(next.op==PlayerOp.EPISODES&&last!=null)
+                    MediaNavigation.playbackTarget()?.takeIf{it.packageName==target.packageName}?.let{
+                        EpisodePage(it,last,android.os.SystemClock.elapsedRealtime()+120_000L)
+                    } else null
                 pausedPlayer=null;recentStream=null;previousSubtitle=null
             }
             val silent=!result.menuPaused&&result.evidence in setOf(MediaEvidence.MENU,MediaEvidence.MOVED,MediaEvidence.TRACK)
@@ -1128,6 +1143,7 @@ internal object AssistantSession {
         val persona=mode
         mediaRevision++
         playerQuestion=null
+        episodePage=null
         if(request.app==MediaApp.STREMIO&&request.seekSeconds==null&&request.recovery==null){
             recentStream=null
             previousSubtitle=null
@@ -1386,6 +1402,7 @@ internal object AssistantSession {
     fun cancel(){
         ContinuousChecks.stop()
         playerQuestion=null
+        episodePage=null
         pausedPlayer=null
         resumeUntil=0L
         playbackQuestion=null

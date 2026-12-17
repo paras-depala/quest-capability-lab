@@ -29,6 +29,10 @@ internal object ContinuousChecks {
         "Back to the video" to MediaEvidence.MENU,
         "Show the controls" to MediaEvidence.MENU,
         "Main menu" to MediaEvidence.MENU)
+    private val episodeSequence=playerSequence.dropLast(1)+listOf(
+        "Back to the episode list" to MediaEvidence.MENU,
+        "Scroll down" to MediaEvidence.MOVED,
+        "Scroll up" to MediaEvidence.MOVED)
     private val restoreSequence=listOf(
         "Play Breaking Bad season one episode one on Stremio 2D" to MediaEvidence.PLAYER_CONTROL,
         "Subtitles" to MediaEvidence.MENU,
@@ -43,7 +47,7 @@ internal object ContinuousChecks {
         "Show the controls" to MediaEvidence.MENU)
     private val replacementSequence=listOf(playerSequence.first(),
         "It's buffering" to MediaEvidence.PLAYER_CONTROL)+restoreSequence.drop(1)
-    private val Job.steps get()=if(replacement)replacementSequence else if(restore)restoreSequence else playerSequence
+    private val Job.steps get()=if(alternate)episodeSequence else if(replacement)replacementSequence else if(restore)restoreSequence else playerSequence
     private val contextSequence=listOf(
         "Search YouTube for Chinese dragons" to MediaEvidence.MATCHING_RESULTS,
         "Play the first video" to MediaEvidence.PLAYER_CONTROL,
@@ -117,7 +121,7 @@ internal object ContinuousChecks {
         record(j,"running")
         if(j.player&&j.index>0){
             val current=MediaNavigation.playbackTarget()?:return end(j,"lost_focus")
-            if(!session.checkPlayerBound(current))return end(j,"changed")
+            if(!session.checkPlayerBound(current,j.alternate&&j.index>=14))return end(j,"changed")
             val step=MediaConversation.parse(text)?:return end(j,"unrecognized")
             val prior=if(j.restore)when(j.restoreIndex){5,6->"en";7->"fr";8->"off";else->null} else null
             val bound=if(prior!=null)(step as? PlayerCommand)?.copy(testPrior=prior)
@@ -171,7 +175,7 @@ internal object ContinuousChecks {
             if(!valid(j)||session.busy||session.operationToken()!=token||session.replySerial!=j.serial+1||
                 MediaNavigation.playbackTarget()!=target){end(j,"changed");return@postDelayed}
             while(++j.index<next)record(j,"skipped")
-            val text=if(j.alternate&&j.index==playerSequence.lastIndex)"Back to the episode list" else if(j.player)j.steps[j.index].first else if(j.context)contextSequence[j.index].first else if(j.flow)sequence[j.index].first else if(j.app==MediaApp.YOUTUBE) {
+            val text=if(j.player)j.steps[j.index].first else if(j.context)contextSequence[j.index].first else if(j.flow)sequence[j.index].first else if(j.app==MediaApp.YOUTUBE) {
                 when(j.index){1->"Go back and search for Markiplier";2->"Select the first video";4->"Resume";else->"Pause"}
             }else if(j.index==1)"It's buffering" else "Play the next episode"
             dispatch(j,text)

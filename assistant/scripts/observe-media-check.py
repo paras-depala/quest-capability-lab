@@ -18,7 +18,7 @@ JOBS = {
     "stremio-alternate": ("ALTERNATE", 12, "Check alternate subtitles"),
     "stremio-restore": ("RESTORE", 11, "Check subtitle restore"),
     "stremio-film": ("FILM", 14, "Check movie menus"),
-    "stremio-tracks": ("TRACKS", 14, "Check Overlord menus"),
+    "stremio-tracks": ("TRACKS", 16, "Check Overlord menus"),
     "stremio": ("STREMIO", 3, "Check stream recovery"),
 }
 PLAYER_PROOFS = ("PLAYER_CONTROL", "PAUSED", "RESUMED", "MENU", "MENU", "OPTIONS", "MENU",
@@ -26,12 +26,15 @@ PLAYER_PROOFS = ("PLAYER_CONTROL", "PAUSED", "RESUMED", "MENU", "MENU", "OPTIONS
 RESTORE_PROOFS = ("PLAYER_CONTROL", "MENU", "OPTIONS", "MOVED", "MOVED", "OPTIONS",
                   "TRACK", "TRACK", "TRACK", "MENU", "MENU")
 def expected_proofs(app):
+    if app == "TRACKS":
+        return PLAYER_PROOFS + ("MOVED", "MOVED")
     if app == "ALTERNATE":
         return ("PLAYER_CONTROL",) + RESTORE_PROOFS
     return RESTORE_PROOFS if app == "RESTORE" else PLAYER_PROOFS
 
 
-EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT|PLAYER|TRACKS|FILM|RESTORE|ALTERNATE) step=([1-9]|1[0-4]) "
+EVENT = re.compile(r"check (?=TRACKS |[A-Z]+ step=(?:[1-9]|1[0-4]) )"
+                   r"(YOUTUBE|STREMIO|CONTEXT|PLAYER|TRACKS|FILM|RESTORE|ALTERNATE) step=([1-9]|1[0-6]) "
                    r"(running|observed|stopped|expired|changed|unverified|unavailable|no_background|lost_focus|unrecognized|limited|skipped|partial)"
                    r"(?: attempt=([0-9]{1,19}) evidence=(UNVERIFIED|STOPPED|INTERRUPTED|PLAYER_CONTROL|"
                    r"PAUSED|RESUMED|MENU|OPTIONS|MOVED|BOUNDARY|TRACK))?")

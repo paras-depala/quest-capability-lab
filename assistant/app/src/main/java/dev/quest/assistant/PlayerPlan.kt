@@ -89,7 +89,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(op==PlayerOp.HOME||op==PlayerOp.EPISODES){
             if(sent){
                 val names=v.labels.map(MediaRules::normalized)
-                val ok=if(op==PlayerOp.HOME)names.containsAll(listOf("discover","library"))&&names.any{it=="home"||it=="board"}
+                val ok=if(op==PlayerOp.HOME)PlayerView.board(names)
                 else series!=null&&MediaRules.normalized(series.title) in names&&names.any{it=="episodes"||it.startsWith("season ")}
                 return if(ok&&!v.overlay&&v.sheet==null)end("Stremio destination verified.",MediaEvidence.MENU) else waitMore()
             }
@@ -190,7 +190,12 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         val before=page
         if(before!=null){
             if(v.viewport==before)return waitMore()
-            if(!PlayerView.moved(before,v.viewport,pageDown)&&!(fromEdge&&if(pageDown)n.up else n.down))
+            val progress=if(request.episodeTitle!=null){
+                val old=before.firstOrNull()?.toIntOrNull()
+                val new=v.episodeNumbers?.firstOrNull()
+                old!=null&&new!=null&&if(pageDown)new>old else new<old
+            }else PlayerView.moved(before,v.viewport,pageDown)||(fromEdge&&if(pageDown)n.up else n.down)
+            if(!progress)
                 return end("I couldn't confirm scroll direction.")
             page=null
             if(scan)return tracks(v)

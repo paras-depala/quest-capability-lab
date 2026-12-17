@@ -37,18 +37,17 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
         val root=service.getRootInActiveWindow(0)?:return null
         if(root.packageName?.toString()!=pkg){failure="package";return null}
         failure="tree"
+        val boardReceipt=plan.readingDestination&&request.op==PlayerOp.HOME
         val refs=mutableListOf<Node>()
         val tree=mutableListOf<PlayerNode>()
+        var visited=0
         fun visit(n:Node,p:Int,depth:Int):Boolean{
-            if(depth>22||tree.size>=350||n.childCount>80||n.packageName?.toString()!=pkg)return false
+            if(depth>22||++visited>350||n.childCount>80||n.packageName?.toString()!=pkg)return false
             if(n.isPassword){failure="protected";return false}
             if(n.isEditable){
-                // Board has an empty search field. Never traverse or act on the field,
-                // and only omit it in the terminal, observation-only destination phase.
-                if(plan.readingDestination&&request.op==PlayerOp.HOME&&
-                    n.className?.toString()=="android.widget.EditText"&&
-                    PlayerView.emptyBoardField(true,n.isPassword,n.isFocused,
-                        n.isShowingHintText||n.text.isNullOrBlank(),n.childCount==0))return true
+                // After the one Home dispatch, count only navigation anchors outside
+                // the search field. Never read its value, children or action handles.
+                if(boardReceipt&&n.className?.toString()=="android.widget.EditText")return true
                 failure="editable";return false
             }
             if(!n.isVisibleToUser)return true
@@ -59,10 +58,17 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
                 val interactive=n.isClickable||n.isFocusable||n.isLongClickable||n.isScrollable||
                     tree.getOrNull(p)?.click==true||n.childCount!=0||n.className?.toString()!="android.widget.TextView"
                 if(labels.size!=1||MediaRules.unsafe("",id)||!PlayerView.inertDescription(text,
-                        plan.readingDestination&&request.op==PlayerOp.EPISODES,interactive)){
+                        plan.readingDestination&&request.op==PlayerOp.EPISODES||request.episodeTitle!=null,interactive)){
                     failure="protected";return false
                 }
                 text=""
+            }
+            if(boardReceipt){
+                val key=MediaRules.normalized(text)
+                if(key in setOf("home","board","library","discover","settings","addons","continue watching","playback speed"))
+                    tree.add(PlayerNode(text=key))
+                for(i in 0 until n.childCount)if(!visit(n.getChild(i,0)?:return false,-1,depth+1))return false
+                return true
             }
             val bounds=Rect().also{n.getBoundsInScreen(it)}
             val actions=n.actionList.map{it.id}
@@ -84,9 +90,10 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
             return true
         }
         if(!visit(root,-1,0))return null
+        if(boardReceipt&&tree.isEmpty())tree.add(PlayerNode())
         if(tree.isEmpty()){failure="empty";return null}
         failure="none"
-        return Snapshot(root.windowId,PlayerView(tree),refs)
+        return Snapshot(root.windowId,PlayerView(tree,request.episodeTitle),refs)
     }
     fun start(){ui.post(tick)}
     fun cancel(reason:String,e:MediaEvidence){
@@ -173,6 +180,7 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
             if(enteredWithAudio&&v.sheet!=null&&!audio)observedMenuPause=true
             val action=plan.advance(v,now,audio)
             if(v.overlay&&plan.expectedSheet!=null&&action is PlayerEffect.Click)enteredWithAudio=audio
+            if(s.refs.isEmpty()&&action !is PlayerEffect.End&&action!=PlayerEffect.Wait)return lost("receipt_only")
             if(action==PlayerEffect.Wait){ui.postDelayed(tick,200L);return}
             if(!valid()||SystemClock.elapsedRealtime()>=deadline)return lost("expired")
             if(service.activePlaybackTarget()!=target.copy(windowId=window))return lost("focus")

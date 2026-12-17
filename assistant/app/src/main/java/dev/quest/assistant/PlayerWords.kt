@@ -6,7 +6,7 @@ internal enum class TrackKind(val title:String){AUDIO("Audio tracks"),SUBS("Subt
 internal enum class PlayerOp {SHOW,OPEN,LIST,CURRENT,SET,ASK,PICK,UP,DOWN,TOP,BOTTOM,PREV,NEXT,BACK,RETURN,HOME,EPISODES,OPTIONS,PAUSE,RESUME}
 internal data class PlayerCommand(val op:PlayerOp,val kind:TrackKind?=null,val track:TrackSpec?=null,
     val other:TrackSpec?=null,val index:Int?=null,val choices:List<TrackSpec> = emptyList(),
-    val testPrior:String?=null):MediaConversation.Step
+    val testPrior:String?=null,val episodeTitle:String?=null):MediaConversation.Step
 
 internal data class TrackSpec(val code:String,val variant:String=""){
     val label get()=when(code){

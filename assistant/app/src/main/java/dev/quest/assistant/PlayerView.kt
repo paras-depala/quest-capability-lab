@@ -9,7 +9,7 @@ internal data class TrackRow(val owner:Int,val text:String,val selected:Boolean,
     val spec=TrackSpec.read(text)
 }
 
-internal class PlayerView(val nodes:List<PlayerNode>){
+internal class PlayerView(val nodes:List<PlayerNode>,episodeTitle:String?=null){
     val labels=nodes.map{it.text}.filter{it.isNotBlank()}
     private val keys=nodes.map{MediaRules.normalized(it.text)}
     private val children=nodes.indices.groupBy{nodes[it].parent}
@@ -37,6 +37,12 @@ internal class PlayerView(val nodes:List<PlayerNode>){
         if(header<0||keys[header]!="subtitles"||owner(header)!=null)return false
         val root=nodes[header].parent
         val group=children[root]?:return false
+        if(root>=0&&group.size==4&&group.first()==header&&keys[group[2]]=="subtitles disabled"&&
+            keys[group[3]].matches(Regex("no (?:subtitle )?track selected"))&&
+            !nodes[group[2]].click&&!nodes[group[3]].click){
+            val rows=keys.indices.filter{keys[it].isNotEmpty()&&group[1] in ancestors(it)}
+            return rows.isNotEmpty()&&rows.all{owner(it)!=null&&TrackSpec.read(keys[it])!=null}
+        }
         if(root<0||group.size!=9||group.first()!=header||group.takeLast(6).any{
             !nodes[it].click||keys[it].isNotEmpty()||it in children
         })return false
@@ -96,10 +102,26 @@ internal class PlayerView(val nodes:List<PlayerNode>){
     fun activeSource(version215:Boolean)=sources.singleOrNull()?.takeIf{
         version215&&!multipleSources&&delay&&!disabled&&it.owner !in languages.map{r->r.owner}
     }
-    val scroll=langColumn?:columns.singleOrNull()?.takeIf{
+    // The full-width, numbered episode rows are direct children of the vertical
+    // container. Season tabs are a separate horizontal list inside it.
+    private val episodePages=if(episodeTitle==null||modal||overlay||
+        MediaRules.normalized(episodeTitle) !in keys)emptyMap() else columns.mapNotNull{column->
+        val n=nodes[column]
+        if(n.width<=0||n.height<=0)return@mapNotNull null
+        val numbers=children[column].orEmpty().filter{row->
+            nodes[row].click&&nodes[row].width>=n.width*0.7f
+        }.mapNotNull{row->
+            nodes.indices.filter{row in ancestors(it)}.mapNotNull{
+                Regex("""^(\d{1,4})\.\s+""").find(nodes[it].text)?.groupValues?.get(1)?.toIntOrNull()
+            }.distinct().singleOrNull()
+        }
+        if(numbers.size>=2&&numbers.zipWithNext().all{(a,b)->a<b})column to numbers else null
+    }.toMap()
+    val episodeNumbers=episodePages.values.singleOrNull()
+    val scroll=if(episodeTitle!=null)episodePages.keys.singleOrNull() else langColumn?:columns.singleOrNull()?.takeIf{
         sheet!=null||keys.any{key->key in setOf("episodes","streams","select stream","select a stream")}
     }
-    val viewport=scroll?.let{c->keys.indices.filter{keys[it].isNotEmpty()&&c in ancestors(it)}.map{keys[it]}}.orEmpty()
+    val viewport=episodeNumbers?.map{it.toString()}?:scroll?.let{c->keys.indices.filter{keys[it].isNotEmpty()&&c in ancestors(it)}.map{keys[it]}}.orEmpty()
     val listPage=!modal&&!overlay&&scroll!=null
     val title=if(!overlay)null else keys.firstOrNull{it.contains(Regex("""\b(?:s\d+ ?e\d+|\d+x\d+|season \d+ episode \d+)\b"""))}
     fun matches(identity:PlayerIdentity):Boolean {
@@ -137,9 +159,10 @@ internal class PlayerView(val nodes:List<PlayerNode>){
         return if(nodes[pair[0]].width.toFloat()/nodes[pair[1]].width in 1.85f..2.15f)pair[0] to null else null
     }
     companion object{
-        fun emptyBoardField(readingBoard:Boolean,password:Boolean,focused:Boolean,empty:Boolean,leaf:Boolean)=
-            readingBoard&&!password&&!focused&&empty&&leaf
-        // Only for the read-only observation after an explicit episode exit.
+        fun board(keys:List<String>)=keys.containsAll(listOf("discover","library"))&&
+            keys.any{it=="home"||it=="board"}&&keys.any{it=="settings"||it=="addons"||it=="continue watching"}&&
+            "playback speed" !in keys
+        // Only for the episode destination and its bound list, never for a row action.
         fun inertDescription(label:String,readingEpisodes:Boolean,interactive:Boolean):Boolean =
             readingEpisodes&&!interactive&&label.length>80&&
                 Regex("""(?i)\bregister\b""").containsMatchIn(label)&&
