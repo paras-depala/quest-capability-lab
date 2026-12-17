@@ -167,7 +167,8 @@ internal object NativeAgent {
     private val validId=Regex("^[A-Za-z0-9_.-]{1,64}$")
     // Android's JSONObject can silently replace duplicate keys. The only permitted
     // argument is a plain, lower-case page ID in a single-field JSON object.
-    private val settingsArgument=Regex("""\s*\{\s*"page"\s*:\s*"([a-z]+)"\s*}\s*""")
+    // Keep settings parsing isolated from initialization of every other tool.
+    private val settingsArgument by lazy { Regex("""\s*\{\s*"page"\s*:\s*"([a-z]+)"\s*\}\s*""") }
     private fun settingsPage(item:JSONObject):String? {
         val id=item.opt("call_id") as? String?:return null
         if(!validId.matches(id)||DeviceTools.completedName(item)!=QuestSettingsTool.NAME)return null

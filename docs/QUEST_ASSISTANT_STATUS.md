@@ -2,13 +2,19 @@
 
 Updated 2026-12-17. Latest installed candidate **v0.12.87 (109)** at `44f9b01`. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Android parser correction in v0.12.89, 2026-12-17
+
+**Do not use v0.12.88 for normal chat.** During the first real indirect navigation test, the Android regular expression engine rejected a literal closing brace in `NativeAgent.kt` line 170, causing an initializer failure. Sound reappeared when the app exited. There was no Notifications dispatch for this turn. The PC JVM had accepted the same pattern. The new build escapes both braces and initializes this parser separately on first settings use. A host test now checks fixed raw Kotlin patterns with Windows ICU. Next install the corrected signed candidate in place and verify the indirect request through the included plan, with both fresh reply and Android destination evidence.
+
 ## Voice routing and Wi-Fi to Sound on v0.12.88, 2026-12-17
 
 **Wearer test on v0.12.87.** Android opened Wi-Fi and the background microphone stayed active. Four turns were dropped by the recognition score gate. No Android Sound or Notifications launch was observed after Wi-Fi. The wearer saw a correct transcription rejected. These events do not identify which words were in each turn. Voice Mode ended. No raw speech or chat was retained as diagnostic evidence.
 
-**Candidate in testing.** Complete local Quest commands now use the same decision in the panel, background and first decode, including low scores. Speech presence, Stop, echo, approvals, access and active-session checks remain. Flexible settings and volume wording use the local parser. Indirect settings navigation can offer one fixed system page to the existing ChatGPT plan. Only the current prompt is supplied. The local receipt describes a launch request. No additional permissions, dependencies, billing or changes to the 45% Stremio control rule.
+**Implementation.** Complete local Quest commands now use the same decision in the panel, background and first decode, including low scores. Speech presence, Stop, echo, approvals, access and active-session checks remain. Flexible settings and volume wording use the local parser. Indirect settings navigation can offer one fixed system page to the existing ChatGPT plan. Only the current prompt is supplied. The local receipt describes a launch request. No additional permissions, dependencies, billing or changes to the 45% Stremio control rule.
 
-**Offline evidence.** Replay 176/176, host tests 95/95, local Kotlin checks for headset commands, settings and current-turn tool validation. Next run the signed build, verify the installed digest and run `route-checks --wifi-sound --reserve 5`. The fixed debug check sends a typed request and requires independent Wi-Fi heading evidence before the background Sound request. Keep the microphone off. Live wearer speech after the change remains unverified.
+**Offline evidence.** Replay 176/176, host tests 95/95, local Kotlin checks for headset commands, settings and current-turn tool validation. [Build 50152951329](https://github.com/paras-depala/quest-capability-lab/actions/runs/50152951329) for `97ba3cc` passed 336 tests, lint with zero errors, packaging and signature verification. Installed in place and verified the SHA-256.
+
+**Device evidence.** The fixed debug job `route-checks --wifi-sound --reserve 5` verified a Wi-Fi heading twice and then independently observed the Android Sound activity twice after Rosie parsed “Open sounds settings” in the background. The normal composer separately opened Notifications and Sound from natural variants. All three had the matching local receipt. Live speech after the change remains unverified. The separate ChatGPT path failed as documented above.
 
 ## Quest controls verification on v0.12.87, 2026-12-17
 

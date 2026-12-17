@@ -13,21 +13,24 @@ A standalone assistant for Quest 3 and Quest 3S. The Android package is `dev.que
 
 ## Control your Quest
 
-Choose **Menu → Headset controls** for buttons, type a request or say it after **Start Rosie**. These requests run on the headset. They use no model calls or extra credits.
+Choose **Menu → Headset controls** for buttons, type a request or say it after **Start Rosie**. The examples below run locally. You can use your own words. Rosie accepts a complete, recognized headset command even when the speech model gives it a low score. She still checks for silence, her own voice, Stop and any access restrictions.
 
 | Try saying | What Rosie does |
 | --- | --- |
 | “How much battery is left?” “Is it charging?” “How much space is left?” | Checks the current level, charging state or available storage. |
 | “Am I online?” “Is Wi-Fi on?” “Where is my audio going?” | Checks Android’s connection status or media output. Network and device names stay private. |
-| “Turn it down.” “Set volume to forty percent.” “Turn it up by ten percent.” | Adjusts media by one step, to a level or by percentage points. Rosie reads back the nearest level the headset reached. |
+| “Turn it down.” “Turn it back up.” “Set volume to forty percent.” “Turn it up by ten percent.” | Adjusts media by one step, to a level or by percentage points. Rosie reads back the nearest level the headset reached. |
 | “Mute the sound.” “Unmute.” | Mutes or restores media. Muting can silence replies too. Use “Stop listening” to turn off the microphone. |
 | “What’s my brightness?” “Dim the screen.” “Set brightness to 40%.” | Reads manual brightness. Changing it requires an authorized connection in **Menu → Device control**, as for window sizing. The range is 5–100%. |
 | “Open Quest settings.” “Open Bluetooth.” “Open display settings.” “Show my downloads.” | Requests the system page. Quest may show general settings. Pairing and protected switches stay in your hands. “Open settings” alone refers to Rosie. |
+| “Take me to the audio controls.” “Where can I adjust the volume?” “Switch from Wi-Fi to sound.” | Requests the headset Sound page. “Open sounds settings” works too. Use “audio tracks” to change the language in a player. |
 | “Recenter my view.” “Turn on passthrough.” “Restart the Quest.” | Gives short instructions for Navigator or the headset button. |
+
+More indirect requests like “Could you bring me to the bit where I manage my alerts?” can use the connected ChatGPT plan. For this route Rosie sends the current request alone and offers just one relevant settings page. ChatGPT can request that page once. It cannot use this tool to toggle a setting, change permissions or run other actions. Unsupported or ambiguous wording can still need clarification.
 
 Ask for one change at a time. **Custom access** restrictions apply. Volume, battery, storage and network status work without a developer connection.
 
-The optional developer checks share `--adb`, `--serial`, `--version` and `--sha256`. Begin in the Assistant panel with an empty message box, keyboard hidden and mic off. Run the menu job first. The other checks use normal typed requests. An existing draft, unexpected window or other playback stops the test. Jobs leave the panel open for inspection.
+The optional developer checks share `--adb`, `--serial`, `--version` and `--sha256`. Begin in the Assistant panel with an empty message box, keyboard hidden and mic off. Run the menu job when checking button navigation. The other jobs use typed requests, including a fixed debug command for the Wi-Fi transition. An existing draft, unexpected window or other playback stops the test. Jobs leave the panel open for inspection.
 
 | Script in `assistant/scripts` | Scope |
 | --- | --- |
@@ -36,6 +39,9 @@ The optional developer checks share `--adb`, `--serial`, `--version` and `--sha2
 | `check-quest-controls.py --job audio-checks` | One step lower by percentage and back, then mute and unmute. Requires idle built-in speakers and an unchanged saved speaker level. Check the restoration result even if a reply failed. |
 | `check-quest-status.py --job status-checks` | Ten readouts and guidance replies, including comparison with Android's independently observed state. |
 | `check-quest-routes.py --job route-checks --group all --reserve 5 --verify-pages` | Test the shortcuts, stopping at the battery reserve. Add `--include-files` for Files, Downloads and Media. Use `--group direct` for Sound, Accessibility, Battery Saver, Apps and Notifications only. `--group revisit` covers the same five pages and returns to Sound and Notifications to catch a previous page staying on top. |
+| `check-quest-routes.py --job route-checks --wifi-sound --reserve 5` | Verify a transition from Wi-Fi to Sound without reopening Rosie between requests. Requires an approved debug build and the existing media accessibility service. |
+
+The transition check sends `/check-wifi-sound` into an idle, focused debug panel. Only after seeing the Wi-Fi heading twice in the same system window does the named PC job signal the app with an empty file in its private cache. The app consumes the signal once, within 25 seconds, while the panel is unfocused. It parses “Open sounds settings” and uses the ordinary background shortcut. Stop, session changes and regaining focus cancel the pending step. The job checks the focused Sound activity twice and returns for the receipt. This tests navigation with the microphone off.
 
 The route job requires an exact new reply for acceptance. It verifies a destination through the focused system activity or, with `--verify-pages`, navigation labels filtered on the headset. For Files only the selected tab can match. The job never taps a system page. A missing heading leaves the destination unconfirmed. A different recognized heading fails the batch after the other checks run. These checks are for the English Quest UI. No volume or network setting changes during this job.
 
