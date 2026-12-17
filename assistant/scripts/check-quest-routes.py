@@ -13,6 +13,8 @@ controls = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(controls)
 Blocked = controls.Blocked
 JOB = "route-checks"
+PLAN_ALERTS = "Could you bring me to the bit where I manage my alerts"
+PLAN_RESULT = "Native agent finished using the selected ChatGPT plan connection."
 
 # Closed vocabulary. A relay accepting an intent is not evidence of the destination.
 ROUTES = {
@@ -281,11 +283,51 @@ class Routes(controls.Controls):
         result["accepted"] = True
         result["verified"] = True
 
+    def plan_alerts(self, original, report, result):
+        # Opt-in only. Match fixed labels, never log chat or retry on lost focus.
+        self.reply = ROUTES["notifications"][1]
+        labels = {PLAN_ALERTS, self.reply, PLAN_RESULT}
+
+        def observed():
+            return {node.get("text") for node in self.panel() if node.get("text") in labels}
+
+        if observed():
+            raise Blocked("stale-plan-evidence")
+        self.ask(PLAN_ALERTS, original)
+        result["sent"] = True
+        report["stage"] = "notifications-page"
+        for _ in range(50):
+            time.sleep(0.5)
+            page = self.focus()
+            if page[0] == "notifications":
+                break
+            if page != ("assistant", self.window):
+                raise Blocked("plan-focus-changed")
+            if time.monotonic() - self.sent_at >= 45:
+                raise Blocked("plan-timeout")
+        else:
+            raise Blocked("notifications-unconfirmed")
+        time.sleep(0.5)
+        if self.idle_level() != original or self.focus() != page:
+            raise Blocked("notifications-changed")
+        result["page_verified"] = True
+        report["stage"] = "plan-receipt"
+        result["returned_from_shell"] = self.bind_panel(True, page)
+        found = observed()
+        result.update(request_visible=PLAN_ALERTS in found, plan_completed=PLAN_RESULT in found,
+                      accepted=self.reply in found)
+        if found != labels:
+            raise Blocked("plan-receipt-unconfirmed")
+        result["verified"] = True
+
     def run_routes(self, version, digest, report, route=None, group=None, include_files=False,
-                   reserve=0, verify_pages=False, wifi_sound=False):
-        if wifi_sound and (route is not None or group is not None):
+                   reserve=0, verify_pages=False, wifi_sound=False, plan_alerts=False):
+        if sum([route is not None, group is not None, wifi_sound, plan_alerts]) > 1:
             raise Blocked("multiple-selections")
-        names = ("wifi-sound",) if wifi_sound else selection(route, group, include_files)
+        if plan_alerts and tuple(map(int, version.split("."))) < (0, 12, 89):
+            raise Blocked("settings-tool-build-required")
+        names = (("plan-alerts",) if plan_alerts else ("wifi-sound",) if wifi_sound
+                 else selection(route, group, include_files))
         report["routes"] = {}
         visits = {}
         for name in names:
@@ -305,6 +347,9 @@ class Routes(controls.Controls):
             original = self.idle_level()
             self.bind_panel(False)
             report["stage"] = "composer"
+            if plan_alerts:
+                self.plan_alerts(original, report, result)
+                continue
             phrase, self.reply = ("/check-wifi-sound", ROUTES["sound"][1]) if wifi_sound else ROUTES[name]
             self.ask(phrase, original)
             result["sent"] = True
@@ -355,6 +400,8 @@ def main():
         parser.add_argument("--" + name, required=True)
     pick = parser.add_mutually_exclusive_group()
     pick.add_argument("--route", choices=tuple(ROUTES))
+    pick.add_argument("--plan-alerts", action="store_true",
+                      help="Send one fixed indirect navigation request through the existing ChatGPT plan.")
     pick.add_argument("--group", choices=tuple(GROUPS))
     pick.add_argument("--wifi-sound", action="store_true",
                       help="Verify the fixed Wi-Fi to Sound handoff on a supported debug build.")
@@ -373,7 +420,7 @@ def main():
             raise Blocked("candidate-identity")
         Routes(args.adb, args.serial).run_routes(args.version, args.sha256, report,
                                                  args.route, args.group, args.include_files, args.reserve, args.verify_pages,
-                                                 args.wifi_sound)
+                                                 args.wifi_sound, args.plan_alerts)
     except Blocked as error:
         report["failure_stage"] = str(error)
     except (Exception, KeyboardInterrupt):

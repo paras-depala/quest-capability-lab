@@ -17,6 +17,7 @@ OTHER = "private/.Settings"
 SETTINGS = "com.oculus.panelapp.settings/com.oculus.panelapp.settings.SettingsActivity"
 FILES = "com.oculus.systemutilities/.FileManagerActivity"
 SOUND_PAGE = "com.android.settings/.Settings$SoundSettingsActivity"
+NOTIFICATIONS_PAGE = "com.android.settings/.Settings$ConfigureNotificationSettingsActivity"
 SPA = "com.android.settings/com.android.settings.spa.SpaActivity"
 WIFI = ('node index="0\nbounds="[0,0][1280,800]"\n'
         'node index="0\ntext="Wi-Fi"\nbounds="[370,41][1240,69]"\n')
@@ -44,6 +45,8 @@ class Simulated(routes.Routes):
         self.candidates = 0
         self.digest = "a" * 64
         self.active_mic = self.active_media = False
+        self.version = "0.12.86"
+        self.plan_labels = []
         self.draft = self.status = ""
         self.commands = []
         self.launches = 0
@@ -62,7 +65,8 @@ class Simulated(routes.Routes):
                 {**button, "text": "Send", "bounds": "[10,0][20,10]"},
                 {**button, **device.COMPOSER, "text": self.draft, "focused": "true", "bounds": "[0,0][10,10]"},
                 {**button, "class": "android.widget.TextView", "text": self.status},
-                {"text": "Requested Quest settings.", "class": "android.widget.TextView", "clickable": "false"}]
+                {"text": "Requested Quest settings.", "class": "android.widget.TextView", "clickable": "false"},
+                *({"text": label} for label in self.plan_labels)]
 
     def simulate(self, *args, **kwargs):
         if args == ("devices", "-l"):
@@ -87,7 +91,7 @@ class Simulated(routes.Routes):
             self.after_marker()
             return ""
         if cmd == ("dumpsys", "package", device.ASSISTANT):
-            return "  versionName=0.12.86\n"
+            return f"  versionName={self.version}\n"
         if cmd == ("pm", "path", device.ASSISTANT):
             return "package:/data/app/private/base.apk"
         if cmd == ("sha256sum", "/data/app/private/base.apk"):
@@ -111,7 +115,7 @@ class Simulated(routes.Routes):
         if cmd == ("dumpsys", "input"):
             return f"  1: name='{self.key} {ASSISTANT}', displayId=0, inputConfig=DEFAULT,\n"
         if cmd[:2] == ("am", "start"):
-            if cmd[-2:] != ("-n", ASSISTANT) or self.component not in (SHELL, RELAY, SETTINGS, FILES, SOUND_PAGE, SPA):
+            if cmd[-2:] != ("-n", ASSISTANT) or self.component not in (SHELL, RELAY, SETTINGS, FILES, SOUND_PAGE, NOTIFICATIONS_PAGE, SPA):
                 raise AssertionError("Unsafe return")
             self.launches += 1
             self.component, self.key = ASSISTANT, "bacaba"
@@ -123,7 +127,8 @@ class Simulated(routes.Routes):
             self.after_type()
         elif cmd[3:] == ("tap", "15", "5"):
             self.commands.append(self.draft)
-            self.status = ("Requested Wi-Fi settings." if self.draft == "/check-wifi-sound"
+            self.status = (routes.PLAN_RESULT if self.draft == routes.PLAN_ALERTS
+                           else "Requested Wi-Fi settings." if self.draft == "/check-wifi-sound"
                            else dict(routes.ROUTES.values())[self.draft])
             if self.draft != "Bring Rosie back":
                 self.component = self.destination
@@ -271,6 +276,37 @@ class RouteTests(unittest.TestCase):
                          self.report["routes"]["settings"])
         for name in ("private", "abcdef", SHELL, "Requested", "Open Quest"):
             self.assertNotIn(name, repr(self.report))
+
+    def test_plan_alerts_requires_both_a_new_receipt_and_the_right_window(self):
+        self.q.version = "0.12.89"
+        self.q.destination = NOTIFICATIONS_PAGE
+        self.q.after_send = lambda: self.q.plan_labels.extend([routes.PLAN_ALERTS, routes.ROUTES["notifications"][1]])
+        self.q.run_routes(self.q.version, self.q.digest, self.report, plan_alerts=True)
+        self.assertEqual("VERIFIED", self.report["result"])
+        self.assertEqual([routes.PLAN_ALERTS], self.q.commands)
+        self.assertNotIn(routes.PLAN_ALERTS, repr(self.report))
+        with self.assertRaisesRegex(routes.Blocked, "stale-plan-evidence"):
+            self.q.run_routes(self.q.version, self.q.digest, {}, plan_alerts=True)
+        self.assertEqual([routes.PLAN_ALERTS], self.q.commands)
+
+    def test_plan_alerts_blocks_unsupported_build_and_unexpected_page(self):
+        with self.assertRaisesRegex(routes.Blocked, "settings-tool-build-required"):
+            self.check(plan_alerts=True)
+        self.assertEqual([], self.q.commands)
+        self.q.version = "0.12.89"
+        self.q.destination = SOUND_PAGE
+        with self.assertRaisesRegex(routes.Blocked, "plan-focus-changed"):
+            self.q.run_routes(self.q.version, self.q.digest, self.report, plan_alerts=True)
+        self.assertEqual(0, self.q.launches)
+
+    def test_plan_alerts_does_not_claim_success_from_an_activity_alone(self):
+        self.q.version = "0.12.89"
+        self.q.destination = NOTIFICATIONS_PAGE
+        with self.assertRaisesRegex(routes.Blocked, "plan-receipt-unconfirmed"):
+            self.q.run_routes(self.q.version, self.q.digest, self.report, plan_alerts=True)
+        row = self.report["routes"]["plan-alerts"]
+        self.assertTrue(row["page_verified"])
+        self.assertFalse(row["verified"] or row["accepted"])
 
     def test_wifi_sound_single_composer_request_and_verified_background_handoff(self):
         self.q.destination, self.q.filtered = SETTINGS, WIFI
