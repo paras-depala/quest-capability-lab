@@ -34,6 +34,11 @@ class BackgroundVoiceService : Service() {
         private var panelGone=false
 
         internal fun panelResumed(){panelGone=false}
+        internal fun releaseSpeechMute():Boolean{
+            val mute=running?.speechMute?:return true
+            mute.release()
+            return !mute.active
+        }
         internal fun panelRemoved():Boolean{
             if(!enabled())return false
             panelGone=true
@@ -473,6 +478,13 @@ class BackgroundVoiceService : Service() {
     private fun route(text:String,confident:Boolean,synthetic:Boolean=false){
         if(text.isBlank()||!canListen()||session.busy)return
         if(!synthetic)ContinuousChecks.stop()
+        QuestCommand.parse(text)?.let{command->
+            if(!synthetic&&confident&&pendingApproval==null){
+                trace("headset_command")
+                session.runQuestCommand(command,this,scope=::canListen)
+            }
+            return
+        }
         val step=session.playerAnswer(text)?:MediaConversation.parse(text)
         val request=session.movieChoice(text)?:MediaRules.parse(text)
         if(synthetic&&step is MediaConversation.Resize)return
@@ -531,10 +543,7 @@ class BackgroundVoiceService : Service() {
             }
             BackgroundVoiceWindow.Command.STATUS -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.STATUS)
-                val battery = getSystemService(BatteryManager::class.java)
-                    ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
-                speak(if (battery != null) "Battery $battery percent."
-                    else "Battery unavailable.")
+                speak(QuestStatus.read(this,QuestCommand.Info.BATTERY))
             }
             BackgroundVoiceWindow.Command.CHAT -> select("Chat")
             BackgroundVoiceWindow.Command.WORK -> select("Work")

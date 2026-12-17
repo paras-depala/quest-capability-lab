@@ -271,7 +271,7 @@ internal object AssistantSession {
         acceptanceMediaSetup=null
         HeadsetAcceptance.cancel("Session permissions changed.")
         policy=if(approval=="optional")"optional" else "always"
-        cancelResize()
+        cancelDeviceTask()
         customAccess=savePreferences
         // Starting or ending a session must not change the user's custom confirmation choice.
         if(savePreferences&&!allowAllActions)confirmExplicitRequests=policy=="always"
@@ -339,7 +339,7 @@ internal object AssistantSession {
     fun setVoiceMode(active:Boolean){
         if(!active){
             BackgroundVoiceService.disable(app)
-            if(cancelResize())status="Window request ended. Size unconfirmed."
+            if(cancelDeviceTask())status="Device request ended. Change unconfirmed."
         }
         voiceModeActive=active
         voiceNavigationAllowed=active
@@ -354,7 +354,7 @@ internal object AssistantSession {
     }
     fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){setVoiceMode(allowed)}
     private fun stopOperationalWork(){
-        cancelResize()
+        cancelDeviceTask()
         shizukuDisconnected=false
         stopEpisodeLookup()
         lastStremioEpisode=null
@@ -839,14 +839,69 @@ internal object AssistantSession {
     private var shizukuDisconnected=false
     fun shizukuConnectionWanted(wanted:Boolean){
         shizukuDisconnected=!wanted
-        if(!wanted)cancelResize()
+        if(!wanted)cancelDeviceTask()
     }
-    private var resizeToken:AtomicBoolean?=null
-    private fun cancelResize():Boolean{
-        val token=resizeToken?:return false
+    private var deviceTaskToken:AtomicBoolean?=null
+    private fun cancelDeviceTask():Boolean{
+        val token=deviceTaskToken?:return false
         token.set(true)
-        resizeToken=null;busy=false;operation++
+        deviceTaskToken=null;busy=false;operation++
         return true
+    }
+
+    // Only the local panel and live voice service enter this path. Never a model or remote bridge.
+    fun runQuestCommand(command:QuestCommand,context:Context,reviewed:Boolean=false,scope:()->Boolean){
+        if(busy||policy==null||!scope())return
+        if(command is QuestCommand.Help){reportLocalReply(QuestControl.help(command));return}
+        if(!nativeToolsAllowed){reportLocalReply("Device tools are off in Custom access.");return}
+        if(!reviewed&&nativeConfirmEach&&!QuestControl.readOnly(command)){
+            reportLocalReply("Open the Assistant panel to confirm a device change.");return
+        }
+        val epoch=nativePermissionEpoch
+        val thread=activeThread
+        val permitted={policy!=null&&nativeToolsAllowed&&nativePermissionEpoch==epoch&&thread==activeThread&&scope()}
+        val reply=try{
+            when(command){
+                is QuestCommand.Info->QuestStatus.read(app,command)
+                is QuestCommand.Volume->{
+                    if(BackgroundVoiceService.releaseSpeechMute()&&permitted())
+                        AndroidQuestVolume.run(app,command.change)
+                    else "I couldn’t release the temporary media mute."
+                }
+                is QuestCommand.Brightness->{
+                    if(command.change==LevelChange.Read){
+                        QuestBrightness.apply(command.change,{AndroidBrightness.read(app)},permitted,{_,_->false},{})
+                    }else{
+                        if(!shellToolsAllowed){reportLocalReply(QuestBrightness.NO_ACCESS);return}
+                        runDeviceTask("Checking brightness…",permitted){wireless,token,check->
+                            fun read()=AndroidBrightness.read(app)
+                            if(wireless){
+                                QuestBrightness.apply(command.change,::read,check,{expected,target->
+                                    LocalWirelessAdb.setBrightness(epoch,token,target){
+                                        check()&&read()==QuestBrightness.State(expected,true)
+                                    }
+                                }){Thread.sleep(150)}
+                            }else{
+                                PanelShell(app,token).use{service->
+                                    if(!check()||!service.readyForBrightness())QuestBrightness.NO_ACCESS
+                                    else QuestBrightness.apply(command.change,::read,check,service::setBrightness){Thread.sleep(150)}
+                                }
+                            }
+                        }
+                        return
+                    }
+                }
+                is QuestCommand.Open->{
+                    if(!installedAppsAllowed&&command!=QuestCommand.Open.ASSISTANT)
+                        "App access is off in Custom access."
+                    else if(context is BackgroundVoiceService)
+                        MediaNavigation.openQuestPage(command)?:"Open the Assistant panel for that shortcut."
+                    else QuestShortcuts.open(context,command)
+                }
+                is QuestCommand.Help->QuestControl.help(command)
+            }
+        }catch(_:RuntimeException){"I couldn’t verify that headset request."}
+        reportLocalReply(reply)
     }
 
     private fun resizePanel(request:PanelResizeRequest,allowed:()->Boolean){
@@ -857,20 +912,45 @@ internal object AssistantSession {
         if(request.app==null&&(focus==null||focus.first==app.packageName)){
             reportLocalReply("Which app’s window should I resize?");return
         }
-        val token=AtomicBoolean(false)
-        resizeToken=token
+        val epoch=nativePermissionEpoch
+        runDeviceTask("Checking the window size…",{
+            allowed()&&(focus==null||MediaNavigation.focusedPanel()==focus)
+        }){wireless,token,check->
+            val owner=InstalledApps(app).panelOwner(request.app,focus?.first)
+            val result=if(owner==null)PanelResult(false,"I need the name of one open, supported 2D app.")
+            else if(wireless){
+                PanelGeometry.resize(owner.first,owner.second,request.percent,
+                    {LocalWirelessAdb.panelSnapshot(epoch,token)},
+                    {id,w,h->LocalWirelessAdb.resizePanel(epoch,token,id,w,h)},
+                    check){Thread.sleep(160)}
+            }else{
+                PanelShell(app,token).use{shell->
+                    PanelGeometry.resize(owner.first,owner.second,request.percent,
+                        shell::snapshot,shell::resize,check){Thread.sleep(160)}
+                }
+            }
+            android.util.Log.i("QuestContinuous","panel_verified="+result.verified)
+            result.detail
+        }
+    }
+
+    /** Screen and session ownership are rechecked on the UI thread. No blocking shell work there. */
+    private fun runDeviceTask(label:String,allowed:()->Boolean,
+                              task:(Boolean,AtomicBoolean,()->Boolean)->String){
+        if(busy||!allowed()||!shellToolsAllowed)return
         val epoch=nativePermissionEpoch
         val wireless=LocalWirelessAdb.ready(epoch)
         if(!wireless&&shizukuDisconnected){
-            resizeToken=null
             reportLocalReply("Connect device control in Rosie’s menu first.");return
         }
+        val token=AtomicBoolean(false)
+        deviceTaskToken=token
         val deadline=SystemClock.elapsedRealtime()+12_000L
         val op=++operation
         busy=true
-        notice("Checking the window size…")
-        fun inScope()=operation==op&&resizeToken===token&&!token.get()&&shellToolsAllowed&&allowed()&&
-            (focus==null||MediaNavigation.focusedPanel()==focus)
+        notice(label)
+        fun inScope()=operation==op&&deviceTaskToken===token&&!token.get()&&shellToolsAllowed&&
+            epoch==nativePermissionEpoch&&app.getSystemService(PowerManager::class.java)?.isInteractive==true&&allowed()
         fun checkOnUi():Boolean{
             if(token.get()||epoch!=nativePermissionEpoch||SystemClock.elapsedRealtime()>=deadline)return false
             val check=java.util.concurrent.FutureTask<Boolean>{inScope()}
@@ -878,29 +958,14 @@ internal object AssistantSession {
             return check.get(650,java.util.concurrent.TimeUnit.MILLISECONDS)&&!token.get()
         }
         episodeWorker.execute{
-            val result=try{
-                val owner=InstalledApps(app).panelOwner(request.app,focus?.first)
-                if(owner==null)PanelResult(false,"I need the name of one open, supported 2D app.")
-                else if(wireless){
-                    PanelGeometry.resize(owner.first,owner.second,request.percent,
-                        {LocalWirelessAdb.panelSnapshot(epoch,token)},
-                        {id,w,h->LocalWirelessAdb.resizePanel(epoch,token,id,w,h)},
-                        ::checkOnUi){Thread.sleep(160)}
-                }else{
-                    PanelShell(app,token).use{shell->
-                        PanelGeometry.resize(owner.first,owner.second,request.percent,
-                            shell::snapshot,shell::resize,::checkOnUi){Thread.sleep(160)}
-                    }
-                }
-            }catch(_:Exception){PanelResult(false,"I couldn’t verify the new window size.")}
+            val detail=try{task(wireless,token,::checkOnUi)}
+                catch(_:Exception){"I couldn’t verify the device change."}
             ui.post{
-                if(operation!=op||resizeToken!==token)return@post
+                if(operation!=op||deviceTaskToken!==token)return@post
                 val publish=inScope()
-                resizeToken=null;busy=false
-                if(publish){
-                    android.util.Log.i("QuestContinuous","panel_verified="+result.verified)
-                    reportLocalReply(result.detail)
-                }else notice("Window request ended. Size unconfirmed.")
+                deviceTaskToken=null;busy=false
+                if(publish)reportLocalReply(detail)
+                else notice("Device request ended. Change unconfirmed.")
             }
         }
     }
@@ -1530,7 +1595,7 @@ internal object AssistantSession {
         resumeUntil=0L
         playbackQuestion=null
         movieFollowUp=null
-        val resizing=cancelResize()
+        val deviceStopped=cancelDeviceTask()
         closeToken?.let{it.set(true);closeToken=null;busy=false;operation++}
         val lookupWasRunning=episodeLookup!=null
         stopEpisodeLookup()
@@ -1542,7 +1607,7 @@ internal object AssistantSession {
         auth?.cancel()
         stop?.set(true);client.cancelResponse()
         if(busy)notice("Stopping current operation…")
-        else if(resizing)notice("Window request stopped. Size unconfirmed.")
+        else if(deviceStopped)notice("Device request stopped. Change unconfirmed.")
         else if(lookupWasRunning)notice("Stremio lookup cancelled.")
         else if(waiting)notice("Automatic checks cancelled.")
     }

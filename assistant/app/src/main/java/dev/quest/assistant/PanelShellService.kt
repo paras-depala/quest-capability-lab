@@ -18,6 +18,7 @@ class PanelShellService(private val context: Context) : Binder() {
         internal const val DESCRIPTOR = "dev.quest.assistant.panel.v1"
         internal const val SNAPSHOT = IBinder.FIRST_CALL_TRANSACTION
         internal const val RESIZE = IBinder.FIRST_CALL_TRANSACTION + 1
+        internal const val BRIGHTNESS = IBinder.FIRST_CALL_TRANSACTION + 2
         private const val DESTROY = 16777115
     }
 
@@ -40,14 +41,26 @@ class PanelShellService(private val context: Context) : Binder() {
             if (caller == 2000 || caller == ownerUid) kotlin.system.exitProcess(0)
             throw SecurityException("Unauthorized service shutdown")
         }
-        if (code != SNAPSHOT && code != RESIZE) return super.onTransact(code, data, reply, flags)
+        if (code != SNAPSHOT && code != RESIZE && code != BRIGHTNESS) return super.onTransact(code, data, reply, flags)
         data.enforceInterface(DESCRIPTOR)
         if (Process.myUid() != 2000 || ownerUid !in 10000..99999 || caller != ownerUid)
             throw SecurityException("Only the primary user's Assistant and shell backend are permitted")
         if (reply == null || flags and IBinder.FLAG_ONEWAY != 0) return false
         val token = Binder.clearCallingIdentity()
         try {
-            if (code == SNAPSHOT) {
+            if (code == BRIGHTNESS) {
+                val expected = data.readInt()
+                val target = data.readInt()
+                data.enforceNoDataAvail()
+                val argument = QuestBrightness.argument(target)
+                val first = !attempted
+                attempted = true
+                val ok = first && argument != null && expected in 1..255 && expected != target &&
+                    AndroidBrightness.read(context) == QuestBrightness.State(expected, true) &&
+                    runBounded(ProcessBuilder("/system/bin/cmd", "display", "set-brightness", argument), 1024)?.isBlank() == true
+                reply.writeNoException()
+                reply.writeBoolean(ok)
+            } else if (code == SNAPSHOT) {
                 data.enforceNoDataAvail()
                 last = null
                 val raw = runBounded(ProcessBuilder("/system/bin/dumpsys", "volumetric_window"),

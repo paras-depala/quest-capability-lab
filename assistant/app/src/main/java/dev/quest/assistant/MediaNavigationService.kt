@@ -46,6 +46,8 @@ internal object MediaNavigation{
         target.copy(windowId=service?.playerWindow(target.windowId)?:target.windowId) else target
     fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
     fun focusedPanel()=service?.focusedPanel()
+    // Android may restrict new activities from a background microphone service.
+    fun openQuestPage(page:QuestCommand.Open):String?=service?.let{QuestShortcuts.open(it,page)}
     fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean =
         service?.beginPlayback(control,target,permitted,complete)==true
     fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}

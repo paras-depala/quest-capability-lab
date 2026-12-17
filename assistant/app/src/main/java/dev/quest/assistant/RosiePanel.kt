@@ -227,7 +227,7 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
             listening==true -> micState
             !wideAccess -> "Restart voice with your custom access."
             narrow -> "Hands-free in all apps. Room and device control this session."
-            else -> "Listen across apps this session. Allow room access, window resizing and app closing."
+            else -> "Listen across apps this session. Allow room access, brightness changes, resizing and app closing."
         }
         if(caption.text.toString()!=info)caption.text=info
     }

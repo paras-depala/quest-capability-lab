@@ -112,6 +112,13 @@ internal object LocalWirelessAdb {
             ActionResult("unconfirmed","Wireless debugging disconnected or the command result could not be confirmed. Check the app before retrying.")
         }
     }
+    // No free-form command or permission change. Recheck ownership after the TLS handshake.
+    fun setBrightness(epoch:Long,cancelled:AtomicBoolean,target:Int,unchanged:()->Boolean):Boolean {
+        if(QuestBrightness.argument(target)==null)return false
+        val current=grant?.takeIf{it.epoch==epoch&&it.port!=null}?:return false
+        val result=panelOperation(current,cancelled,Operation.Brightness(target,unchanged))
+        return result?.isBlank()==true
+    }
     fun panelSnapshot(epoch:Long,cancelled:AtomicBoolean):String? {
         val current=grant?.takeIf{it.epoch==epoch&&it.port!=null}?:return null
         val ticket=synchronized(lock){
@@ -159,11 +166,13 @@ internal object LocalWirelessAdb {
         data object Check:Operation()
         data class Stop(val target:String):Operation()
         data object Snapshot:Operation()
+        class Brightness(val raw:Int,val unchanged:()->Boolean):Operation()
         class Resize(val id:String,val width:Int,val height:Int,val ticket:Long):Operation()
         fun destination()=when(this){
             Check->"shell,v2,raw:id -u"
             is Stop->{require(ShellAppPolicy.allowedName(target));"shell,v2,raw:am force-stop --user 0 "+target}
             Snapshot->"shell,v2,raw:"+WindowTransport.SNAPSHOT_COMMAND
+            is Brightness->"shell,v2,raw:cmd display set-brightness "+requireNotNull(QuestBrightness.argument(raw))
             is Resize->"shell,v2,raw:"+requireNotNull(WindowTransport.resizeCommand(id,width,height))
         }
     }
@@ -235,6 +244,7 @@ internal object LocalWirelessAdb {
                 val cnxn=read(i)
                 if(cnxn.command!=CNXN)throw IOException("Authenticated ADB connection not confirmed")
                 // The grant can be revoked, replaced or rebound while TLS is connecting.
+                if(op is Operation.Brightness&&!op.unchanged())throw IOException("Brightness state changed")
                 val destination=(op.destination()+"\u0000").toByteArray(Charsets.UTF_8)
                 synchronized(lock){
                     checkLive(cancelled,deadline)

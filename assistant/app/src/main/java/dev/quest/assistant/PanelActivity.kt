@@ -178,6 +178,7 @@ class PanelActivity : Activity() {
                 setOnCheckedChangeListener{_,value->requireReview=value;render()}
             })
         }else{
+            item("Headset controls",RosieIcon.GEAR,!session.busy){headsetMenu()}
             item("Account and model",RosieIcon.ACCOUNT){accounts()}
             item("Avatar settings",RosieIcon.GEAR,!session.busy){settings()}
             item("Voice setup",RosieIcon.MIC,!session.busy){calibrateVoice()}
@@ -423,7 +424,7 @@ class PanelActivity : Activity() {
         content.addView(label("Automatic local port discovery and connection without a computer or Shizuku. Open the Android pairing-code dialog and enter its six digits; manual ports remain available if discovery fails. Pairing authorization lasts for this session.",13f,soft))
         content.addView(action("Disconnect wireless ADB"){LocalWirelessAdb.disconnect();session.report("Wireless authorization forgotten. Remove the paired device in Android Settings to revoke its OS-side key.");refreshShellStatus()})
         content.addView(label("For Shizuku, start the official service with authorized wireless or USB debugging. Choose Start Rosie, then Connect to Shizuku and grant access.",14f,soft))
-        content.addView(label("Try “Make Stremio 50% bigger” on an open 2D window. Rosie checks the size before and after. With Shizuku authorized, resizing can run while using other apps. Force-stop can discard unsaved work.",13f,soft))
+        content.addView(label("Try “Set brightness to 40 percent” or “Make Stremio 50% bigger”. Rosie checks the result. Volume and status work without this connection. Force-stop can discard unsaved work.",13f,soft))
         content.addView(action("Open Android Settings App Info"){openAndroidSettingsAppInfo()})
         content.addView(label("If Developer Options says Please enable Developer, open Settings App Info, choose Open, then look for About Headset and Build number. Android's Developer Options must be enabled by you. This does not change settings or request root.",13f,soft))
         content.addView(action("Open Android Developer Options"){openAndroidDeveloperOptions()})
@@ -736,6 +737,69 @@ class PanelActivity : Activity() {
                 markSpoken={spokenDecision=true},display={decisionStatus.text=it})
         }
     }
+    private fun headsetMenu(){
+        if(!session.nativeToolsAllowed){session.report("Device tools are off in Custom access.");return}
+        val content=column()
+        val dialog=AlertDialog.Builder(this).setTitle("Headset controls")
+            .setView(ScrollView(this).apply{addView(content)}).setNegativeButton("Close",null).create()
+        fun button(title:String,command:QuestCommand)=action(title){
+            pendingPanelAction={requestQuest(command,title,fromComposer=false)}
+            dialog.dismiss()
+            home.post{runPanelAction()}
+        }
+        content.addView(label(QuestStatus.read(this,QuestCommand.Info.SUMMARY),16f))
+        content.addView(label("Media volume",15f,accent))
+        row(content,button("Quieter",QuestCommand.Volume(LevelChange.Adjust(null,false))),
+            button("Volume",QuestCommand.Volume(LevelChange.Read)),
+            button("Louder",QuestCommand.Volume(LevelChange.Adjust(null,true))))
+        row(content,button("Mute sound",QuestCommand.Volume(LevelChange.Mute(true))),
+            button("Unmute",QuestCommand.Volume(LevelChange.Mute(false))))
+        content.addView(label("Display",15f,accent))
+        row(content,button("Dimmer",QuestCommand.Brightness(LevelChange.Adjust(null,false))),
+            button("Brightness",QuestCommand.Brightness(LevelChange.Read)),
+            button("Brighter",QuestCommand.Brightness(LevelChange.Adjust(null,true))))
+        content.addView(label("Try “Set volume to 40 percent”. Brightness changes need a Device control connection.",14f,soft))
+        content.addView(label("Shortcuts",15f,accent))
+        row(content,button("Wi-Fi",QuestCommand.Open.WIFI),button("Bluetooth",QuestCommand.Open.BLUETOOTH),
+            button("Quest settings",QuestCommand.Open.SETTINGS))
+        row(content,button("Display",QuestCommand.Open.DISPLAY),button("Files",QuestCommand.Open.FILES),
+            button("Downloads",QuestCommand.Open.DOWNLOADS))
+        owned(dialog)
+    }
+
+    private fun requestQuest(command:QuestCommand,text:String,fromComposer:Boolean){
+        if(session.busy||submitDialog!=null||voiceApprovals.isActive()||bridge.hasPendingApproval())return
+        val epoch=session.nativePermissionEpoch
+        val thread=session.activeThreadId()
+        val spoken=fromComposer&&spokenDraft==text
+        val valid={foreground&&session.policy!=null&&session.nativePermissionEpoch==epoch&&
+            session.activeThreadId()==thread&&!bridge.hasPendingApproval()&&(!spoken||session.voiceModeActive)}
+        fun run(reviewed:Boolean){
+            if(!valid()||session.busy||!hasWindowFocus())return
+            if(fromComposer&&composer.text.toString().trim()!=text)return
+            stopReplySpeech();voiceNav.suspendAudio()
+            if(fromComposer){composer.setText("");spokenDraft=null;lastSubmittedPrompt=""}
+            session.runQuestCommand(command,this,reviewed){valid()&&hasWindowFocus()}
+        }
+        if(!requireReview&&(!session.nativeConfirmEach||QuestControl.readOnly(command))){
+            run(false)
+            return
+        }
+        val dialog=AlertDialog.Builder(this).setTitle("Allow this headset request?")
+            .setMessage(text).setNegativeButton("Deny",null)
+            .setPositiveButton("Approve"){_,_->
+                voiceApprovals.stopFor(submitDialog)
+                pendingPanelAction={run(true)}
+            }.create()
+        submitDialog=dialog
+        dialog.setOnDismissListener{
+            voiceApprovals.stopFor(dialog)
+            if(submitDialog===dialog)submitDialog=null
+            home.post{runPanelAction()}
+        }
+        voiceApprovals.show(dialog,text,{valid()&&!session.busy},{dialog.dismiss()},speakFirst=true)
+    }
+
     private fun requestSend(){
         val text=composer.text.toString().trim()
         if(text.isBlank())return
@@ -746,6 +810,10 @@ class PanelActivity : Activity() {
             return
         }
         if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
+        QuestCommand.parse(text)?.let{command->
+            requestQuest(command,text,fromComposer=true)
+            return
+        }
         val step=session.playerAnswer(text)?:MediaConversation.parse(text)
         if(step is MediaConversation.Resize&&(requireReview||!session.mediaPreauthorized)){
             session.report("Window resizing needs session device control and routine actions enabled.")
@@ -888,7 +956,7 @@ class PanelActivity : Activity() {
         val native=check("Device tools",session.nativeToolsAllowed,"Native tools")
         val apps=check("Find and open apps",session.installedAppsAllowed,"Installed apps")
         val room=check("Room geometry",session.roomAllowed,"Room access")
-        val shell=check("Resize windows and close eligible apps",session.shellToolsAllowed,"Shell tools")
+        val shell=check("Change brightness, resize windows and close eligible apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Skip routine action confirmations",!session.nativeConfirmEach,"Skip action confirmation")
         val confirmRequests=check("Confirm ChatGPT requests",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Closing an app can discard unsaved work. System prompts and remote requests still require approval. Payments are unavailable.",13f,soft))
@@ -1235,10 +1303,7 @@ class PanelActivity : Activity() {
         when(c.verb){
             "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(::requestMediaLaunch);return true}
             "local status"->{
-                val battery=getSystemService(android.os.BatteryManager::class.java)
-                    ?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf{it in 0..100}
-                localVoiceResult(if(battery!=null)"Battery $battery percent. ${session.mode} selected."
-                    else "Battery level unavailable. ${session.mode} selected.")
+                localVoiceResult(QuestStatus.read(this,QuestCommand.Info.BATTERY)+" "+session.mode+" selected.")
                 return true
             }
             "playback help"->{
@@ -1254,6 +1319,7 @@ class PanelActivity : Activity() {
             "click"->when(VoiceUiWords.key(c.target)){
                 "menu"->{panelMenu();return true}
                 "tools"->{panelMenu(tools=true);return true}
+                "headset controls","quest controls"->{if(!session.busy)headsetMenu();return true}
                 "navigation","history","chat history"->{navigationDialog();return true}
                 "vision","capture"->{openVision();return true}
                 "mic test"->{calibrateVoice(levels=true);return true}

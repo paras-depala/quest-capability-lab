@@ -63,6 +63,16 @@ internal class PanelShell(context: Context, private val cancelled: AtomicBoolean
         return binder?.isBinderAlive == true && authorized()
     }
 
+    fun readyForBrightness() = connect()
+
+    fun setBrightness(expected: Int, target: Int): Boolean {
+        if (!started || QuestBrightness.argument(target) == null) return false
+        return transact(PanelShellService.BRIGHTNESS, {
+            it.writeInt(expected)
+            it.writeInt(target)
+        }, { it.readBoolean() }) == true
+    }
+
     fun snapshot(): String? = transact(PanelShellService.SNAPSHOT, {}, { it.readString() })
 
     fun resize(id: String, width: Int, height: Int): Boolean {

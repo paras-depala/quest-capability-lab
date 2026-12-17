@@ -90,6 +90,8 @@ internal object ContinuousVoice {
         if(ApprovalWords.decisionPhrase(value.text))return Rejection.DECISION
         if(AbortWords.command(value.text)!=null)return Rejection.ABORT
         if(previous.isNotEmpty()&&VoiceTurnRouter.echo(value.text,previous))return Rejection.ECHO
+        if(QuestCommand.parse(value.text)!=null)
+            return if(value.usableForControl()&&(!media||value.noSpeech<=.35f))null else Rejection.SCORE
         if(MediaConversation.searchOnly(value.text))return null
         if(media){
             if(!value.usableForControl()||value.noSpeech>.35f)return Rejection.SCORE

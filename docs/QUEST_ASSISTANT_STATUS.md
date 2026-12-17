@@ -2,6 +2,12 @@
 
 Updated 2026-12-17. Latest installed candidate **v0.12.84 (106)** at `f6f15e3`. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Headset controls, 2026-12-17
+
+**v0.12.85 (107) candidate.** [Plan, interaction rules and failure cases](QUEST_ASSISTANT_DEVICE_PLAN.md). Added shared local requests for volume, mute, brightness, charging, storage, connectivity and media output, with a Headset controls panel, trusted system shortcuts and instructions for physical controls. Network state only, no new sensitive runtime grants. Keep existing media and voice thresholds. Build, signing and on-device app checks pending.
+
+**Initial evidence.** The authorized Quest reported 15 media steps. Many Android settings destinations resolve to the same Horizon relay. A successful dispatch cannot verify a particular page. With manual brightness active, a reversible host probe changed the raw setting from 92 to 91 and back to 92. Current display brightness moved from 0.35826772 to 0.35433072 and back. Standalone brightness changes require an existing authorized device connection. Do not enable debugging or grant access as part of a test. Offline Stremio replay passed 133 cases and 53 host tests passed, including the new reversible control job simulations. No live voice test requested.
+
 ## Spatial window resize and v0.12.83 live voice, 2026-12-17
 
 **v0.12.84 (106) installed** from `f6f15e3a63221447ff1bc5e3f241c998dd02a823` on the requested branch. [CI run 50105243478](https://github.com/paras-depala/quest-capability-lab/actions/runs/50105243478) passed all 303 unit tests, 0 lint errors and 132 warnings. APK artifact `17138789307`, report artifact `17139898426`. Signing certificate matched. Verified the previous APK before an in-place update and matched the installed SHA-256 `465d6f545474f306a398aff85527a0b69344e50f9c6e34e1f3b699b5c1f883ae`. Accessibility remained enabled.
