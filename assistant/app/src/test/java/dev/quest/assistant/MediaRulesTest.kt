@@ -48,6 +48,16 @@ class MediaRulesTest{
         assertFalse(MediaRules.playButton("Play trailer"))
         assertTrue(MediaRules.pauseButton("Pause video"))
     }
+    @Test fun paidControlsAreBlockedEvenWhenTheyLookLikePlayback() {
+        for (label in listOf("Pay now", "Renew membership", "Rent", "Start trial", "Watch for £3.49", "Continue 4,99 €")) {
+            assertTrue(label, MediaRules.unsafe(label))
+        }
+        assertTrue(MediaRules.unsafe("Play", "com.video:id/confirmPurchaseButton"))
+        assertTrue(MediaRules.unsafe("Watch now", "com.video:id/startSubscription"))
+        assertNull(MediaRules.parse("Play Example and subscribe on YouTube"))
+        assertNull(MediaRules.parse("Search Netflix for Example and pay"))
+        assertFalse(MediaRules.unsafe("Play season 3", "com.video:id/playButton"))
+    }
     @Test fun linkedSearchRequiresTheSameQueryAsTheSelectedEditor(){
         assertTrue(MediaRules.sameSearchQuery("Breaking Bad", " breaking bad "))
         assertFalse(MediaRules.sameSearchQuery("Breaking Bad", "Breaking Bad trailer"))

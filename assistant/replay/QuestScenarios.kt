@@ -25,6 +25,66 @@ internal fun questScenarios() {
         check(room.reactionAt("Work") == 2_600L)
         check(effects.isEmpty())
     }
+    scenario("room chat with a draft, avatar change and a single spoken reply") {
+        val room = RoomVoiceState()
+        val replies = ReplySpeech()
+        val draft = RoomDraft()
+        replies.publish()
+        room.update(true, false, "first", replies.serial)
+        check(!room.claim(replies.serial, true, replies::claim))
+        check(room.localMic(true, true))
+        val messages = mutableListOf<String>()
+        for (text in listOf("Tell me about the moon", "Switch to work", "And its gravity")) {
+            val turn = VoiceTurnRouter.route(QuietTranscript(text,.93f,.01f), false, false, true)
+            when (turn) {
+                is VoiceTurn.Control -> check(turn.command == UiSpeech("click", "Work avatar"))
+                is VoiceTurn.Prompt -> {
+                    messages += turn.text
+                    replies.publish()
+                    room.update(true, false, "first", replies.serial)
+                    check(room.claim(replies.serial, true, replies::claim))
+                    check(!room.claim(replies.serial, true, replies::claim))
+                    check(!draft.completed("private draft", replies.serial))
+                }
+                else -> error("Lost a room turn")
+            }
+        }
+        check(messages == listOf("Tell me about the moon", "And its gravity"))
+        check(effects.isEmpty())
+    }
+    scenario("room XR loss, silence, service handoff, interruption and revocation") {
+        val room = RoomVoiceState()
+        val replies = ReplySpeech()
+        room.update(true,false,"thread",0)
+        val token = room.generation
+        room.update(false,false,"thread",0)
+        check(!room.localMic(true,true))
+        replies.publish()
+        room.update(true,false,"thread",1)
+        check(room.generation != token && !room.claim(1,true,replies::claim))
+        room.update(true,true,"thread",1)
+        check(!room.localMic(true,true))
+        replies.publish()
+        check(!room.claim(2,true,replies::claim) && replies.claim(2))
+        room.update(true,false,"thread",2)
+        check(!room.localMic(true,false) && !room.localMic(false,true))
+        check(VoiceTurnRouter.route(null,false,false,true) is VoiceTurn.Ignored)
+        for ((text, verb) in listOf("Stop speaking" to "stop", "Cancel" to "stop", "Stop listening" to "mute")) {
+            val turn = VoiceTurnRouter.route(QuietTranscript(text,.91f,.1f),false,true,true,true)
+            check(turn == VoiceTurn.Control(UiSpeech(verb)))
+        }
+        check(effects.isEmpty())
+    }
+    scenario("room low confidence player command stays bound to one window") {
+        val target = PlaybackTarget(MediaApp.STREMIO, "com.stremio.twod", 31)
+        val spoken = QuietTranscript("Open subtitles",.45f,.02f)
+        check(RoomTurns.player(spoken,target,target){ null } != null)
+        check(RoomTurns.player(spoken.copy(confidence=.449f),target,target){ null } == null)
+        check(RoomTurns.player(spoken,target,target.copy(windowId=32)){ null } == null)
+        check(RoomTurns.player(spoken,null,null){ null } == null)
+        check(RoomTurns.player(spoken.copy(text="Write a poem"),target,target){ null } == null)
+        check(effects.isEmpty())
+    }
     val routes = listOf(
         "Open Quest settings", "Open Wi-Fi settings", "Open Bluetooth settings",
         "Open display settings", "Open sound settings", "Open storage settings",

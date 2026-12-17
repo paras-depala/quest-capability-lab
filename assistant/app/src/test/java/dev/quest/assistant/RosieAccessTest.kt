@@ -4,71 +4,107 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RosieAccessTest {
-    private fun ordinaryActions(access: RosieAccess) {
-        assertFalse(SubmissionPolicy.requiresApproval(access.approval, false))
-        assertTrue(SubmissionPolicy.requiresApproval(access.approval, true))
-        assertTrue(SubmissionPolicy.mediaPreauthorized(
-            true, access.nativeTools, access.appTools, access.confirmNative
-        ))
-    }
+    private val defaults = RosieAccess.restore(emptyMap<String, Boolean>())
 
-    private fun noSensitiveAccess(access: RosieAccess) {
-        assertFalse(access.voice)
-        assertFalse(access.room)
-        assertFalse(access.shellTools)
-        assertFalse(access.allowAllActions)
-        assertTrue(SubmissionPolicy.requiresDeviceApproval(access.confirmNative, true, access.allowAllActions))
-    }
-
-    @Test fun firstEntryAndEndUseTheSameSilentDefaults() {
-        val entry = requireNotNull(RosieAccess.panelDefaults(null, busy = false))
-        assertSame(RosieAccess.typed, entry)
-        ordinaryActions(entry)
-        noSensitiveAccess(entry)
-    }
-
-    @Test fun resumeNeverReplacesActiveOrRestrictedSessions() {
-        for (existing in listOf("optional", "always", "unknown")) {
-            assertNull(RosieAccess.panelDefaults(existing, busy = false))
+    @Test fun newAndExistingUnconfiguredInstallsGetRoutineCapabilities() {
+        for (access in listOf(defaults, RosieAccess.restore(mapOf("mode" to "Work")))) {
+            val panel = requireNotNull(access.panelDefaults(null, busy = false))
+            assertFalse(panel.voice)
+            assertTrue(panel.shouldSpeak(listening = false))
+            assertTrue(panel.appsAllowed && panel.mediaAllowed && panel.shellAllowed && panel.room)
+            val started = requireNotNull(access.start(busy = false))
+            assertTrue(started.voice && started.background && started.voiceApproval)
+            assertTrue(started.shouldSpeak(listening = true))
+            assertFalse(SubmissionPolicy.requiresApproval(started.approval, false))
+            assertFalse(SubmissionPolicy.requiresNativeApproval(started.confirmNative, false))
+            assertFalse(started.maySkipCloseApproval(explicit = false))
+            assertTrue(started.maySkipCloseApproval(explicit = true))
         }
-        assertNull(RosieAccess.panelDefaults(null, busy = true))
-        assertSame(RosieAccess.Start.BUSY, RosieAccess.start(busy = true, customAccess = false))
-        assertSame(RosieAccess.Start.BUSY, RosieAccess.start(busy = true, customAccess = true))
     }
 
-    @Test fun startingWithCustomAccessOnlyResumesPanelVoice() {
-        assertSame(RosieAccess.Start.RESUME_CUSTOM, RosieAccess.start(busy = false, customAccess = true))
+    @Test fun oldOptOutsSurviveMigrationRestartAndExplicitStart() {
+        val old = mapOf("ordinary_speak" to false, "ordinary_native" to false,
+            "ordinary_confirm_requests" to true, "ordinary_history" to false,
+            "ordinary_voice_navigation" to false, "ordinary_mic" to true)
+        val migrated = RosieAccess.restore(old)
+        // Stop listening used to save navigation=false even when Voice Mode was allowed.
+        val restarted = requireNotNull(RosieAccess.restore(migrated.preferences()).start(false))
+        assertTrue(restarted.voice && restarted.shouldSpeak(true))
+        assertFalse(restarted.shouldSpeak(false))
+        assertFalse(restarted.nativeTools || restarted.appsAllowed || restarted.mediaAllowed || restarted.shellAllowed)
+        assertFalse(restarted.remember)
+        assertTrue(SubmissionPolicy.requiresApproval(restarted.approval, false))
+        assertFalse(restarted.maySkipCloseApproval(true))
+        assertNull(RosieAccess.restore(old + ("ordinary_mic" to false)).start(false))
     }
 
-    @Test fun explicitStartEnablesTheSessionWithoutChangingTheNextEntry() {
-        assertSame(RosieAccess.Start.NEW_SESSION, RosieAccess.start(busy = false, customAccess = false))
-        val started = RosieAccess.started
-        ordinaryActions(started)
-        assertTrue(started.voice)
-        assertTrue(started.room)
-        assertTrue(started.shellTools)
-        assertTrue(started.allowAllActions)
-        assertFalse(SubmissionPolicy.requiresDeviceApproval(started.confirmNative, true, started.allowAllActions))
-        noSensitiveAccess(requireNotNull(RosieAccess.panelDefaults(null, busy = false)))
+    @Test fun savedChoicesAreIndependentOfTemporarySessionGrants() {
+        val custom = defaults.copy(background = false, voiceReplies = false, voiceApproval = false,
+            room = false, shellTools = false, media = false, confirmNative = true)
+        val restored = RosieAccess.restore(custom.preferences())
+        assertEquals(custom, restored)
+        val started = requireNotNull(restored.start(false))
+        assertTrue(started.voice && started.appsAllowed)
+        assertFalse(started.background || started.shouldSpeak(true) || started.voiceApproval)
+        assertTrue(started.shouldSpeak(false))
+        assertFalse(started.room || started.shellAllowed || started.mediaAllowed)
+        assertTrue(SubmissionPolicy.requiresNativeApproval(started.confirmNative, false))
+        assertFalse(started.maySkipCloseApproval(true))
+        assertFalse(defaults.copy(appTools = false).mediaAllowed)
+        assertFalse(defaults.copy(appTools = false).shellAllowed)
     }
 
-    @Test fun accountChangeRevokesHandsFreeAndDoesNotGrantPreviouslyDisabledTools() {
-        val revoked = RosieAccess.accountChange(confirmRequests = false, nativeTools = true, appTools = true)
-        noSensitiveAccess(revoked)
-        assertTrue(revoked.confirmNative)
-        assertNull(RosieAccess.panelDefaults(revoked.approval, busy = false))
-        val manual = RosieAccess.accountChange(confirmRequests = true, nativeTools = false, appTools = true)
-        assertFalse(manual.nativeTools)
-        assertFalse(manual.appTools)
-        assertTrue(SubmissionPolicy.requiresApproval(manual.approval, false))
-        assertNull(RosieAccess.panelDefaults(manual.approval, busy = false))
+    @Test fun editingAccessCannotStartTheMicOrReopenARevokedBackgroundGrant() {
+        val idle = defaults.whileEditing(listening = false)
+        assertFalse(idle.voice || idle.backgroundAllowed)
+        val off = defaults.copy(voice = false).whileEditing(listening = true)
+        assertFalse(off.voice || off.backgroundAllowed)
+        val foreground = defaults.copy(background = false).whileEditing(listening = true)
+        assertTrue(foreground.voice)
+        assertFalse(foreground.backgroundAllowed)
+        assertTrue(requireNotNull(defaults.start(false)).backgroundAllowed)
+    }
+
+    @Test fun resumeNeverReplacesAConfiguredSessionOrStartsSpeechDuringWork() {
+        for (existing in listOf("optional", "always", "unknown")) {
+            assertNull(defaults.panelDefaults(existing, busy = false))
+        }
+        assertNull(defaults.panelDefaults(null, busy = true))
+        assertNull(defaults.start(busy = true))
+    }
+
+    @Test fun accountChangeAndEndRevokeSensitiveAccessAndPreserveRestrictions() {
+        val restricted = defaults.copy(appTools = false, confirmRequests = true)
+        for (change in listOf(false, true)) {
+            val ended = restricted.ended(accountChange = change)
+            assertFalse(ended.voice || ended.room || ended.shellAllowed || ended.appsAllowed)
+            assertFalse(ended.maySkipCloseApproval(true))
+            assertTrue(SubmissionPolicy.requiresApproval(ended.approval, false))
+            assertNull(restricted.panelDefaults(ended.approval, busy = false))
+        }
+        assertTrue(defaults.ended(accountChange = true).confirmNative)
     }
 
     @Test fun neitherModeBypassesAccountUsageOrModelRequirements() {
-        for (access in listOf(RosieAccess.typed, RosieAccess.started)) {
+        for (access in listOf(defaults.ended(), defaults)) {
             assertFalse(SubmissionPolicy.canSend(access.approval, false, true, true, false, "Hello"))
             assertFalse(SubmissionPolicy.canSend(access.approval, true, false, true, false, "Hello"))
             assertFalse(SubmissionPolicy.canSend(access.approval, true, true, false, false, "Hello"))
+            assertTrue(SubmissionPolicy.requiresApproval(access.approval, true))
+        }
+    }
+
+    @Test fun mediaOptOutLeavesAppToolsButNeverOffersPaymentOrPlayback() {
+        for (background in listOf(false, true)) {
+            val catalog = DeviceTools.definitions(true, true, true, background, includeMedia = false).toString()
+            assertTrue(catalog.contains("launch_installed_app"))
+            for (name in listOf(YouTubeTool.NAME, MovieTool.NAME, EpisodeTool.NAME, "current_media")) {
+                assertFalse(catalog.contains(name))
+            }
+        }
+        for (name in listOf("pay", "buy", "purchase", "charge_card", "subscribe", "transfer_money")) {
+            assertFalse(DeviceTools.valid(DeviceAction(name)))
+            assertNull(DeviceTools.bridgeAction(name, ""))
         }
     }
 }

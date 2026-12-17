@@ -48,6 +48,9 @@ internal class OfflineSpeech(context: Context) {
     private var useBundled = false
     @Volatile private var generation = 0L
     private var track: AudioTrack? = null
+    // Playback clock, not synthesis time. Only retain the current 20 ms envelope sample.
+    @Volatile private var frame: SpeechFrame? = null
+    fun playbackFrame(): SpeechFrame? = frame
     private val lock = Any()
     companion object {
         // Flite has process-wide state. Keep the fixed test dialogue on its single worker.
@@ -148,7 +151,7 @@ internal class OfflineSpeech(context: Context) {
         synchronized(lock) {
             if (held == value) return
             held = value
-            if(value)active?.cancel()
+            if(value){frame=null;active?.cancel()}
             track?.let { runCatching { if (value) it.pause() else it.play() } }
         }
     }
@@ -158,6 +161,7 @@ internal class OfflineSpeech(context: Context) {
         engine?.stop()
         synchronized(lock) {
             held = false
+            frame = null
             active?.cancel()
             track?.let { runCatching { it.pause(); it.flush() } }
         }
@@ -324,12 +328,17 @@ internal class OfflineSpeech(context: Context) {
                 if (synchronized(lock) { held }) deadline += now - last
                 last = now
                 if (now >= deadline) return false
-                if (audio.playbackHeadPosition >= pcm.size) return true
+                val position = audio.playbackHeadPosition
+                if (position >= pcm.size) return true
+                val sample = SpeechFrame.at(pcm, position, rate)
+                synchronized(lock) {
+                    if (generation == id && !held) frame = sample
+                }
                 Thread.sleep(20)
             }
             return false
         } finally {
-            synchronized(lock) { if (track === audio) track = null }
+            synchronized(lock) { if (track === audio) { track = null; frame = null } }
             audio.release()
         }
     }

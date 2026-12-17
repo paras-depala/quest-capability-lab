@@ -54,7 +54,7 @@ internal object DeviceTools {
         else->"Unsupported action."
     }
     fun definitions(includeApps:Boolean=false,includeForceStop:Boolean=false,preauthorized:Boolean=false,background:Boolean=false,
-                    mediaChoice:String?=null,settingsPages:List<String> = emptyList()):JSONArray {
+                    mediaChoice:String?=null,settingsPages:List<String> = emptyList(),includeMedia:Boolean=true):JSONArray {
         fun schema(key:String="",values:List<String>?=null):JSONObject {
             val props=JSONObject();val required=JSONArray()
             if(key.isNotEmpty()){
@@ -76,7 +76,7 @@ internal object DeviceTools {
             .put(tool("open_website","Ask Android to open one of these fixed websites. Does not verify webpage loading. Cannot close other apps.",schema("site",websites.keys.toList())))
             .put(tool("stop_avatar_motion","Set the local avatar movement preference to Stationary.",schema()))
         if(includeApps){
-            functions.put(EpisodeTool.definition()).put(MovieTool.definition()).put(YouTubeTool.definition())
+            if(includeMedia)functions.put(EpisodeTool.definition()).put(MovieTool.definition()).put(YouTubeTool.definition())
             functions.put(tool("find_installed_apps","Search the headset's OS-visible installed app launcher entries by specific app name, such as YouTube or StreamYard, or exact package ID. Do not search unrelated applications. Does not reveal running apps, screen or browser tabs. Returns selectable:true only for a unique match.",schema("query")))
                 .put(tool("launch_installed_app","Launch a real installed app using the exact package identifier of a selectable:true match returned by find_installed_apps earlier in THIS request. Never guess a package, choose an ambiguous match, substitute a website or open an app store. Success confirms only that the OS accepted the launcher request.",schema("package")))
                 .put(tool("open_app_settings","Open the system app details/settings for a selectable:true package discovered earlier in THIS request, only when the user explicitly wants app settings or agrees to a manual app-management step. Does NOT close, force stop or change settings.",schema("package")))
@@ -86,7 +86,7 @@ internal object DeviceTools {
             val allowed=setOf("get_status","find_installed_apps","launch_installed_app",YouTubeTool.NAME,EpisodeTool.NAME,MovieTool.NAME)
             for(i in functions.length()-1 downTo 0)if(functions.getJSONObject(i).getString("name") !in allowed)functions.remove(i)
         }
-        if(includeApps&&mediaChoice!=null){
+        if(includeApps&&includeMedia&&mediaChoice!=null){
             // No other effect is allowed while resolving a contextual command.
             while(functions.length()>0)functions.remove(0)
             functions.put(tool("current_media","Only for the user's current media instruction. Never for quoted dialogue, questions or negation. The headset binds the current target and arguments.",schema("action",listOf(mediaChoice))))

@@ -46,9 +46,14 @@ internal object StremioLinks{
 // Out-of-scope integrations fail loudly. No model, catalogue or launcher call in a replay.
 internal object HeadsetAcceptance { const val TITLE="Acceptance checks" }
 internal object YouTubeTool { class Target }
-internal object MovieTool { fun local(text:String):MediaRequest?=error("Unexpected movie lookup") }
+// The room fixture has no media intent. All other unmodelled title lookups still fail.
+private fun noMediaIntent(text: String): MediaRequest? {
+    check(text in setOf("Tell me about the moon", "And its gravity")) { "Unexpected title lookup" }
+    return null
+}
+internal object MovieTool { fun local(text:String):MediaRequest?=noMediaIntent(text) }
 internal object EpisodeTool {
-    fun local(text:String):MediaRequest?=error("Unexpected episode lookup")
+    fun local(text:String):MediaRequest?=noMediaIntent(text)
     fun candidate(text:String):Boolean=error("Unexpected title matching")
     fun hasOrdinal(text:String):Boolean=error("Unexpected title matching")
 }

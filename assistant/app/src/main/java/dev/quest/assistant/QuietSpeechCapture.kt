@@ -40,7 +40,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val approval:Boolean=false,private val armed:AtomicBoolean=AtomicBoolean(true),
     private val stage:(String)->Unit={},private val level:(Int,Int)->Unit={_,_->},
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
-    private val requireUnsilenced:Boolean=false,private val backgroundCommands:Boolean=false,
+    private val backgroundCommands:Boolean=false,
     private val mediaNearby:Boolean=false,private val continuous:Boolean=false,private val pausedPlayer:Boolean=false,
     private val stremioPicker:Boolean=false,
     private val queuedTurn:((Long)->Unit)?=null,
@@ -64,7 +64,7 @@ internal class QuietSpeechCapture(private val context:Context,
         private val interruptWorker=Executors.newSingleThreadExecutor{r->Thread(r,"quest-stop-decoder")}
         private val slots=java.util.concurrent.Semaphore(2)
         private var modelReady=false // accessed only by worker
-        private fun modelPath(context:Context):String{
+        internal fun modelPath(context:Context):String{
             val dir=File(context.noBackupFilesDir,"quiet-speech").apply{mkdirs()}
             val file=File(dir,"base-en-q5-1.bin")
             fun verified(f:File):Boolean{
@@ -89,19 +89,39 @@ internal class QuietSpeechCapture(private val context:Context,
         }
     }
     private val ui=Handler(Looper.getMainLooper())
-    private val cancelled=AtomicBoolean(false)
+    private val guard=MicrophoneGuard(::currentIssue,::notifyFailure)
+    private val cancelled=guard.cancelled
+    private val audio by lazy { requireNotNull(context.getSystemService(android.media.AudioManager::class.java)) }
     private val audioLock=Any()
     private var record:AudioRecord?=null
     fun start(){worker.execute{run()}}
     fun stop(){
-        cancelled.set(true)
+        guard.stop()
         synchronized(audioLock){record?.let{runCatching{if(it.recordingState==AudioRecord.RECORDSTATE_RECORDING)it.stop()}}}
     }
-    private fun postReady(){ui.post{if(!cancelled.get())ready()}}
+    // Horizon mute and Android's concurrent capture policy are independent.
+    // A one-shot recorder is closed during inference, but its permission and
+    // system mute must still be checked when the result reaches the UI.
+    private fun currentIssue():MicrophoneIssue? = try {
+        val granted=context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED
+        val silenced=synchronized(audioLock){record?.activeRecordingConfiguration?.isClientSilenced==true}
+        MicrophoneIssue.detect(granted,audio.isMicrophoneMute,silenced)
+    }catch(_:SecurityException){MicrophoneIssue.PERMISSION}
+    catch(_:RuntimeException){MicrophoneIssue.UNAVAILABLE}
+    private fun postReady(){ui.post{if(guard.available())ready()}}
     private fun postStage(text:String){ui.post{if(!cancelled.get())stage(text)}}
     private fun postLevel(rms:Int,threshold:Int){ui.post{if(!cancelled.get())level(rms,threshold)}}
-    private fun postResult(value:QuietTranscript?){ui.post{if(!cancelled.get())result(value)}}
-    private fun postFailure(message:String){ui.post{if(!cancelled.get())failure(message)}}
+    private fun fresh(lastVoice:Long)=guard.fresh(lastVoice,android.os.SystemClock.elapsedRealtime())
+    private fun postResult(value:QuietTranscript?,lastVoice:Long){
+        // Even an expired one-shot needs to let its owner reopen the microphone.
+        ui.post{if(guard.available())result(value?.takeIf{fresh(lastVoice)})}
+    }
+    private fun notifyFailure(message:String){
+        MicrophoneIssue.entries.firstOrNull{it.message==message}?.let{
+            android.util.Log.i("QuestContinuous","mic_blocked reason="+it.name)
+        }
+        ui.post{if(guard.mayReportFailure())failure(message)}
+    }
     private fun clearRecord(r:AudioRecord){
         synchronized(audioLock){
             if(record===r)record=null
@@ -131,18 +151,18 @@ internal class QuietSpeechCapture(private val context:Context,
 
     // Keep the recording worker free while a bounded Stop-only clip is decoded.
     // A completed media task invalidates this owner even during native inference.
-    private fun interruptClip(clip:ShortArray){
+    private fun interruptClip(clip:ShortArray,lastVoice:Long){
         if(!stopSlots.tryAcquire()){
             clip.fill(0)
             android.util.Log.i("QuestContinuous","stop_queue_full")
-            postResult(null)
+            postResult(null,lastVoice)
             return
         }
         interruptWorker.execute {
             try{
-                postResult(QuietDecoder.interrupt(clip,cancelled::get))
-            }catch(_:Exception){postResult(null)}
-            catch(_:LinkageError){postFailure("Local speech unavailable.")}
+                postResult(QuietDecoder.interrupt(clip){!fresh(lastVoice)},lastVoice)
+            }catch(_:Exception){postResult(null,lastVoice)}
+            catch(_:LinkageError){guard.fail("Local speech unavailable.")}
             finally{clip.fill(0);stopSlots.release()}
         }
     }
@@ -162,7 +182,7 @@ internal class QuietSpeechCapture(private val context:Context,
         decoder.execute{
             val began=android.os.SystemClock.elapsedRealtime()
             try{
-                val stale={cancelled.get()||android.os.SystemClock.elapsedRealtime()-lastVoice>15_000L}
+                val stale={!fresh(lastVoice)}
                 if(!stale()){
                     var fallback=false
                     val value=firstPass(clip,early,stale){fallback=true}
@@ -188,7 +208,7 @@ internal class QuietSpeechCapture(private val context:Context,
                         val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer,stremioPicker))answer else null
                         if(brief&&safe==null)android.util.Log.i("QuestContinuous","ignored kind=brief id="+id)
                         ui.post{
-                            if(!cancelled.get()){
+                            if(guard.available()&&fresh(lastVoice)){
                                 onTurn?.invoke(id,lastVoice)
                                 result(safe)
                             }
@@ -200,7 +220,7 @@ internal class QuietSpeechCapture(private val context:Context,
             }finally{
                 clip.fill(0)
                 early.invalidate()
-                if(cancelled.get()||android.os.SystemClock.elapsedRealtime()-lastVoice>15000L)
+                if(!fresh(lastVoice))
                     android.util.Log.i("QuestContinuous","expired_or_cancelled id="+id)
                 ui.post{if(!cancelled.get())onDecode?.invoke(false)}
                 slots.release()
@@ -209,11 +229,8 @@ internal class QuietSpeechCapture(private val context:Context,
     }
     @SuppressLint("MissingPermission")
     private fun run(){
-        if(cancelled.get())return
+        if(!guard.available())return
         val app=context.applicationContext
-        if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
-            postFailure("Microphone permission has not been granted.");return
-        }
         val speechGate=onSpeech?.let{SpeechMuteGate()}
         fun signal(value:Boolean?){
             if(value!=null&&onSpeech!=null)ui.post{if(!cancelled.get())onSpeech.invoke(value)}
@@ -236,6 +253,7 @@ internal class QuietSpeechCapture(private val context:Context,
         val utterance=ShortArray((QuietEndpoint.MAX_FRAMES+QuietEndpoint.PREROLL_FRAMES+2)*frame.size)
         var index=0;var ringCount=0;var used=0;var noise=30.0;var ticks=0;var voicedFrames=0
         var phase="loading the English model"
+        var capturing=false
         var pcm:ShortArray?=null
         try{
             if(!modelReady){
@@ -243,8 +261,8 @@ internal class QuietSpeechCapture(private val context:Context,
                 if(!QuietNative.prepare(modelPath(app)))error("Could not initialize local model")
                 modelReady=true
             }
-            if(cancelled.get())return
-            phase="opening the microphone"
+            if(!guard.available())return
+            capturing=true
             postStage("Opening microphone…")
             val rate=QuietEndpoint.SAMPLE_RATE
             val minimum=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
@@ -277,20 +295,15 @@ internal class QuietSpeechCapture(private val context:Context,
                 if(r.state!=AudioRecord.STATE_INITIALIZED)error("Microphone could not initialize")
                 synchronized(audioLock){
                     if(cancelled.get())return
-                    if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)error("Permission withdrawn")
+                    if(!guard.available())return
                     record=r;r.startRecording()
                     if(r.recordingState!=AudioRecord.RECORDSTATE_RECORDING)error("Microphone not recording")
                 }
-                phase="reading microphone audio"
-                val audio=requireNotNull(app.getSystemService(android.media.AudioManager::class.java))
                 var echoActive=false
                 var previousProfile=""
-                fun checkSilenced(){
-                    if(!requireUnsilenced&&!isolate)return
-                    val input=r.activeRecordingConfiguration
-                    if(requireUnsilenced&&(audio.isMicrophoneMute||input?.isClientSilenced==true))
-                        error("Android silenced the microphone")
+                fun updateEcho(){
                     if(!isolate)return
+                    val input=r.activeRecordingConfiguration
                     // Re-check the routed stream after start and while listening. Android may
                     // supply its own preprocessing or revoke control when routes change.
                     val systemEcho=runCatching{input?.effects?.any{
@@ -304,14 +317,14 @@ internal class QuietSpeechCapture(private val context:Context,
                         previousProfile=profile
                     }
                 }
-                checkSilenced()
+                if(!guard.available())return
+                updateEcho()
                 // The attended level test uses the actual playback recorder and echo profile.
                 // Its fixed windows never enter live recognition, dispatch or conversation.
                 levelTest?.let { test ->
                     test(r,alternate,echoActive)
                     return
                 }
-                postReady()
                 while(!cancelled.get()){
                     var n=0
                     while(n<frame.size&&!cancelled.get()){
@@ -320,6 +333,10 @@ internal class QuietSpeechCapture(private val context:Context,
                         n+=count
                     }
                     if(cancelled.get())return
+                    // Wait for a real frame before advertising readiness. Poll
+                    // every 200 ms even in silence and recheck at each endpoint.
+                    if(ticks%10==0&&!guard.available())return
+                    if(ticks==0)postReady()
                     var squares=0.0
                     for(v in frame){val x=v.toDouble();squares+=x*x}
                     val rms=sqrt(squares/frame.size)
@@ -327,7 +344,7 @@ internal class QuietSpeechCapture(private val context:Context,
                     val gate=if(mediaNearby&&!interruptOnly)maxOf(125.0,threshold*1.25) else threshold
                     val voiced=rms>=gate
                     if(++ticks%50==0){
-                        checkSilenced()
+                        updateEcho()
                         postLevel(rms.toInt(),kotlin.math.ceil(gate).toInt())
                     }
                     // Never accumulate approval audio before the dialog is actually
@@ -378,6 +395,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             postStage("Incomplete or overlong audio discarded. Listening…")
                         }
                         QuietEndpoint.Event.COMPLETE->{
+                            if(!guard.available())return
                             if(!continuous&&!shortPreview&&preview.pending())break
                             // Preserve a little trailing silence; discard the rest.
                             val kept=if(interruptOnly||approval||backgroundCommands)used.coerceAtLeast(frame.size)
@@ -400,12 +418,13 @@ internal class QuietSpeechCapture(private val context:Context,
                     }
                 }
             }finally{runCatching{echo?.release()};clearRecord(r)}
+            capturing=false
             val closed=android.os.SystemClock.elapsedRealtime()
             if(cancelled.get())return
             if(interruptOnly&&onDecode!=null){
                 val clip=pcm?:return
                 pcm=null
-                interruptClip(clip)
+                interruptClip(clip,lastVoice)
                 return
             }
             phase="decoding speech"
@@ -424,9 +443,13 @@ internal class QuietSpeechCapture(private val context:Context,
             if(ordinary)android.util.Log.i("QuestVoiceTiming",
                 "end_ms="+(closed-lastVoice)+" start_ms="+(decodeStart-lastVoice)+
                 " ready_ms="+(end-lastVoice)+" overlap="+preview.pending()+" retry="+(retry||preview.retried)+" usable="+(value?.usableForPrompt()==true))
-            postResult(value)
-        }catch(ex:Exception){postFailure("Local speech failed while "+phase+" ("+ex.javaClass.simpleName+"). Restart Voice Mode or type.")}
-        catch(_:LinkageError){postFailure("The local speech engine could not load. Voice Mode stopped.")}
+            postResult(value,lastVoice)
+        }catch(ex:Exception){
+            if(capturing){
+                if(guard.available())guard.fail(MicrophoneIssue.UNAVAILABLE.message)
+            }else guard.fail("Local speech failed while "+phase+". Restart Voice Mode or type.")
+        }
+        catch(_:LinkageError){guard.fail("The local speech engine could not load. Voice Mode stopped.")}
         finally{preview.invalidate();frame.fill(0);ring.forEach{it.fill(0)};utterance.fill(0);pcm?.fill(0)}
     }
 }

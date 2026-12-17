@@ -157,7 +157,7 @@ internal class VoicePractice(
                 }
             },
             failure = { if (valid()) { status = "Microphone unavailable. No settings changed."; close() } },
-            approval = index % 3 != 0, armed = arm, requireUnsilenced = true, practiceInput = index >= 3
+            approval = index % 3 != 0, armed = arm, practiceInput = index >= 3
         ).also { it.start() }
         ui.postDelayed({
             if (valid()) { status = "Voice setup timed out. Microphone setting unchanged."; close() }

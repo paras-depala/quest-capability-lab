@@ -33,6 +33,14 @@ class ObserverTest(unittest.TestCase):
         rows = [prefix + s for s in ok + invalid] + [prefix.replace("QuestContinuous", "Other") + "voice_off"]
         self.assertEqual(ok, [s for _, s in observer.live_receipts("\n".join(rows))])
 
+    def test_microphone_diagnostics_emit_only_known_restrictions(self):
+        prefix = "1234567890.011 123 456 I QuestContinuous: mic_blocked reason="
+        expected = ["PERMISSION", "MUTED", "SILENCED", "UNAVAILABLE"]
+        data = "\n".join(prefix + reason for reason in expected + ["personal", "MUTED text=private", "SILENCED_OTHER"])
+        self.assertEqual(["mic_blocked reason=" + reason for reason in expected],
+                         [msg for _, msg in observer.live_receipts(data)])
+        self.assertEqual([], list(observer.receipts(data)))
+
     def test_speech_mute_events_are_closed_and_live_only(self):
         prefix = "1234567890.011 123 456 I QuestContinuous: "
         valid = ["speech_mute=" + state for state in

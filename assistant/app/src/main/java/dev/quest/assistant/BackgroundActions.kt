@@ -23,7 +23,7 @@ internal class BackgroundActions(context:Context,private val text:String,private
         val until=SystemClock.elapsedRealtime()+if(action.playback)300_000L else 15_000L
         val session=AssistantSession
         fun valid()=active()&&!cancelled.get()&&!result.isDone&&SystemClock.elapsedRealtime()<until&&
-            session.busy&&session.creditsVerified&&session.mediaPreauthorized&&session.policy=="optional"&&
+            session.busy&&session.creditsVerified&&session.appsPreauthorized&&(!action.playback||session.mediaAllowed)&&session.policy=="optional"&&
             epoch==session.nativePermissionEpoch&&thread==session.activeThreadId()&&owner==session.account?.id
         val unavailable=ActionResult("unavailable","This request needs the active Assistant panel or session permissions.")
         main.post {

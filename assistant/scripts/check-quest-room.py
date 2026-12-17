@@ -1,10 +1,11 @@
-"""Enter Rosie's room from an empty panel. Only the debug app operates its own tabs."""
+"""Check room tabs from an empty panel or synthetic speech from the idle shell."""
 
 import argparse
 import importlib.util
 import json
 from pathlib import Path
 import re
+import subprocess
 import time
 
 spec = importlib.util.spec_from_file_location("routes", Path(__file__).with_name("check-quest-routes.py"))
@@ -13,6 +14,102 @@ spec.loader.exec_module(routes)
 Blocked = routes.Blocked
 APP = routes.controls.device.ASSISTANT
 JOB = "room-avatars"
+
+
+SYNTHETIC = ("synthetic-voice", "synthetic-room-voice")
+MEDIA_FLAGS = {kind + "_" + when for kind in ("media", "unknown")
+               for when in ("initial", "before", "at_reply", "after")}
+PROOF = {"exact", "prompt", "rosie", "signal", "advanced", "completed"}
+FLAGS = MEDIA_FLAGS | PROOF | {"room", "xr_ready", "continuous", "speech_track", "automatic"}
+TIMINGS = {"decode_ms", "first_frame_ms", "duration_ms", "elapsed_ms", "position_ms"}
+STAGES = {"setup", "idle", "room_launch", "room_focus", "scope", "media_before",
+          "model", "decode", "output_disabled", "media_at_reply", "playback",
+          "settle", "playback_evidence", "prompt_evidence", "verified", "engine_unavailable"}
+
+
+def synthetic_evidence(raw, immersive, report):
+    # Instrumentation failures can include arbitrary crash messages. Only copy fixed fields.
+    result = {}
+    for name, value in re.findall(r"^INSTRUMENTATION_RESULT: (\w+)=(.*)$", raw, re.M):
+        if name in result:
+            raise Blocked("duplicate-voice-result")
+        if name in FLAGS and value in ("true", "false"):
+            result[name] = value == "true"
+        elif name in TIMINGS and re.fullmatch(r"\d{1,6}", value):
+            result[name] = int(value)
+        elif name == "voice_probe" and value in STAGES:
+            result[name] = value
+    report["evidence"] = result
+    if (re.findall(r"^INSTRUMENTATION_CODE: (.*)$", raw, re.M) != ["-1"]
+            or result.get("voice_probe") != "verified" or result.get("room") is not immersive
+            or result.get("xr_ready", False) is not immersive
+            or not all(result.get(name) is False for name in MEDIA_FLAGS)
+            or not all(result.get(name) is True for name in PROOF)
+            or not TIMINGS.issubset(result)
+            or not 0 < result["position_ms"] <= result["duration_ms"]
+            or result["first_frame_ms"] >= result["elapsed_ms"]):
+        raise Blocked("synthetic-evidence-incomplete")
+
+
+class SyntheticVoice(routes.controls.Controls):
+    """Named, idle-only USB job. Instrumentation restarts the target process."""
+
+    def idle_shell(self):
+        if self.shell("am", "get-current-user").strip() != "0":
+            raise Blocked("primary-user-required")
+        if "mInputShown=true" in self.shell("dumpsys", "input_method"):
+            raise Blocked("keyboard")
+        services = self.shell("dumpsys", "activity", "services", APP)
+        if "BackgroundVoiceService" in services or "VisionCaptureService" in services:
+            raise Blocked("active-service")
+        activities = self.shell("dumpsys", "activity", "activities")
+        if re.search(r"ActivityRecord\{[^\n}]*dev\.quest\.assistant/", activities):
+            raise Blocked("assistant-activity")
+        resumed = [line for line in activities.splitlines() if "resumedactivity" in line.lower()]
+        owner = r"\bu0 com\.oculus\.vrshell/(?:com\.oculus\.vrshell)?\.MainActivity\b"
+        if not resumed or not all(re.search(owner, line) for line in resumed):
+            raise Blocked("non-shell-activity")
+        windows = self.shell("dumpsys", "window", "displays")
+        role, token = routes.focus_kind(windows)
+        if role != "shell" or not re.search(r"mCurrentFocus=Window\{" + token + " " + owner, windows):
+            raise Blocked("non-shell-focus")
+        return token
+
+    def instrument(self, job):
+        if job not in SYNTHETIC:
+            raise Blocked("unknown-job")
+        try:
+            result = subprocess.run(
+                [self.adb, "-s", self.serial, "shell", "am", "instrument", "-w", "-r", "-e",
+                 "job", job, APP + "/.SyntheticVoiceCheck"],
+                capture_output=True, timeout=85, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Blocked("instrumentation-unavailable") from error
+        if result.returncode:
+            raise Blocked("instrumentation-failed")
+        return result.stdout
+
+    def run(self, version, digest, report):
+        if tuple(map(int, version.split("."))) < (0, 12, 91):
+            raise Blocked("synthetic-voice-build-required")
+        self.verify_candidate(version, digest)
+        report.update(stage="preflight", microphone="untested", chat="stub", audibility="untested")
+        packages = self.shell("cmd", "package", "list", "packages", "-U", "-s", "--user", "0", "com.oculus.vrshell")
+        self.shell_uid = routes.controls.one(
+            r"^package:com\.oculus\.vrshell uid:([1-9]\d{4})\s*$", packages, "shell-uid")
+        if int(routes.controls.one(r"^[ \t]*level:\s*(\d+)\s*$", self.shell("dumpsys", "battery"), "battery")) <= 5:
+            raise Blocked("battery-reserve")
+        token = self.idle_shell()
+        original = self.idle_level()
+        if token != self.idle_shell() or original != self.idle_level():
+            raise Blocked("session-changed")
+        report["stage"] = "instrumentation"
+        synthetic_evidence(self.instrument(report["job"]), report["job"] == "synthetic-room-voice", report)
+        report["stage"] = "postflight"
+        if self.idle_level() != original:
+            raise Blocked("audio-changed")
+        report.update(stage="complete", result="SYNTHETIC_VERIFIED")
 
 
 def evidence(lines):
@@ -252,7 +349,7 @@ class SceneTabs(routes.controls.Controls):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--job", choices=[JOB], required=True)
+    parser.add_argument("--job", choices=[JOB, *SYNTHETIC], required=True)
     parser.add_argument(
         "--scene-tabs",
         action="store_true",
@@ -261,7 +358,7 @@ def main():
     for name in ("adb", "serial", "version", "sha256"):
         parser.add_argument("--" + name, required=True)
     args = parser.parse_args()
-    report = {"job": JOB, "stage": "candidate", "result": "FAIL", "physical_pick": "untested"}
+    report = {"job": args.job, "stage": "candidate", "result": "FAIL", "physical_pick": "untested"}
     try:
         if not re.fullmatch(r"[A-Za-z0-9]{6,48}", args.serial):
             raise Blocked("usb-serial")
@@ -269,7 +366,12 @@ def main():
             r"[a-fA-F0-9]{64}", args.sha256
         ):
             raise Blocked("candidate-identity")
-        job = SceneTabs if args.scene_tabs else Room
+        if args.job in SYNTHETIC:
+            if args.scene_tabs:
+                raise Blocked("incompatible-checks")
+            job = SyntheticVoice
+        else:
+            job = SceneTabs if args.scene_tabs else Room
         job(args.adb, args.serial).run(args.version, args.sha256, report)
     except Blocked as error:
         report["failure_stage"] = str(error)

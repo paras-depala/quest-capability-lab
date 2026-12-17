@@ -12,11 +12,15 @@ A standalone assistant for Quest 3 and Quest 3S. The Android package is `dev.que
 
 ### Chat and controls in the room
 
-The room panel shows the six most recent messages and accepts typed conversation. For hands-free conversation and actions, use **Start Rosie** in the main window before entering. The room's separate **Start listening** button enables local room navigation only. **Open full window** gives you all the usual settings, tools and approvals. The full window takes input focus. Its **Chat** and **Work** tabs still switch personas. Use **Back to avatars** to interact with the 3D figures again.
+**Start listening** in the room lets you talk to either avatar without a wake word. The room shows listening, local transcription, processing and reply status. Say **Stop** to interrupt, **Stop listening** to turn off the mic, or **Repeat** to hear the last answer. Switching between Chat and Work keeps the same conversation. Speaking leaves the text in the message box alone.
 
-Choose **Room controls** for **Bring avatars into view**, **Load room geometry**, **Open room setup**, **Stop avatar movement** or **Switch to windowed mode**. Picking an avatar needs no room scan. For room geometry, enable **Menu → Custom access → Room geometry → Apply** in the main window or use **Start Rosie** with default access. Choose **Load room geometry** in the room and respond to the system permission prompt if shown.
+For listening in other apps, use **Start Rosie** in the main window before entering the room. Rosie keeps that listener while the room is open. If you start listening in the room alone, foreground voice pauses when you leave Assistant. **Open full window** gives you settings, account setup, tools and review controls. Use **Back to avatars** to return.
+
+Choose **Room controls** for **Bring avatars into view**, **Load room geometry**, **Open room setup**, **Stop avatar movement** or **Switch to windowed mode**. Picking an avatar needs no room scan. Room geometry is enabled by default. If you disabled it, choose **Menu → Custom access → Room geometry → Apply** in the main window. Choose **Load room geometry** in the room and respond to the system permission prompt if shown.
 
 Use **Menu → Avatar settings** for Stationary / Follow / Patrol and adjustable Wave / Pulse / None reactions and cooldown. Stationary is default. Experimental short-step motion requires real current-room geometry, stops on missing room, permission, tracking or focus, checks floor support and raycast clearance, and is not certified collision avoidance. Do not follow avatars physically.
+
+On an idle headset, the debug job `assistant/scripts/check-quest-room.py --job synthetic-room-voice` accepts the same candidate arguments as the controls jobs below. It restarts the app, opens the room, requires OpenXR focus, decodes generated speech and supplies a fixed reply through the room speech owner. The report separates prompt matching, idle audio, automatic or requested playback and actual output progress. The standalone variant `--job synthetic-voice` isolates the decoder and speaker. Neither job records the wearer or sends a chat request.
 
 The developer job `assistant/scripts/check-quest-room.py --job room-avatars` takes the same candidate arguments as the controls jobs below. Start from a fresh idle debug panel with stationary avatars, an empty draft and voice off. The job opens the room and checks the real in-scene tab callbacks, focus, listener registration and selection restoration. It leaves the room open. If Home or Library keeps focus, dismiss it to return to the room. The launch check is deliberately cancelled on pause.
 
@@ -71,9 +75,9 @@ The named developer job `assistant/scripts/check-panel-resize.py --job stremio-p
 
 ## What Start Rosie enables
 
-Typing already allows ordinary device, installed-app and media actions. **Start Rosie** adds microphone use, background listening, room access and supported app closing for the session. Nearby speech can trigger actions without a wake word. Speech recognition runs locally. Requests and relevant context can go to ChatGPT. Closing an app may discard unsaved work. The microphone can stay on after the panel closes while the headset is awake.
+**Start Rosie** turns on the microphone. By default Rosie listens across apps while the headset is awake and speaks replies. Nearby speech can trigger requests. Recognition runs locally. Requests and relevant conversation context can go to ChatGPT. **Stop listening** releases the mic. **Stop** interrupts the reply or task. **Menu → End session** returns to typing.
 
-**Stop listening** turns off voice. **Stop** interrupts a response or task. **Menu → End session** returns to typing with ordinary tools. **Menu → Custom access** can narrow the session. After a custom setup the start button resumes panel voice while keeping your restrictions. System grants, device pairing, screen capture and remote approvals keep their separate checks. Payments remain unavailable.
+**Menu → Custom access** saves individual choices for the mic, background use, spoken replies with and without voice, spoken approvals, app and media control, room geometry, device tools, confirmation and local history. Routine capabilities are available by default. Android, Meta, accessibility, account, device pairing and screen capture still use their own permission flows. Remote actions still need approval. Force-stopping an app can discard unsaved work and requires approval unless explicitly allowed for this session. Payments and chargeable transactions are unavailable.
 
 ## Stremio 2D player controls
 
@@ -230,7 +234,7 @@ For spoken Stremio 2D series playback, Rosie checks exact catalogue titles first
 
 **Start Rosie** enables voice across apps for this session. **Panel only** means leaving Assistant will pause voice input. “Opening microphone” means the recorder is still starting. For a narrower scope use **Menu → Custom access**.
 
-Choose **Stop listening** to release the microphone while letting the current task finish. **Stop** cancels work or a reply. **Menu → End session** also revokes expanded access. With listening off, there is no wake-word listener or voice-triggered restart.
+Choose **Stop listening** to release the microphone. **Stop** cancels work or a reply. **Menu → End session** also revokes expanded access. With listening off, there is no wake-word listener or voice-triggered restart.
 
 Shizuku now has a dedicated connection dialog with official-manager launch, official downloads and setup guide, session permissions, Connect, Disconnect and Refresh. It reports not installed, not running, authorization needed, connecting, connected, or unsupported backend. The existing official Shizuku dependency (already in this project, explicitly requested by the user) is unchanged; no new package or unofficial fork is added. Requesting connection uses Shizuku's permission and binder listeners, automatically continuing on return after consent. The actual restricted Binder UserService is released on panel pause; an explicit connection intention survives ordinary activity pause/resume in memory only, and reconnects while session permission remains valid. Disconnect, session revocation or destruction releases the service and clears the intention. No root, arbitrary shell, silent OS grants or background execution. Owner UID is resolved from the exact installed Quest Assistant package, and both the shell UID and caller UID remain checked. The service remains limited to validated launchable non-system app force-stop. Force-stop may discard unsaved work. No extra approvals for supported native actions when the explicit master session grant is selected; OS authorization is still required.
 

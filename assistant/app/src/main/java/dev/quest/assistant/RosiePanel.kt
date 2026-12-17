@@ -132,7 +132,8 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
     private var short=false
     private var lastSize=-1L
     private var micState=""
-    private var wideAccess=true
+    private var acrossApps=true
+    private var voiceEnabled=true
 
     init{
         orientation=VERTICAL
@@ -212,7 +213,7 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
         suggestions.getChildAt(2).visibility=if(narrow)GONE else VISIBLE
     }
 
-    fun voice(active:Boolean,detail:String,full:Boolean){
+    fun voice(active:Boolean,detail:String,background:Boolean,enabled:Boolean=true){
         if(active!=listening){
             listening=active;orb.listening(active)
             val title=if(active)"Stop listening" else "Start Rosie"
@@ -223,16 +224,17 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
                 else ripple(0xffd8caff.toInt(),end=0xffb29eff.toInt())
             caption.setTextColor(if(active)mint else muted)
         }
-        micState=detail;wideAccess=full
+        micState=detail;acrossApps=background;voiceEnabled=enabled
         updateCaption()
     }
 
     private fun updateCaption(){
         val info=when{
             listening==true -> micState
-            !wideAccess -> "Restart voice with your custom access."
-            narrow -> "Hands-free in all apps. Room and device control this session."
-            else -> "Listen across apps this session. Allow room access, brightness changes, resizing and app closing."
+            !voiceEnabled -> "Voice is off. Select Start Rosie to open Custom access."
+            !acrossApps -> "Listen in the Assistant window and avatar room only."
+            narrow -> "Hands-free across apps. Say Stop listening to pause."
+            else -> "Listen across apps without a wake word. Say Stop listening to pause."
         }
         if(caption.text.toString()!=info)caption.text=info
     }

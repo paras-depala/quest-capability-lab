@@ -34,7 +34,23 @@ class BackgroundVoiceService : Service() {
         private var panelGone=false
         // Installed only while the immersive scene has XR focus. The same
         // continuous microphone keeps handling chat, media and interruption.
-        internal var roomControl:((UiSpeech)->Boolean)?=null
+        private var roomControl:((UiSpeech)->Boolean)?=null
+        private var roomHeard:((String)->Unit)?=null
+        private var roomContext: String? = null
+
+        // Keep the service as owner, but retire audio from an earlier XR interval,
+        // persona or thread. A queued utterance cannot cross into the new room.
+        internal fun bindRoom(control:(UiSpeech)->Boolean, heard:(String)->Unit, context:String?) {
+            if(context==null && roomControl!==control)return
+            if(roomControl===control && roomContext==context)return
+            roomControl=control.takeIf { context!=null }
+            roomHeard=heard.takeIf { context!=null }
+            roomContext=context
+            running?.stopCapture()
+        }
+
+        internal fun playbackFrame()=running?.takeIf { it.speaking }?.speech?.playbackFrame()
+        internal fun repeatInRoom(text:String){running?.takeIf { it.canListen() }?.speak(text)}
 
         internal fun panelResumed(){panelGone=false}
         internal fun releaseSpeechMute():Boolean{
@@ -61,7 +77,7 @@ class BackgroundVoiceService : Service() {
 
         internal fun enable(activity: Activity) {
             if (enabled() || !activity.hasWindowFocus() || activity.isFinishing ||
-                !AssistantSession.voiceModeActive || !AssistantSession.microphoneAllowed ||
+                !AssistantSession.backgroundAllowed || !AssistantSession.voiceModeActive || !AssistantSession.microphoneAllowed ||
                 activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
             ) return
             activeGrant = ++nextGrant
@@ -131,7 +147,7 @@ class BackgroundVoiceService : Service() {
     private val speechMute by lazy { androidSpeechMute(this){trace("speech_mute="+it)} }
     private fun silencePlayback(active:Boolean) {
         if(!active){speechMute.release();return}
-        if(!canListen()||session.busy||speaking||!window.awake(SystemClock.elapsedRealtime())||
+        if(!session.mediaAllowed||!canListen()||session.busy||speaking||!window.awake(SystemClock.elapsedRealtime())||
             !mediaPlaying())return
         speechMute.begin(SystemClock.elapsedRealtime(),MediaNavigation.playbackTarget())
     }
@@ -146,7 +162,7 @@ class BackgroundVoiceService : Service() {
     }
     private fun duck(){
         val now=SystemClock.elapsedRealtime()
-        if(focusDisabled||focus!=null||now<nextFocus||!canListen()||!mediaPlaying()||
+        if(!session.mediaAllowed||focusDisabled||focus!=null||now<nextFocus||!canListen()||!mediaPlaying()||
             MediaNavigation.playbackTarget()==null)return
         val audio=getSystemService(android.media.AudioManager::class.java)
         val attrs=android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
@@ -245,7 +261,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun permitted() = grant != 0L && grant == activeGrant && session.policy != null && session.voiceModeActive &&
-        session.microphoneAllowed && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        session.backgroundAllowed && session.microphoneAllowed && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun canListen() = foreground && permitted() && !window.expired(SystemClock.elapsedRealtime()) &&
         getSystemService(PowerManager::class.java).isInteractive && !VoiceNavigation.reservesMicrophone() &&
@@ -258,6 +274,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun listenInBackground(now: Long) {
+        if (speaking && !session.shouldSpeakReplies) stopSpeech()
         if(routedOp>=0&&(!session.busy||session.operationToken()!=routedOp)){
             trace("completed id="+lastId+" action_ms="+(now-dispatchedAt)+" total_ms="+(now-heardAt)+
                 " outcome="+if(session.operationToken()!=routedOp)"superseded" else session.checkEvidence.name)
@@ -271,7 +288,7 @@ class BackgroundVoiceService : Service() {
         }
         if (session.replySerial != observedReply) {
             observedReply = session.replySerial
-            if (session.claimSpokenReply(observedReply)) speak(session.spokenReply)
+            if (session.shouldSpeakReplies && session.claimSpokenReply(observedReply)) speak(session.spokenReply)
         }
         val approval = pendingApproval?.takeIf { it.ready(now) && !speaking && !session.busy }
         // Open the echo-controlled input immediately on Resume so the next
@@ -388,14 +405,13 @@ class BackgroundVoiceService : Service() {
                     if(foreground){
                         failures=(failures+1).coerceAtMost(5)
                         nextCapture=SystemClock.elapsedRealtime()+failures*1500L
-                        show("Microphone unavailable · waiting for access")
+                        show(it)
                         trace("mic_unavailable")
                     }
                 },
                 approval = approval != null,
                 interruptOnly = interruptOnly,
                 playback = speaking,
-                requireUnsilenced = true,
                 backgroundCommands = false,
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
                 stremioPicker=players?.target?.packageName=="com.stremio.twod",
@@ -474,6 +490,7 @@ class BackgroundVoiceService : Service() {
                 val rejection=ContinuousVoice.rejection(value,nearby,follow,if(now<echoUntil)lastSpoken else "",
                         session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")
                 if(rejection==null){
+                    roomHeard?.invoke(value.text)
                     val local=QuestControl.spoken(value,nearby)
                     if(local!=null){
                         ContinuousChecks.stop()
@@ -501,17 +518,19 @@ class BackgroundVoiceService : Service() {
         if(synthetic&&step is MediaConversation.Resize)return
         if(step!=null||request!=null){
             if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Say that again?");return}
-            if(!session.mediaPreauthorized){speak("Enable media actions.");return}
+            if(if(step!=null) !session.canFollow(step) else !session.mediaPreauthorized){
+                speak("Check permission for this action in the Assistant panel.");return
+            }
             trace("media="+(step?.javaClass?.simpleName?:request?.app?.name))
             if(step!=null)session.followMedia(text,step,!synthetic,::canListen)
             else session.backgroundMedia(text,requireNotNull(request),::canListen,!synthetic)
             return
         }
         if(synthetic)return
-        if(SubmissionPolicy.requiresApproval(session.policy,false)){
+        if(SubmissionPolicy.requiresApproval(session.policy,session.requireReview)){
             speak("Open the panel to approve sending a chat request.");return
         }
-        val executor=if((confident||settings)&&session.mediaPreauthorized)BackgroundActions(this,text,::canListen) else null
+        val executor=if((confident||settings)&&session.appsPreauthorized)BackgroundActions(this,text,::canListen) else null
         trace("chat tools="+(executor!=null))
         if(!session.send(text,executor,spokenRequest=true))speak("Check the chat connection.")
     }
@@ -539,7 +558,7 @@ class BackgroundVoiceService : Service() {
                 val prior = session.replySerial
                 session.cancel(stopReplyOnly=true)
                 session.setMotion("Stationary")
-                val result = if (session.replySerial != prior && session.claimSpokenReply(session.replySerial)) {
+                val result = if (session.shouldSpeakReplies && session.replySerial != prior && session.claimSpokenReply(session.replySerial)) {
                     observedReply = session.replySerial
                     session.spokenReply
                 } else "Stopped."
@@ -554,7 +573,7 @@ class BackgroundVoiceService : Service() {
             }
             BackgroundVoiceWindow.Command.STATUS -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.STATUS)
-                speak(QuestStatus.read(this,QuestCommand.Info.BATTERY))
+                speak(if(session.nativeToolsAllowed)QuestStatus.read(this,QuestCommand.Info.BATTERY) else "Device tools are off.")
             }
             BackgroundVoiceWindow.Command.CHAT -> select("Chat")
             BackgroundVoiceWindow.Command.WORK -> select("Work")
@@ -565,7 +584,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun playback(control: PlaybackControl?) {
-        if (!session.nativeToolsAllowed || !session.installedAppsAllowed || !MediaNavigation.available()) {
+        if (!session.mediaAllowed || !session.nativeToolsAllowed || !session.installedAppsAllowed || !MediaNavigation.available()) {
             speak("Enable playback controls.")
             return
         }
@@ -591,7 +610,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun validApproval(approval: PlaybackApproval, now: Long) =
-        canListen() && !session.busy && session.voiceApprovalAllowed && session.nativeToolsAllowed &&
+        canListen() && !session.busy && session.voiceApprovalAllowed && session.mediaAllowed && session.nativeToolsAllowed &&
             session.installedAppsAllowed && approval.valid(now, MediaNavigation.playbackTarget(),
                 session.nativePermissionEpoch, session.operationToken())
 
@@ -634,7 +653,10 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun speak(text: String, onComplete: (Boolean) -> Unit = {}) {
-        if (!canListen()) return
+        if (!canListen() || !session.shouldSpeakReplies) {
+            onComplete(false)
+            return
+        }
         stopSpeech()
         stopCapture()
         speaking = true

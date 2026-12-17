@@ -17,6 +17,68 @@ selection=Chat
 check=tabs_verified"""
 
 
+def fixture(**updates):
+    values = {key: False for key in room.MEDIA_FLAGS}
+    values.update({key: True for key in room.PROOF})
+    values.update(room=True, xr_ready=True, voice_probe="verified", decode_ms=444,
+                  first_frame_ms=380, duration_ms=2000, elapsed_ms=2360, position_ms=1980,
+                  speech_track=True, continuous=True)
+    values.update(updates)
+    return "INSTRUMENTATION_RESULT: unknown=private\n" + "".join(
+        f"INSTRUMENTATION_RESULT: {key}={str(value).lower()}\n" for key, value in values.items()
+    ) + "INSTRUMENTATION_CODE: -1\n"
+
+
+class SyntheticTests(unittest.TestCase):
+    def test_requires_xr_and_playback_for_room_and_redacts_failures(self):
+        report = {}
+        room.synthetic_evidence(fixture(), True, report)
+        self.assertNotIn("private", str(report))
+        room.synthetic_evidence(fixture(room=False, xr_ready=False), False, report)
+        for result in (fixture(room=False), fixture(xr_ready=False), fixture(advanced=False),
+                       fixture(position_ms=0), fixture(signal=False), fixture(rosie=False),
+                       fixture(media_before=True), fixture(unknown_after=True),
+                       fixture(exact=False), fixture(voice_probe="private"), fixture() * 2,
+                       fixture().replace("CODE: -1", "CODE: 0")):
+            with self.assertRaises(room.Blocked):
+                room.synthetic_evidence(result, True, report)
+            self.assertNotIn("private", str(report))
+
+    def test_rejects_non_idle_scope_before_instrumentation(self):
+        from unittest.mock import Mock
+        app = room.SyntheticVoice("never-run", "private")
+        app.verify_candidate = Mock()
+        app.idle_level = Mock(return_value=10)
+        app.instrument = Mock(return_value=fixture())
+        owner = "u0 com.oculus.vrshell/.MainActivity"
+        samples = {
+            "am": "0", "cmd": "package:com.oculus.vrshell uid:10069",
+            "battery": "level: 41", "input_method": "mInputShown=false",
+            "services": "MediaNavigationService",
+            "activities": "mResumedActivity: ActivityRecord{222 " + owner + " t1}",
+            "window": "Display: mDisplayId=0\nmCurrentFocus=Window{abcd " + owner + "}\n",
+        }
+
+        def shell(*args):
+            return samples[args[0] if args[0] != "dumpsys" else args[2] if args[1] == "activity" else args[1]]
+
+        app.shell = shell
+        report = {"job": "synthetic-room-voice"}
+        for key, changed in (("services", "BackgroundVoiceService"), ("services", "VisionCaptureService"),
+                             ("activities", samples["activities"] + "\nActivityRecord{a u0 dev.quest.assistant/.RoomActivity}"),
+                             ("activities", "mResumedActivity: ActivityRecord{b u0 other/.App}"),
+                             ("window", samples["window"].replace("MainActivity", "intents.AndroidIntentsRelayActivity")),
+                             ("battery", "level: 5"), ("input_method", "mInputShown=true"), ("am", "1")):
+            old, samples[key] = samples[key], changed
+            with self.assertRaises(room.Blocked):
+                app.run("0.12.91", "a" * 64, report)
+            samples[key] = old
+            app.instrument.assert_not_called()
+        app.run("0.12.91", "a" * 64, report)
+        app.instrument.assert_called_once_with("synthetic-room-voice")
+        self.assertEqual(report["result"], "SYNTHETIC_VERIFIED")
+
+
 class RoomTests(unittest.TestCase):
     def test_current_room_alternates_and_restores(self):
         for lines in (RUN, RUN.replace("Work", "tmp").replace("Chat", "Work").replace("tmp", "Chat")):

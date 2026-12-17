@@ -124,8 +124,8 @@ class PanelActivity : Activity() {
             BackgroundVoiceService.enabled(),BackgroundVoiceService.panelDetail())
         val detail=listOf(session.activeTitle(),listOf(model,session.effort).filter{it.isNotBlank()}.joinToString(" · "),
             session.status,session.connectionError,audio,voiceDetail,
-            "Start Rosie enables hands-free requests without a wake word, even in other apps. Nearby speech can trigger actions. Rosie mutes headset media while you speak over supported players. Say Stop listening to turn off the mic.",
-            "Speech recognition runs locally. Your requests and recent context can go to ChatGPT. Room access, resizing and app control last for this session. Closing an app can discard unsaved work.")
+            "Start Rosie enables hands-free requests without a wake word. Custom access controls listening in other apps. Nearby speech can trigger actions. Rosie mutes headset media while you speak over supported players. Say Stop listening to turn off the mic.",
+            "Speech recognition runs locally. Your requests and recent context can go to ChatGPT. You can turn off room, device and app control in Custom access. Force-stop can discard unsaved work.")
             .filter{it.isNotBlank()}.distinct().joinToString("\n\n")
         owned(AlertDialog.Builder(this).setTitle("Session details").setMessage(detail).setNegativeButton("Close",null).create())
     }
@@ -469,7 +469,7 @@ class PanelActivity : Activity() {
         voicePractice?.close()
         visionDialog?.dismiss()
         pendingPanelAction=null
-        foreground=false;speech.discardOpening();if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech(handoff=BackgroundVoiceService.enabled());super.onPause()
+        foreground=false;speech.discardOpening();if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech();super.onPause()
     }
     override fun onDestroy(){
         clearVision()
@@ -482,14 +482,16 @@ class PanelActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if(hasFocus)QuestRouteCheck.stop()
         if(hasFocus&&::voiceNav.isInitialized){
-            voiceNav.claim()
+            voiceNav.focusChanged()
             runPanelAction()
             maybeStartBackgroundVoice()
             onMediaSetupFocusReturned()
             maybeShowAcceptanceResults()
         }
-        if(!hasFocus&&BackgroundVoiceService.enabled()&&!VoiceNavigation.reservesMicrophone())
-            stopReplySpeech(handoff=true)
+        if(!hasFocus&&::voiceNav.isInitialized){
+            if(!VoiceNavigation.panelInFront())stopReplySpeech()
+            voiceNav.focusChanged()
+        }
     }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
@@ -536,8 +538,8 @@ class PanelActivity : Activity() {
         updateVoiceLine()
         refreshAcceptanceDialog?.invoke()
         if(session.waitingForAcceptanceMedia&&MediaNavigation.available())window.decorView.post{onMediaSetupFocusReturned()}
-        val canRead=foreground&&(!BackgroundVoiceService.enabled()||VoiceNavigation.reservesMicrophone())&&
-            voicePractice==null&&!voiceApprovals.isActive()&&(session.speakReplies||session.voiceModeActive)
+        val canRead=foreground&&VoiceNavigation.panelInFront()&&
+            voicePractice==null&&!voiceApprovals.isActive()&&session.shouldSpeakReplies
         if(canRead)speech.warmUp()
         if(!canRead)speech.discardOpening()
         if(narration!=null&&(!canRead||!streamingStory()||session.busy&&session.draftAnswer.isBlank()||
@@ -693,7 +695,7 @@ class PanelActivity : Activity() {
         if(!foreground||session.busy||submitDialog!=null||bridge.hasPendingApproval())return null
         if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return null}
         if(!session.nativeToolsAllowed||!session.installedAppsAllowed){
-            session.report("Enable native tools and app access in Custom access first.");sessionSettings();return null
+            session.report("Check device and app access in Custom access.");sessionSettings();return null
         }
         val apps=InstalledApps(this)
         val launcher=apps.mediaLauncher(app,stremio2DOnly)
@@ -703,7 +705,7 @@ class PanelActivity : Activity() {
     }
     private fun localVoiceResult(detail:String){
         session.report(detail)
-        if(session.voiceModeActive)speak(detail)
+        if(session.voiceModeActive&&session.shouldSpeakReplies)speak(detail)
     }
     private fun requestMediaLaunch(app:MediaApp){
         val (apps,target)=mediaTarget(app)?:return
@@ -711,6 +713,7 @@ class PanelActivity : Activity() {
     }
     private fun requestMedia(text:String,request:MediaRequest,reviewFirst:Boolean=false,spoken:Boolean=false){
         val (apps,target)=mediaTarget(request.app,request.stremio2DOnly)?:return
+        if(!session.mediaAllowed){session.report("Enable media actions in Custom access.");sessionSettings();return}
         if(!MediaNavigation.available()){showMediaSetup();return}
         val submit={spokenDecision:Boolean->
             voiceNav.suspendAudio();stopReplySpeech()
@@ -732,10 +735,10 @@ class PanelActivity : Activity() {
     }
     private fun approveMedia(summary:String,reviewFirst:Boolean=false,action:(Boolean)->Unit){
         val epoch=session.nativePermissionEpoch
-        val allowed={foreground&&!session.busy&&session.nativeToolsAllowed&&session.installedAppsAllowed&&session.nativePermissionEpoch==epoch}
+        val allowed={foreground&&!session.busy&&session.installedAppsAllowed&&session.nativePermissionEpoch==epoch}
         var spokenDecision=false
         val submit={if(allowed())action(spokenDecision)}
-        if(session.mediaPreauthorized&&!requireReview)submit()
+        if(session.appsPreauthorized&&!reviewFirst)submit()
         else{
             val title=if(reviewFirst)"Confirm the recognised media request" else "Approve media navigation?"
             val decisionStatus=label("Use the buttons to decide.",16f).apply{
@@ -845,11 +848,11 @@ class PanelActivity : Activity() {
         }
         val settings=QuestSettingsTool.pages(text).isNotEmpty()
         val step=if(settings)null else session.playerAnswer(text)?:MediaConversation.parse(text)
-        if(step is MediaConversation.Resize&&(requireReview||!session.mediaPreauthorized)){
+        if(step is MediaConversation.Resize&&!session.canFollow(step)){
             session.report("Window resizing needs session device control and routine actions enabled.")
             return
         }
-        if(step!=null&&!requireReview&&session.mediaPreauthorized){
+        if(step!=null&&session.canFollow(step)){
             stopReplySpeech()
             voiceNav.suspendAudio()
             val spoken=spokenDraft==text
@@ -881,7 +884,7 @@ class PanelActivity : Activity() {
                 lastSubmittedPrompt=text
                 if(!session.send(text,exec,elevated,requireReview,spokenRequest=spokenDraft==text,onOpening={part->
                     if(foreground&&session.nativePermissionEpoch==epoch&&!voiceApprovals.isActive()&&
-                        voicePractice==null&&(session.speakReplies||session.voiceModeActive))speech.prepareOpening(part)
+                        voicePractice==null&&session.shouldSpeakReplies)speech.prepareOpening(part)
                 }))lastSubmittedPrompt=""
             }
         }
@@ -964,7 +967,7 @@ class PanelActivity : Activity() {
         content.addView(label("Reaction cooldown (milliseconds, 0–180000)"))
         val cooldown=EditText(this).apply{contentDescription="Cooldown";inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(session.cooldownMs.toString())}
         content.addView(cooldown)
-        content.addView(label("Native AI tools are configured in Custom access. No payment, screen capture, arbitrary UI input, unrestricted app control or background sensor recording."))
+        content.addView(label("Manage voice, device, app and room permissions in Custom access. Payments and subscriptions are unavailable."))
         val d=AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply{addView(content)}).setNegativeButton("Cancel",null)
             .setPositiveButton("Save",null).setNeutralButton("Custom access"){_,_->sessionSettings()}.create()
         d.setOnShowListener{d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
@@ -977,71 +980,71 @@ class PanelActivity : Activity() {
     private fun sessionSettings(){
         if(sessionDialog?.isShowing==true)return
         val content=column()
-        fun check(title:String,selected:Boolean,name:String)=CheckBox(this).apply{text=title;contentDescription=name;isChecked=selected;content.addView(this)}
+        fun check(title:String,selected:Boolean,name:String)=CheckBox(this).apply{
+            text=title;contentDescription=name;isChecked=selected;content.addView(this)
+        }
+        val access=session.accessPreferences
+        val all=action("Enable all routine capabilities"){}
+        content.addView(all)
         content.addView(label("Voice",18f))
-        val voice=check("Voice Mode",session.voiceModeActive,"Voice Mode")
-        val background=check("Keep listening in other apps",BackgroundVoiceService.enabled(),"Background voice")
-        val speak=check("Read replies aloud with the mic off",session.speakReplies,"Read replies aloud")
-        content.addView(label("Nearby speech can trigger requests without a wake word. Say Stop listening to end it. Supported players mute while you speak.",13f,soft))
-        content.addView(label("This session",18f))
-        val master=check("Allow all supported actions without asking",false,"Allow all capabilities")
-        val native=check("Device tools",session.nativeToolsAllowed,"Native tools")
-        val apps=check("Find and open apps",session.installedAppsAllowed,"Installed apps")
-        val room=check("Room geometry",session.roomAllowed,"Room access")
-        val shell=check("Change brightness, resize windows and close eligible apps",session.shellToolsAllowed,"Shell tools")
-        val skipAction=check("Skip routine action confirmations",!session.nativeConfirmEach,"Skip action confirmation")
-        val confirmRequests=check("Confirm ChatGPT requests",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
-        content.addView(label("Closing an app can discard unsaved work. System prompts and remote requests still require approval. Payments are unavailable.",13f,soft))
+        val voice=check("Allow Voice Mode",access.voice,"Voice Mode")
+        val background=check("Keep listening in other apps after Start Rosie",access.background,"Background voice")
+        val reply=check("Speak replies in Voice Mode",access.voiceReplies,"Spoken replies")
+        val speak=check("Read replies aloud with the mic off",access.speak,"Read replies aloud")
+        val approvals=check("Allow spoken approvals",access.voiceApproval,"Spoken approvals")
+        content.addView(label("Use Start Rosie to turn on the mic. Nearby speech can trigger requests without a wake word. Say Stop listening to pause.",13f,soft))
+        content.addView(label("Tools",18f))
+        val native=check("Device tools",access.nativeTools,"Native tools")
+        val apps=check("Find and open apps",access.appTools,"Installed apps")
+        val media=check("Navigate media apps and control playback",access.media,"Media actions")
+        val room=check("Room geometry",access.room,"Room access")
+        val shell=check("Change brightness, resize windows and close eligible apps",access.shellTools,"Shell tools")
+        val skipAction=check("Skip routine action confirmations",!access.confirmNative,"Skip action confirmation")
+        val confirmRequests=check("Confirm ChatGPT requests",access.confirmRequests,"Confirm AI requests")
+        val close=check("Allow force-stop without asking this session",session.allActionsPreauthorized,"Allow force-stop")
+        content.addView(label("Force-stop can discard unsaved work. System prompts and remote actions still require approval. Purchases and payments are unavailable.",13f,soft))
         content.addView(label("Privacy",18f))
-        val remember=check("Save encrypted history on this headset",session.retainHistory,"Save chat history")
-        content.addView(label("Speech recognition runs locally. Prompts, relevant app names and recent context can go to ChatGPT.",13f,soft))
-        val capabilities=listOf(voice,native,apps,room,shell,skipAction)
-        var saved=BooleanArray(capabilities.size)
-        var savedConfirm=true
-        var updatingMaster=false
-        master.setOnCheckedChangeListener{_,checked->
-            if(!updatingMaster){
-                updatingMaster=true
-                if(checked){
-                    saved=BooleanArray(capabilities.size){capabilities[it].isChecked};savedConfirm=confirmRequests.isChecked
-                    capabilities.forEach{it.isChecked=true};confirmRequests.isChecked=false
-                }else{
-                    capabilities.forEachIndexed{k,b->b.isChecked=saved[k]||(b===voice&&background.isChecked)};confirmRequests.isChecked=savedConfirm
-                }
-                updatingMaster=false
-            }
+        val remember=check("Save encrypted history on this headset",access.remember,"Save chat history")
+        content.addView(label("These choices are saved except force-stop approval. Speech recognition runs locally. Prompts, relevant app names and recent context can go to ChatGPT.",13f,soft))
+        fun dependencies(){
+            background.isEnabled=voice.isChecked
+            reply.isEnabled=voice.isChecked
+            approvals.isEnabled=voice.isChecked&&reply.isChecked
+            apps.isEnabled=native.isChecked
+            media.isEnabled=native.isChecked&&apps.isChecked
+            shell.isEnabled=media.isEnabled
+            close.isEnabled=shell.isEnabled&&shell.isChecked&&skipAction.isChecked&&!confirmRequests.isChecked
+            if(!close.isEnabled)close.isChecked=false
         }
-        background.setOnCheckedChangeListener{_,checked->if(checked)voice.isChecked=true}
-        capabilities.forEach{box->box.setOnCheckedChangeListener{_,checked->
-            if(box===voice&&!checked)background.isChecked=false
-            if(!updatingMaster&&!checked&&master.isChecked){updatingMaster=true;master.isChecked=false;updatingMaster=false}
-        }}
-        confirmRequests.setOnCheckedChangeListener{_,checked->
-            if(!updatingMaster&&checked&&master.isChecked){updatingMaster=true;master.isChecked=false;updatingMaster=false}
+        listOf(voice,reply,native,apps,shell,skipAction,confirmRequests).forEach{
+            it.setOnCheckedChangeListener{_,_->dependencies()}
         }
-        if(session.allActionsPreauthorized){
-            updatingMaster=true;master.isChecked=true;updatingMaster=false
-            saved=BooleanArray(capabilities.size){capabilities[it]!==skipAction&&capabilities[it].isChecked}
-            savedConfirm=session.confirmExplicitRequests
+        dependencies()
+        all.setOnClickListener{
+            listOf(voice,background,reply,speak,approvals,native,apps,media,room,shell,skipAction).forEach{it.isChecked=true}
+            confirmRequests.isChecked=false
         }
         val builder=AlertDialog.Builder(this).setTitle("Custom access").setView(ScrollView(this).apply{addView(content)})
             .setPositiveButton("Apply"){_,_->
-                pendingBackgroundVoice=voice.isChecked&&background.isChecked&&!BackgroundVoiceService.enabled()
-                if(!voice.isChecked||!background.isChecked)BackgroundVoiceService.disable(this)
-                session.configure(if(confirmRequests.isChecked)"always" else "optional",
-                    voice.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
-                    apps.isChecked,voice.isChecked,false,shell.isChecked,voice.isChecked,master.isChecked)
-                if(master.isChecked||skipAction.isChecked){requireReview=false;home.mediaReady(session.mediaPreauthorized)}
-                if(!session.shellToolsAllowed){shellControl.disconnect();LocalWirelessAdb.disconnect()}
+                if(session.busy){session.report("Finish the current request before changing access.");return@setPositiveButton}
+                val next=RosieAccess(
+                    voice=voice.isChecked,background=background.isChecked,voiceReplies=reply.isChecked,
+                    speak=speak.isChecked,voiceApproval=approvals.isChecked,nativeTools=native.isChecked,
+                    appTools=apps.isChecked,media=media.isChecked,room=room.isChecked,shellTools=shell.isChecked,
+                    confirmNative=!skipAction.isChecked,confirmRequests=confirmRequests.isChecked,remember=remember.isChecked)
+                pendingBackgroundVoice=session.voiceModeActive&&next.voice&&next.background&&
+                    !access.background&&!BackgroundVoiceService.enabled()
                 voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
-                if(voice.isChecked)enableVoiceAfterPermissions()
-                else{voiceNav.suspendAudio();if(!speak.isChecked)stopReplySpeech()}
+                if(!next.voice)voiceNav.suspendAudio()
+                session.saveAccess(next,close.isChecked)
+                if(!session.shouldSpeakReplies)stopReplySpeech()
+                if(!session.shellToolsAllowed)shellControl.disconnect()
+                if(pendingBackgroundVoice)enableVoiceAfterPermissions()
             }
         builder.setNegativeButton("Cancel",null)
         val d=builder.create()
         sessionDialog=d;owned(d)
     }
-
     private fun interrupting()=replySpeaking||restrictedTurn()
     private fun restrictedTurn()=session.busy&&!streamingStory()||submitDialog!=null||
         (::localActions.isInitialized&&localActions.hasPendingAction())||
@@ -1067,7 +1070,7 @@ class PanelActivity : Activity() {
                 submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
                 stopReplySpeech()
                 val state=MediaAccessibility.state(this)
-                if(state!=MediaAccessState.CONNECTED&&session.nativeToolsAllowed&&session.installedAppsAllowed){
+                if(state!=MediaAccessState.CONNECTED&&session.mediaAllowed){
                     if(session.queueAcceptanceForMediaSetup()&&state!=MediaAccessState.ENABLED){
                         if(!openMediaSystemSettings(MediaAccessibility.SettingsPage.APP_INFO))
                             openMediaSystemSettings(MediaAccessibility.SettingsPage.ACCESSIBILITY)
@@ -1172,7 +1175,7 @@ class PanelActivity : Activity() {
             checkTracks.isEnabled=checkPlayer.isEnabled
             checkContext.isEnabled=!session.busy&&MediaNavigation.available()
             for(item in listOf(checkHint,checkFlow,checkYouTube,checkStremio))item.visibility=if(!running&&!waiting&&session.mediaPreauthorized&&BackgroundVoiceService.enabled())View.VISIBLE else View.GONE
-            start.text=if(guide&&session.nativeToolsAllowed&&session.installedAppsAllowed)"Set up and run checks" else "Run automatic checks"
+            start.text=if(guide&&session.mediaAllowed)"Set up and run checks" else "Run automatic checks"
             start.isEnabled=!session.busy
             discoverStremio.visibility=if(state==MediaAccessState.CONNECTED&&!running&&!waiting)View.VISIBLE else View.GONE
             discoverStremio.isEnabled=!session.busy
@@ -1212,7 +1215,7 @@ class PanelActivity : Activity() {
             voiceDetail.isNotBlank()&&active -> voiceDetail.take(150)
             else -> detail
         }
-        home.voice(active,feedback,!session.customAccess)
+        home.voice(active,feedback,session.backgroundAllowed,session.voiceEnabled)
         home.talk.isEnabled=active||(!session.busy&&!voicePermissionPromptOpen)
         home.talk.alpha=if(home.talk.isEnabled)1f else .55f
         home.stop.visibility=if(session.busy||session.waitingForAcceptanceMedia||replySpeaking||
@@ -1250,8 +1253,10 @@ class PanelActivity : Activity() {
         if(session.voiceModeActive&&!voiceNav.needsRestart()){
             stopListening();return
         }
-        if(voicePermissionPromptOpen||bridge.hasPendingApproval()||!session.startRosieSession())return
-        pendingBackgroundVoice=!session.customAccess&&!BackgroundVoiceService.enabled()
+        if(voicePermissionPromptOpen||bridge.hasPendingApproval())return
+        if(!session.voiceEnabled){sessionSettings();return}
+        if(!session.startRosieSession())return
+        pendingBackgroundVoice=session.backgroundAllowed&&!BackgroundVoiceService.enabled()
         voiceDetail="";voiceState="Opening microphone…";render()
         enableVoiceAfterPermissions()
     }
@@ -1277,17 +1282,19 @@ class PanelActivity : Activity() {
             if(!session.voiceModeActive){pendingBackgroundVoice=false;updateVoiceLine();return}
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
                 pendingBackgroundVoice=false
-                if(session.customAccess)session.setVoiceMode(false) else session.endRosieSession()
+                session.setVoiceMode(false)
                 session.report("Microphone access is off. You can still type.")
                 updateVoiceLine()
-            }else if(foreground&&session.voiceModeActive){
+            }else{
+                // Android may report the grant before onResume. Clear any prior
+                // restart state now, leaving capture and service startup focus-gated.
                 voiceNav.enable()
                 maybeStartBackgroundVoice()
             }
         }
     }
     private fun maybeStartBackgroundVoice(){
-        if(!session.voiceModeActive||!session.microphoneAllowed){pendingBackgroundVoice=false;return}
+        if(!session.voiceModeActive||!session.microphoneAllowed||!session.backgroundAllowed){pendingBackgroundVoice=false;return}
         if(!pendingBackgroundVoice||voicePermissionPromptOpen||!foreground||!hasWindowFocus()||isFinishing||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return
         pendingBackgroundVoice=false
@@ -1306,8 +1313,7 @@ class PanelActivity : Activity() {
         composer.setText(text);composer.setSelection(composer.text.length)
         voiceState="Submitting spoken prompt…";updateVoiceLine();requestSend()
     }
-    private fun stopReplySpeech(handoff:Boolean=false){
-        if(handoff&&replyInPlayback!=0L)session.yieldSpokenReply(replyInPlayback)
+    private fun stopReplySpeech(){
         replyInPlayback=0L
         narration=null;readingToken=-1L
         replyTicket++;replySpeaking=false;replyWords="";speech.stop()
@@ -1335,7 +1341,8 @@ class PanelActivity : Activity() {
         when(c.verb){
             "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(::requestMediaLaunch);return true}
             "local status"->{
-                localVoiceResult(QuestStatus.read(this,QuestCommand.Info.BATTERY)+" "+session.mode+" selected.")
+                localVoiceResult(if(session.nativeToolsAllowed)QuestStatus.read(this,QuestCommand.Info.BATTERY)+" "+session.mode+" selected."
+                    else "Device tools are off in Custom access.")
                 return true
             }
             "playback help"->{
@@ -1378,7 +1385,7 @@ class PanelActivity : Activity() {
         return false
     }
     private fun speak(text:String,explicit:Boolean=false,serial:Long=0L,feed:Narration?=null){
-        if(!foreground||(!explicit&&!session.speakReplies&&!session.voiceModeActive)||voiceApprovals.isActive())return
+        if(!foreground||(!explicit&&!session.shouldSpeakReplies)||voiceApprovals.isActive())return
         stopReplySpeech()
         if(feed!=null){readingToken=session.operationToken();narration=feed}
         replyInPlayback=serial;replySpeaking=true;replyWords=text;voiceState=if(session.voiceModeActive)"Speaking — interrupt at any time" else "Speaking";updateVoiceLine()

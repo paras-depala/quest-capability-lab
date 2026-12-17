@@ -85,7 +85,7 @@ internal object MediaRules{
         if(query.length !in 2..160||query.any{it.isISOControl()}||normalized(query).isBlank())return null
         // Do not interpret compound tasks or account/payment commands as media titles.
         if(Regex("""\b(?:then|and then|after that)\b""",RegexOption.IGNORE_CASE).containsMatchIn(query))return null
-        if(confirmAppName&&(verb!="play"||unsafe(query)))return null
+        if(unsafe(query)||confirmAppName&&verb!="play")return null
         if(app==MediaApp.STREMIO&&verb=="play"){
             if(!confirmAppName&&normalized(query) in setOf("next episode","the next episode"))
                 return MediaRequest(app,"",true,false,EpisodeSelection.Next,stremio2D)
@@ -101,8 +101,11 @@ internal object MediaRules{
         }
         return MediaRequest(app,query,verb=="play",about!=null,stremio2DOnly=stremio2D)
     }
-    private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payment|billing|credit card|debit card|purchase|buy|rent|subscribe|subscription|upgrade|free trial|confirm purchase|checkout|donate|join membership|sponsored|advertisement|ad choices)\b""")
-    fun unsafe(label:String,id:String="")=sensitive.containsMatchIn(normalized(label+" "+id))
+    private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payments?|billing|credit card|debit card|purchases?|buy|rent|rental|subscribe|subscriptions?|upgrade|free trial|start trial|checkout|check out now|donate|donation|join membership|pay|paid plan|place order|renew membership|add funds|send money|transfer funds|top up|in app purchases?|sponsored|advertisement|ad choices)\b""")
+    private val price=Regex("""(?:\p{Sc}\s*\d|\d\s*\p{Sc})""")
+    private val camelCase=Regex("([a-z])([A-Z])")
+    fun unsafe(label:String,id:String="")=price.containsMatchIn(label)||
+        sensitive.containsMatchIn(normalized(label+" "+id.replace(camelCase,"$1 $2")))
     fun searchButton(label:String)=normalized(label) in setOf("search","search videos","search movies","search for videos","search for movies","search titles","search youtube","search stremio","search netflix","open search")
     fun sameSearchQuery(expected:String,observed:String?):Boolean =
         observed!=null && expected.trim().equals(observed.trim(),ignoreCase=true)

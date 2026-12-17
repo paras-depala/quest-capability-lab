@@ -69,7 +69,7 @@ internal class VoiceLevelTest(
                 if(clips.size!=4||clips.any{it.size<4000}){fail("Test audio unavailable.");return@testDialogue}
                 capture=QuietSpeechCapture(activity.applicationContext,ready={},result={},
                     failure={fail("Check microphone access and try again.")},
-                    mediaNearby=true,requireUnsilenced=true,
+                    mediaNearby=true,
                     levelTest={rec,alternate,echo->measure(rec,alternate,echo,volume,clips)})
                     .also{it.start()}
             }

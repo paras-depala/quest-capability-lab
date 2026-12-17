@@ -87,17 +87,6 @@
                 android:textSize="17sp" />
         </ScrollView>
 
-        <TextView
-            android:id="@+id/room_feedback"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="2"
-            android:paddingHorizontal="6dp"
-            android:paddingVertical="6dp"
-            android:textColor="#CEC9EE"
-            android:textSize="14sp" />
-
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -238,6 +227,17 @@
                 android:textSize="16sp" />
         </LinearLayout>
     </ScrollView>
+
+    <TextView
+        android:id="@+id/room_feedback"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="6dp"
+        android:textColor="#CEC9EE"
+        android:textSize="14sp" />
 
     <LinearLayout
         android:layout_width="match_parent"

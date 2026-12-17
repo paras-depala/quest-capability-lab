@@ -10,7 +10,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "app/src/main/java/dev/quest/assistant"
 SOURCES = """StremioRunner PlayerPlan PlayerView PlayerWords StremioPlayer StremioEpisodes
-QuestCommand QuestControl QuestSettingsTool QuestVolume QuestBrightness RoomSelection
+QuestCommand QuestControl QuestSettingsTool QuestVolume QuestBrightness RoomSelection RoomVoiceState ReplySpeech SpeechFrame
 MediaRules MediaConversation PanelResizeRequest StreamRecovery QuietTranscript ContinuousVoice BackgroundVoiceWindow
 VoiceTurnRouter VoiceUiWords ApprovalWords AbortWords QuietEndpoint QuietDecoder SpeechMuteGate SpeechMediaMute""".split()
 
