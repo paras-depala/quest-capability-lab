@@ -67,6 +67,23 @@ internal class InstalledApps(private val context:Context){
             other.joinToString()+".")
         return MediaLauncher(null,app.missingLauncherDetail)
     }
+    /** Exact public launcher label or the package that was focused at request time. */
+    fun panelOwner(name:String?,focused:String?):Pair<String,Int>?{
+        val pkg=when(name){
+            null->focused?:return null
+            "stremio"->"com.stremio.twod"
+            "youtube"->"com.google.android.apps.youtube.vr.oculus"
+            else->visibleTargets().filter{it.label.equals(name,true)}
+                .map{it.packageName}.distinct().singleOrNull()?:return null
+        }
+        if(!ShellAppPolicy.allowedName(pkg)&&pkg!="com.google.android.apps.youtube.vr.oculus")return null
+        if(visibleTargets(pkg).none{it.packageName==pkg}&&androidMediaLauncher(pkg)==null)return null
+        val info=pm.getApplicationInfo(pkg,PackageManager.ApplicationInfoFlags.of(0L))
+        if(!info.enabled||info.uid !in 10000..99999||info.uid==context.applicationInfo.uid||
+            !ShellAppPolicy.allowedFlags(info.flags))return null
+        return pkg to info.uid
+    }
+
     fun find(query:String,scope:AppActionScope):ActionResult{
         val matches=InstalledAppSearch.select(visibleTargets(),query)
         scope.remember(matches)

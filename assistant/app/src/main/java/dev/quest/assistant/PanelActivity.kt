@@ -122,7 +122,7 @@ class PanelActivity : Activity() {
         val detail=listOf(session.activeTitle(),listOf(model,session.effort).filter{it.isNotBlank()}.joinToString(" · "),
             session.status,session.connectionError,audio,voiceDetail,
             "Start Rosie enables hands-free requests without a wake word, even in other apps. Nearby speech can trigger actions. Rosie mutes headset media while you speak over supported players. Say Stop listening to turn off the mic.",
-            "Speech recognition runs locally. Your requests and recent context can go to ChatGPT. Room access and app control last for this session. Closing an app can discard unsaved work.")
+            "Speech recognition runs locally. Your requests and recent context can go to ChatGPT. Room access, resizing and app control last for this session. Closing an app can discard unsaved work.")
             .filter{it.isNotBlank()}.distinct().joinToString("\n\n")
         owned(AlertDialog.Builder(this).setTitle("Session details").setMessage(detail).setNegativeButton("Close",null).create())
     }
@@ -422,8 +422,8 @@ class PanelActivity : Activity() {
         content.addView(action("Wireless ADB pairing"){openWirelessPairing()})
         content.addView(label("Automatic local port discovery and connection without a computer or Shizuku. Open the Android pairing-code dialog and enter its six digits; manual ports remain available if discovery fails. Pairing authorization lasts for this session.",13f,soft))
         content.addView(action("Disconnect wireless ADB"){LocalWirelessAdb.disconnect();session.report("Wireless authorization forgotten. Remove the paired device in Android Settings to revoke its OS-side key.");refreshShellStatus()})
-        content.addView(label("Optional Shizuku fallback: 1. Install/open official Shizuku. 2. Start its service using authorized wireless or USB debugging. 3. Enable Shizuku in Permissions (or Allow all). 4. Connect and grant the official Shizuku permission. Return here; the connection continues automatically.",14f,soft))
-        content.addView(label("Only the restricted non-system app force-stop tool is supported. No arbitrary shell, root, input injection or screen capture. The service is released while this panel is inactive and reconnects on return if you requested it in this session. Force-stop may lose unsaved work.",13f,soft))
+        content.addView(label("For Shizuku, start the official service with authorized wireless or USB debugging. Choose Start Rosie, then Connect to Shizuku and grant access.",14f,soft))
+        content.addView(label("Try “Make Stremio 50% bigger” on an open 2D window. Rosie checks the size before and after. With Shizuku authorized, resizing can run while using other apps. Force-stop can discard unsaved work.",13f,soft))
         content.addView(action("Open Android Settings App Info"){openAndroidSettingsAppInfo()})
         content.addView(label("If Developer Options says Please enable Developer, open Settings App Info, choose Open, then look for About Headset and Build number. Android's Developer Options must be enabled by you. This does not change settings or request root.",13f,soft))
         content.addView(action("Open Android Developer Options"){openAndroidDeveloperOptions()})
@@ -436,9 +436,9 @@ class PanelActivity : Activity() {
         content.addView(action("Custom access"){d.dismiss();sessionSettings()})
         content.addView(action("Connect to Shizuku"){
             if(!session.shellToolsAllowed){d.dismiss();sessionSettings()}
-            else {shellControl.connect();refreshShellStatus()}
+            else {session.shizukuConnectionWanted(true);shellControl.connect();refreshShellStatus()}
         })
-        content.addView(action("Disconnect Shizuku"){shellControl.disconnect();session.report("Shizuku disconnected.");refreshShellStatus()})
+        content.addView(action("Disconnect Shizuku"){session.shizukuConnectionWanted(false);shellControl.disconnect();session.report("Shizuku disconnected.");refreshShellStatus()})
         content.addView(action("Refresh connection status"){refreshShellStatus()})
         shellDialog=d
         d.setOnDismissListener{if(shellDialog===d){shellDialog=null;shellStatusView=null}}
@@ -747,12 +747,18 @@ class PanelActivity : Activity() {
         }
         if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
         val step=session.playerAnswer(text)?:MediaConversation.parse(text)
+        if(step is MediaConversation.Resize&&(requireReview||!session.mediaPreauthorized)){
+            session.report("Window resizing needs session device control and routine actions enabled.")
+            return
+        }
         if(step!=null&&!requireReview&&session.mediaPreauthorized){
             stopReplySpeech()
             voiceNav.suspendAudio()
             val spoken=spokenDraft==text
             composer.setText("")
-            session.followMedia(text,step,spoken){true}
+            session.followMedia(text,step,spoken){
+                step !is MediaConversation.Resize||foreground&&hasWindowFocus()&&(!spoken||session.voiceModeActive)
+            }
             return
         }
         session.movieChoice(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
@@ -882,7 +888,7 @@ class PanelActivity : Activity() {
         val native=check("Device tools",session.nativeToolsAllowed,"Native tools")
         val apps=check("Find and open apps",session.installedAppsAllowed,"Installed apps")
         val room=check("Room geometry",session.roomAllowed,"Room access")
-        val shell=check("Close eligible apps",session.shellToolsAllowed,"Shell tools")
+        val shell=check("Resize windows and close eligible apps",session.shellToolsAllowed,"Shell tools")
         val skipAction=check("Skip routine action confirmations",!session.nativeConfirmEach,"Skip action confirmation")
         val confirmRequests=check("Confirm ChatGPT requests",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
         content.addView(label("Closing an app can discard unsaved work. System prompts and remote requests still require approval. Payments are unavailable.",13f,soft))

@@ -47,6 +47,10 @@ internal object VoiceTurnRouter {
                 else VoiceTurn.Ignored("App command recognition uncertain; please repeat.")
         }
         val explicit=MediaConversation.parse(text)
+        if(explicit is MediaConversation.Resize){
+            return if(value.usableForControl())VoiceTurn.Prompt(text)
+                else VoiceTurn.Ignored("Window command unclear.")
+        }
         if(explicit is MediaConversation.Search&&!explicit.contextual&&!explicit.closeStremio){
             val request=MediaRules.parse(text)
             if(request==null||MediaRules.normalized(request.query)!=explicit.query)

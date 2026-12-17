@@ -45,6 +45,7 @@ internal object MediaNavigation{
     fun parentPlayer(target:PlaybackTarget)=if(target.packageName=="com.stremio.twod")
         target.copy(windowId=service?.playerWindow(target.windowId)?:target.windowId) else target
     fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
+    fun focusedPanel()=service?.focusedPanel()
     fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean =
         service?.beginPlayback(control,target,permitted,complete)==true
     fun stop(reason:String="Media navigation stopped by you."){service?.cancelTask(reason)}
@@ -362,6 +363,12 @@ class MediaNavigationService:AccessibilityService(){
         }
         cancelTask("Stopped media navigation."+evidence,MediaEvidence.STOPPED)
     }
+    // For an explicit "this window" request, bind only the active root's identity.
+    internal fun focusedPanel():Pair<String,Int>?=runCatching{
+        val root=getRootInActiveWindow(0)?:return null
+        val pkg=root.packageName?.toString()?:return null
+        pkg to root.windowId
+    }.getOrNull()
     internal fun activePlaybackTarget():PlaybackTarget?=runCatching{
         val root=getRootInActiveWindow(0)?:return null
         val target=root.packageName?.toString()?:return null

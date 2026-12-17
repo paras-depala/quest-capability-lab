@@ -475,6 +475,7 @@ class BackgroundVoiceService : Service() {
         if(!synthetic)ContinuousChecks.stop()
         val step=session.playerAnswer(text)?:MediaConversation.parse(text)
         val request=session.movieChoice(text)?:MediaRules.parse(text)
+        if(synthetic&&step is MediaConversation.Resize)return
         if(step!=null||request!=null){
             if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Say that again?");return}
             if(!session.mediaPreauthorized){speak("Enable media actions.");return}

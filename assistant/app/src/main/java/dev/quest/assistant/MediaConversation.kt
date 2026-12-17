@@ -3,6 +3,7 @@ package dev.quest.assistant
 /** Explicit follow-ups for the active media session. No result text is sent to a model. */
 internal object MediaConversation {
     sealed interface Step
+    data class Resize(val request:PanelResizeRequest):Step
     data class Search(val query:String,val closeStremio:Boolean=false,val contextual:Boolean=false):Step
     data class Pick(val index:Int?=null,val title:String?=null,val back:Boolean=false,val another:Boolean=false):Step
     data class Faster(val ceiling:Int?=null):Step
@@ -80,6 +81,7 @@ internal object MediaConversation {
     fun parse(text:String):Step? {
         if(text.length>250||text.any{it.isISOControl()||it in "/;=<>@"})return null
         if(quoted.containsMatchIn(text))return null
+        PanelResizeRequest.parse(text)?.let{return Resize(it)}
         control(text)?.let{return Control(it)}
         PlayerWords.parse(text)?.let{return it}
         val words=singleRequest(words(text))

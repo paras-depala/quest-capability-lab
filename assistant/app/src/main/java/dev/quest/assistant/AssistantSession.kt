@@ -271,6 +271,7 @@ internal object AssistantSession {
         acceptanceMediaSetup=null
         HeadsetAcceptance.cancel("Session permissions changed.")
         policy=if(approval=="optional")"optional" else "always"
+        cancelResize()
         customAccess=savePreferences
         // Starting or ending a session must not change the user's custom confirmation choice.
         if(savePreferences&&!allowAllActions)confirmExplicitRequests=policy=="always"
@@ -336,7 +337,10 @@ internal object AssistantSession {
         nativeConfirmEach=true;allActionsPreauthorized=false
     }
     fun setVoiceMode(active:Boolean){
-        if(!active)BackgroundVoiceService.disable(app)
+        if(!active){
+            BackgroundVoiceService.disable(app)
+            if(cancelResize())status="Window request ended. Size unconfirmed."
+        }
         voiceModeActive=active
         voiceNavigationAllowed=active
         prefs.edit().putBoolean("ordinary_voice_navigation",active).apply()
@@ -350,6 +354,8 @@ internal object AssistantSession {
     }
     fun setVoiceNavigation(allowed:Boolean,online:Boolean=false){setVoiceMode(allowed)}
     private fun stopOperationalWork(){
+        cancelResize()
+        shizukuDisconnected=false
         stopEpisodeLookup()
         lastStremioEpisode=null
         acceptanceMediaSetup=null;mediaSettingsOpen=false
@@ -830,6 +836,74 @@ internal object AssistantSession {
         private set
     fun resetCheckEvidence(){checkEvidence=MediaEvidence.UNVERIFIED}
     private var recentStream:RecentStream?=null
+    private var shizukuDisconnected=false
+    fun shizukuConnectionWanted(wanted:Boolean){
+        shizukuDisconnected=!wanted
+        if(!wanted)cancelResize()
+    }
+    private var resizeToken:AtomicBoolean?=null
+    private fun cancelResize():Boolean{
+        val token=resizeToken?:return false
+        token.set(true)
+        resizeToken=null;busy=false;operation++
+        return true
+    }
+
+    private fun resizePanel(request:PanelResizeRequest,allowed:()->Boolean){
+        if(!shellToolsAllowed){
+            reportLocalReply("Start Rosie or enable device control in Custom access first.");return
+        }
+        val focus=if(request.app==null)MediaNavigation.focusedPanel() else null
+        if(request.app==null&&(focus==null||focus.first==app.packageName)){
+            reportLocalReply("Which app’s window should I resize?");return
+        }
+        val token=AtomicBoolean(false)
+        resizeToken=token
+        val epoch=nativePermissionEpoch
+        val wireless=LocalWirelessAdb.ready(epoch)
+        if(!wireless&&shizukuDisconnected){
+            resizeToken=null
+            reportLocalReply("Connect device control in Rosie’s menu first.");return
+        }
+        val deadline=SystemClock.elapsedRealtime()+12_000L
+        val op=++operation
+        busy=true
+        notice("Checking the window size…")
+        fun inScope()=operation==op&&resizeToken===token&&!token.get()&&shellToolsAllowed&&allowed()&&
+            (focus==null||MediaNavigation.focusedPanel()==focus)
+        fun checkOnUi():Boolean{
+            if(token.get()||epoch!=nativePermissionEpoch||SystemClock.elapsedRealtime()>=deadline)return false
+            val check=java.util.concurrent.FutureTask<Boolean>{inScope()}
+            if(!ui.post(check))return false
+            return check.get(650,java.util.concurrent.TimeUnit.MILLISECONDS)&&!token.get()
+        }
+        episodeWorker.execute{
+            val result=try{
+                val owner=InstalledApps(app).panelOwner(request.app,focus?.first)
+                if(owner==null)PanelResult(false,"I need the name of one open, supported 2D app.")
+                else if(wireless){
+                    PanelGeometry.resize(owner.first,owner.second,request.percent,
+                        {LocalWirelessAdb.panelSnapshot(epoch,token)},
+                        {id,w,h->LocalWirelessAdb.resizePanel(epoch,token,id,w,h)},
+                        ::checkOnUi){Thread.sleep(160)}
+                }else{
+                    PanelShell(app,token).use{shell->
+                        PanelGeometry.resize(owner.first,owner.second,request.percent,
+                            shell::snapshot,shell::resize,::checkOnUi){Thread.sleep(160)}
+                    }
+                }
+            }catch(_:Exception){PanelResult(false,"I couldn’t verify the new window size.")}
+            ui.post{
+                if(operation!=op||resizeToken!==token)return@post
+                val publish=inScope()
+                resizeToken=null;busy=false
+                if(publish){
+                    android.util.Log.i("QuestContinuous","panel_verified="+result.verified)
+                    reportLocalReply(result.detail)
+                }else notice("Window request ended. Size unconfirmed.")
+            }
+        }
+    }
     private var closeToken:AtomicBoolean?=null
 
     private var lastYouTubeAt=-1L
@@ -861,6 +935,7 @@ internal object AssistantSession {
         val allowed={mediaPreauthorized&&nativePermissionEpoch==epoch&&thread==activeThread&&scope()}
         val current=MediaNavigation.playbackTarget()
         when(step){
+            is MediaConversation.Resize->resizePanel(step.request,allowed)
             is PlayerCommand->runPlayer(step,current,allowed)
             MediaConversation.Next->if(current!=null)startStremioNext(current,false,allowed) else reportLocalReply("Focus Stremio first.")
             is MediaConversation.Control->{
@@ -1455,6 +1530,7 @@ internal object AssistantSession {
         resumeUntil=0L
         playbackQuestion=null
         movieFollowUp=null
+        val resizing=cancelResize()
         closeToken?.let{it.set(true);closeToken=null;busy=false;operation++}
         val lookupWasRunning=episodeLookup!=null
         stopEpisodeLookup()
@@ -1466,6 +1542,7 @@ internal object AssistantSession {
         auth?.cancel()
         stop?.set(true);client.cancelResponse()
         if(busy)notice("Stopping current operation…")
+        else if(resizing)notice("Window request stopped. Size unconfirmed.")
         else if(lookupWasRunning)notice("Stremio lookup cancelled.")
         else if(waiting)notice("Automatic checks cancelled.")
     }

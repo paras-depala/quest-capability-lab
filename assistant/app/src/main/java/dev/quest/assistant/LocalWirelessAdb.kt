@@ -32,7 +32,10 @@ import javax.net.ssl.X509TrustManager
 internal object LocalWirelessAdb {
     private const val HOST="127.0.0.1"
     private data class Identity(val key:KeyPair,val cert:X509Certificate)
-    private data class Grant(val identity:Identity,val epoch:Long,val port:Int?)
+    private data class Grant(val identity:Identity,val epoch:Long,val port:Int?){
+        // copy() deliberately drops all prior window observations on reconnect or rebind.
+        val panels=WindowPermit()
+    }
     @Volatile private var grant:Grant?=null
     private val lock=Any()
     private var generation=0L
@@ -84,7 +87,7 @@ internal object LocalWirelessAdb {
     fun connect(port:Int,epoch:Long,cancelled:AtomicBoolean):Boolean {
         require(port in 1..65535)
         val current=grant?.takeIf{it.epoch==epoch}?:return false
-        val result=execute(current.identity,port,Operation.Check,cancelled)
+        val result=execute(current,port,Operation.Check,cancelled)
         synchronized(lock){
             if(grant!==current||cancelled.get())return false
             if(result.exit==0&&result.stdout.trim()=="2000"){grant=current.copy(port=port);return true}
@@ -98,10 +101,10 @@ internal object LocalWirelessAdb {
         if(cancelled.get())return ActionResult("cancelled","Stopped before dispatch.")
         return try{
             // Fresh TLS connection and shell UID verification before the fixed operation.
-            val check=execute(current.identity,current.port!!,Operation.Check,cancelled)
+            val check=execute(current,current.port!!,Operation.Check,cancelled)
             if(check.exit!=0||check.stdout.trim()!="2000"||grant!==current||cancelled.get())
                 return ActionResult("unavailable","ADB shell identity or session no longer valid.")
-            val outcome=execute(current.identity,current.port,Operation.Stop(target),cancelled)
+            val outcome=execute(current,current.port,Operation.Stop(target),cancelled)
             if(outcome.exit==0)ActionResult("executed","Android accepted the force-stop command for "+target+". Window disappearance is not independently verified.")
             else ActionResult("failed","Android rejected force-stop (exit "+outcome.exit+").")
         }catch(_:Exception){
@@ -109,15 +112,62 @@ internal object LocalWirelessAdb {
             ActionResult("unconfirmed","Wireless debugging disconnected or the command result could not be confirmed. Check the app before retrying.")
         }
     }
+    fun panelSnapshot(epoch:Long,cancelled:AtomicBoolean):String? {
+        val current=grant?.takeIf{it.epoch==epoch&&it.port!=null}?:return null
+        val ticket=synchronized(lock){
+            if(grant!==current||cancelled.get())return null
+            current.panels.beginRead()
+        }
+        val output=panelOperation(current,cancelled,Operation.Snapshot)?:return null
+        val observed=SystemClock.elapsedRealtime()
+        val filtered=WindowTransport.snapshot(output)?:return null
+        val eligible=PanelGeometry.read(filtered).mapNotNullTo(mutableSetOf()){panel->
+            val name=panel.packageName
+            if((ShellAppPolicy.allowedName(name)||name=="com.google.android.apps.youtube.vr.oculus")&&
+                PanelGeometry.find(filtered,name,panel.uid)==panel)panel.id else null
+        }
+        synchronized(lock){
+            if(grant!==current||cancelled.get())return null
+            current.panels.finishRead(ticket,cancelled,eligible,observed)
+        }
+        return filtered
+    }
+    /** Dispatch acknowledgement only. The caller checks the same panel's measured size. */
+    fun resizePanel(epoch:Long,cancelled:AtomicBoolean,id:String,width:Int,height:Int):Boolean {
+        if(WindowTransport.resizeCommand(id,width,height)==null)return false
+        val current=grant?.takeIf{it.epoch==epoch&&it.port!=null}?:return false
+        val ticket=synchronized(lock){
+            if(grant!==current)return false
+            current.panels.ticket(cancelled,id,SystemClock.elapsedRealtime())?:return false
+        }
+        return panelOperation(current,cancelled,Operation.Resize(id,width,height,ticket))!=null
+    }
+    private fun panelOperation(current:Grant,cancelled:AtomicBoolean,op:Operation):String? {
+        if(grant!==current||cancelled.get())return null
+        val port=current.port?:return null
+        return try{
+            val check=execute(current,port,Operation.Check,cancelled)
+            if(check.exit!=0||check.stderr||check.stdout.trim()!="2000"||grant!==current||cancelled.get())return null
+            val result=execute(current,port,op,cancelled)
+            if(result.exit!=0||result.stderr||grant!==current||cancelled.get())null else result.stdout
+        }catch(_:Exception){
+            // Never expose a window identifier, command output or TLS details to the model.
+            null
+        }
+    }
     private sealed class Operation{
         data object Check:Operation()
         data class Stop(val target:String):Operation()
+        data object Snapshot:Operation()
+        class Resize(val id:String,val width:Int,val height:Int,val ticket:Long):Operation()
         fun destination()=when(this){
             Check->"shell,v2,raw:id -u"
             is Stop->{require(ShellAppPolicy.allowedName(target));"shell,v2,raw:am force-stop --user 0 "+target}
+            Snapshot->"shell,v2,raw:"+WindowTransport.SNAPSHOT_COMMAND
+            is Resize->"shell,v2,raw:"+requireNotNull(WindowTransport.resizeCommand(id,width,height))
         }
     }
-    private data class Outcome(val exit:Int,val stdout:String)
+    private class Outcome(val exit:Int,val stdout:String,val stderr:Boolean)
     private data class Packet(val command:Int,val arg0:Int,val arg1:Int,val payload:ByteArray)
     private fun tag(value:String)=ByteBuffer.wrap(value.toByteArray(Charsets.US_ASCII)).order(ByteOrder.LITTLE_ENDIAN).int
     private val CNXN=tag("CNXN")
@@ -168,7 +218,7 @@ internal object LocalWirelessAdb {
         }
         return SSLContext.getInstance("TLSv1.3",Conscrypt.newProvider()).apply{init(arrayOf(km),arrayOf(trust),SecureRandom())}
     }
-    private fun execute(identity:Identity,port:Int,op:Operation,cancelled:AtomicBoolean):Outcome{
+    private fun execute(current:Grant,port:Int,op:Operation,cancelled:AtomicBoolean):Outcome{
         val deadline=SystemClock.elapsedRealtime()+20_000L
         checkLive(cancelled,deadline)
         Socket().use{socket->
@@ -178,18 +228,26 @@ internal object LocalWirelessAdb {
             val start=read(input)
             if(start.command!=STLS)throw IOException("Wireless TLS required; legacy ADB rejected")
             write(output,STLS,0x01000000,0)
-            (tls(identity).socketFactory.createSocket(socket,HOST,port,true) as SSLSocket).use{secure->
+            (tls(current.identity).socketFactory.createSocket(socket,HOST,port,true) as SSLSocket).use{secure->
                 secure.soTimeout=5000;secure.enabledProtocols=arrayOf("TLSv1.3");secure.startHandshake()
                 val i=DataInputStream(secure.inputStream);val o=DataOutputStream(secure.outputStream)
                 checkLive(cancelled,deadline)
                 val cnxn=read(i)
                 if(cnxn.command!=CNXN)throw IOException("Authenticated ADB connection not confirmed")
-                checkLive(cancelled,deadline)
-                write(o,OPEN,1,0,(op.destination()+"\u0000").toByteArray(Charsets.UTF_8))
+                // The grant can be revoked, replaced or rebound while TLS is connecting.
+                val destination=(op.destination()+"\u0000").toByteArray(Charsets.UTF_8)
+                synchronized(lock){
+                    checkLive(cancelled,deadline)
+                    if(grant!==current)throw IOException("Local ADB session changed")
+                    if(op is Operation.Resize&&
+                        !current.panels.consume(op.ticket,cancelled,op.id,SystemClock.elapsedRealtime()))
+                        throw IOException("Window observation expired")
+                    write(o,OPEN,1,0,destination)
+                }
                 val okay=read(i)
                 if(okay.command!=OKAY||okay.arg1!=1||okay.arg0<=0)throw IOException("Shell service not opened")
                 val remote=okay.arg0
-                val parser=ShellV2Result()
+                val parser=ShellV2Result(windowDump=op===Operation.Snapshot)
                 while(true){
                     checkLive(cancelled,deadline)
                     val packet=read(i)
@@ -200,7 +258,7 @@ internal object LocalWirelessAdb {
                             write(o,OKAY,1,remote)
                             parser.exit?.let{code->
                                 runCatching{write(o,CLSE,1,remote)}
-                                return Outcome(code,parser.stdout())
+                                return Outcome(code,parser.stdout(),parser.stderr)
                             }
                         }
                         CLSE->throw IOException("Shell closed before exit status")

@@ -11,6 +11,14 @@ A standalone assistant for Quest 3 and Quest 3S. The Android package is `dev.que
 5. Choose **+ → Enter room**. Select either 3D avatar using controller or pinch to open the corresponding conversation window. The spatial controls allow repositioning, real room data loading, and returning to windowed mode. Use **Menu → Avatar settings** for Stationary / Follow / Patrol and adjustable Wave / Pulse / None reactions and cooldown. Stationary is default. Experimental short-step motion requires real current-room geometry, is stopped on missing room/permission/tracking, checks floor support and raycast clearance, and is not certified collision avoidance. Do not follow avatars physically.
 6. During a separate fully immersive game, use Quest's system interface to reopen the 2D Quest Assistant panel, subject to OS focus/overlay support. Do not expect freestanding avatars to render in another exclusive immersive app.
 
+## Resize an open Quest window
+
+With device control enabled for this session, say or type “Make Stremio 50% bigger” or “Shrink Stremio by twenty percent”. While the app is in front, “Make this window bigger” uses the active app reported by Android accessibility. A request without an amount changes both dimensions by 25%. Each percentage applies to the current width and height. Increasing by 50% and then decreasing by 50% leaves a window smaller than its original size.
+
+Use **Start Rosie** and **Menu → Device control**. Pair and connect local wireless ADB or use the existing authorized Shizuku service. The headset must provide the volumetric window size command. One visible, eligible 2D panel must match. Immersive scenes, system panels, multiple matching windows, out-of-range sizes and unsupported firmware can prevent changes. Rosie checks two fresh spatial measurements after a single dispatch. This works locally and needs no model call.
+
+The named developer job `assistant/scripts/check-panel-resize.py --job stremio-panel-resize` takes `--adb`, `--serial`, `--version` and `--sha256`. It exercises the production Kotlin request parser and geometry verifier over USB against a single idle Stremio 2D panel and restores it. It does not test speech or on-headset pairing.
+
 ## What Start Rosie enables
 
 Typing already allows ordinary device, installed-app and media actions. **Start Rosie** adds microphone use, background listening, room access and supported app closing for the session. Nearby speech can trigger actions without a wake word. Speech recognition runs locally. Requests and relevant context can go to ChatGPT. Closing an app may discard unsaved work. The microphone can stay on after the panel closes while the headset is awake.
