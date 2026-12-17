@@ -43,10 +43,12 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
         text=title;isAllCaps=false;contentDescription=desc
         typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
         minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=0
-        textSize=15f;setTextColor(light);gravity=Gravity.CENTER
+        textSize=16f;setTextColor(light);gravity=Gravity.CENTER
         stateListAnimator=null;backgroundTintList=null
         setPadding(dp(15),0,dp(15),0);compoundDrawablePadding=dp(7)
-        setSingleLine();ellipsize=TextUtils.TruncateAt.END
+        // A horizontally scrolling TextView centres its label in a very wide virtual
+        // line until Android's first pre-draw scroll. Lay out in the button itself.
+        maxLines=1;setHorizontallyScrolling(false);ellipsize=TextUtils.TruncateAt.END
         background=ripple(Color.TRANSPARENT)
     }
     private fun button(title:String)=Button(context).apply{style(title)}
@@ -190,7 +192,7 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
         val colors=intArrayOf(lavender,0xffffa7c6.toInt(),0xffffcc91.toInt())
         (if(working)workPrompts else prompts).forEachIndexed{i,(title,starter,kind)->
             val chip=button(title).apply{
-                glyph(kind,colors[i]);textSize=14f;background=ripple(0xff1e1e34.toInt(),line)
+                glyph(kind,colors[i]);textSize=15f;background=ripple(0xff1e1e34.toInt(),line)
                 setOnClickListener{
                     if(composer.isEnabled){
                         if(composer.text.isBlank())composer.setText(starter)
@@ -225,7 +227,7 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
             listening==true -> micState
             !wideAccess -> "Restart voice with your custom access."
             narrow -> "Hands-free in all apps. Room and device control this session."
-            else -> "Listen across apps this session. Allow room access and device control, including closing apps."
+            else -> "Listen across apps and control the headset. Includes room access and app closing this session."
         }
         if(caption.text.toString()!=info)caption.text=info
     }
@@ -247,10 +249,10 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
             suggestions.getChildAt(2).visibility=if(narrow)GONE else VISIBLE
             suggestions.visibility=if(short)GONE else VISIBLE
             orb.visibility=if(h<dp(370))GONE else VISIBLE
-            val diameter=dp(when{short->96;narrow||h<dp(625)->154;else->208})
+            val diameter=dp(when{short->96;narrow||h<dp(625)->166;else->226})
             orb.layoutParams.width=diameter;orb.layoutParams.height=diameter
             greeting.textSize=when{short->22f;narrow->26f;else->33f}
-            caption.textSize=if(narrow)12f else 14f
+            caption.textSize=if(narrow)13f else 15f
             composer.maxLines=if(short)2 else 4
             updateCaption()
         }
