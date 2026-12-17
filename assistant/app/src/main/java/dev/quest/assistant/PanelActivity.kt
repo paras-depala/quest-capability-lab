@@ -531,7 +531,7 @@ class PanelActivity : Activity() {
                 if(streamingStory()&&!session.busy&&session.lastReply.startsWith(replyWords)){
                     replyInPlayback=observedReply;replyWords=session.lastReply
                     narration?.update(session.lastReply,complete=true)
-                }else speak(session.lastReply,serial=observedReply)
+                }else speak(session.spokenReply,serial=observedReply)
             }
         }
         if(!session.busy)speech.discardOpening()

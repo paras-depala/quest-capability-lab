@@ -3,6 +3,90 @@ package dev.quest.assistant
 import org.junit.Test
 
 class CompactSubtitlesTest {
+    // The labels and numbers are synthetic. The handle can be absent, a bare
+    // leaf or a labelled child of an anonymous clickable wrapper.
+    private fun picker(handle:Int=0,settings:Boolean=true,format:String="PGS")=buildList{
+        fun addNode(text:String="",parent:Int=0,click:Boolean=false):Int{
+            add(PlayerNode(text,parent,click))
+            return lastIndex
+        }
+        addNode(parent=-1)
+        if(handle==1)addNode("Drag handle")
+        if(handle==2)addNode("Drag handle",addNode(click=true))
+        addNode("Subtitles")
+        val languages=addNode()
+        for(name in listOf("English","Japanese"))addNode(name,addNode(parent=languages,click=true))
+        val source=addNode(parent=addNode(),click=true)
+        addNode("English (Full)",source)
+        addNode(format,addNode(parent=source))
+        for((name,value) in listOf("Delay" to "-0.5 s","Size" to "100%","Vertical offset" to "0 px")){
+            addNode(click=true)
+            if(settings){
+                addNode(name)
+                addNode(value)
+            }
+            addNode(click=true)
+        }
+    }
+
+    @Test fun deviceColumnsSurviveSettingsInflationWithOrWithoutHandle(){
+        for(handle in 0..2){
+            val early=PlayerView(picker(handle,false))
+            val full=PlayerView(picker(handle))
+            for(view in listOf(early,full)){
+                check(view.sheet==TrackKind.SUBS&&view.hasLanguageColumn)
+                check(view.languages.map{it.owner}==listOf(3+handle,5+handle))
+                check(view.options==listOf(TrackSpec("en"),TrackSpec("ja")))
+                check(view.sources.single().owner==8+handle)
+                check(view.activeSource(false)==null)
+            }
+            check(early.activeSource(true)==null&&!early.compatible(full))
+            check(full.activeSource(true)?.spec==TrackSpec("en"))
+            val off=PlayerPlan(PlayerCommand(PlayerOp.SET,TrackKind.SUBS,TrackSpec("off")),true,true)
+            check(off.advance(full,0)==PlayerEffect.Click(8+handle))
+            val disabled=PlayerView(picker(handle).take(7+handle)+
+                listOf(PlayerNode("Subtitles disabled",0),PlayerNode("No track selected",0)))
+            check(disabled.disabled&&disabled.hasLanguageColumn&&disabled.activeSource(true)==null)
+        }
+    }
+
+    @Test fun onlyLeftColumnIsScrollableAndUnknownFormatIsNotProof(){
+        val right=picker(format="TTML").mapIndexed{i,n->if(i==7)n.copy(down=true) else n}
+        val view=PlayerView(right)
+        check(view.hasLanguageColumn&&view.languages.size==2&&view.scroll==null)
+        check(view.activeSource(true)==null)
+        val known=PlayerView(right.map{if(it.text=="TTML")it.copy(text="PGS") else it})
+        check(!view.compatible(known))
+        val both=PlayerView(right.mapIndexed{i,n->if(i==2)n.copy(up=true) else n})
+        check(both.scroll==2&&both.viewport==listOf("english","japanese"))
+        val multi=PlayerView(right+listOf(PlayerNode(parent=7,click=true),
+            PlayerNode("English",right.size),PlayerNode("PGS",right.size)))
+        check(multi.multipleSources&&multi.activeSource(true)==null)
+        check(multi.languages==view.languages&&multi.scroll==null)
+    }
+
+    @Test fun aHandleCannotRescueMalformedSettingsOrCompetingActions(){
+        for(handle in 0..2){
+            val panel=picker(handle)
+            fun change(label:String,f:(PlayerNode)->PlayerNode)=panel.map{if(it.text==label)f(it) else it}
+            for(broken in listOf(
+                change("Size"){it.copy(text="Volume")},change("Size"){it.copy(text="Delay")},
+                change("Vertical offset"){it.copy(click=true)},change("100%"){it.copy(text="100 clicks")},
+                change("-0.5 s"){it.copy(text="--")},change("0 px"){it.copy(interactive=true)},
+                change("PGS"){it.copy(text="Japanese")},change("Japanese"){it.copy(text="Choose Japanese")},
+                panel.filter{it.text!="100%"},panel+PlayerNode("Continue",0,true),
+                panel+PlayerNode("Advanced",click=true),panel+PlayerNode("Playback speed",0),
+                panel+PlayerNode("French",3+handle,true),
+                panel.mapIndexed{i,n->if(i==7+handle)n.copy(click=true) else n},
+                panel.take(7+handle)+listOf(PlayerNode("Subtitles disabled",0),
+                    PlayerNode("No track selected",0),PlayerNode("Confirm",0,true))
+            )){
+                val view=PlayerView(broken)
+                check(view.sheet==null&&!view.hasLanguageColumn&&view.activeSource(true)==null)
+            }
+        }
+    }
+
     private fun panel()=listOf(
         PlayerNode(),PlayerNode("Subtitles",0),PlayerNode(parent=0),
         PlayerNode(parent=2,click=true),PlayerNode("English",3),

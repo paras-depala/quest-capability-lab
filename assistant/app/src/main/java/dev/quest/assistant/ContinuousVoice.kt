@@ -40,6 +40,36 @@ internal object ContinuousVoice {
     fun localScope(armed:PlaybackTarget?,current:PlaybackTarget?,answer:PlayerCommand?)=
         armed?.packageName=="com.stremio.twod"&&armed.app==MediaApp.STREMIO&&armed==current&&answer==null
 
+    // A spoken interruption belongs to the player present when we start listening.
+    // A continuous recorder can outlive many windows, so bind each queued clip
+    // separately. All callbacks run on the main thread.
+    class TurnPlayers(armed:PlaybackTarget?){
+        var target=armed
+            private set
+        private val queued=linkedMapOf<Long,PlaybackTarget?>()
+        private var missing=false
+        fun queue(id:Long,player:PlaybackTarget?){
+            if(queued.size>=3)queued.remove(queued.keys.first())
+            queued[id]=player
+        }
+        fun select(id:Long){
+            missing=id !in queued
+            target=queued.remove(id)
+        }
+        fun stale(value:QuietTranscript?,current:PlaybackTarget?,answer:(String)->Boolean={false}):Boolean {
+            if(value==null||(!missing&&target==current)||AbortWords.recognized(value)!=null)return false
+            val text=clean(value.text)
+            if(value.recoveredTrack!=null||resumeWords(value)||answer(text))return true
+            // Include model-assisted follow-ups, but leave independent requests
+            // such as an explicit YouTube search, Status or a new chat alone.
+            return when(val step=MediaConversation.parse(text)?:MediaConversation.proposal(text)?.second){
+                is MediaConversation.Search->step.contextual||step.closeStremio
+                null->"next episode" in MediaRules.normalized(text)&&MediaRules.parse(text)?.episode==EpisodeSelection.Next
+                else->true
+            }
+        }
+    }
+
     fun accept(value: QuietTranscript?, media: Boolean, followUp: Boolean, previous: String, stremio:Boolean=false): Boolean {
         if(stremio&&value!=null&&localPlayer(value)!=null)
             return previous.isEmpty()||!VoiceTurnRouter.echo(value.text,previous)
@@ -86,14 +116,11 @@ internal object ContinuousVoice {
 
     fun briefAllowed(v:QuietTranscript?,paused:Boolean,stremio:Boolean=false):Boolean {
         if(stremio&&v!=null&&v.noSpeech in 0f..0.35f&&v.confidence in .45f..1f){
+            // A menu can pause playback before a verified paused target exists.
+            // Keep the same short commands at either recognition score.
             val step=if(v.usableForControl())MediaConversation.parse(clean(v.text)) else localPlayer(v)
-            if(step is MediaConversation.Pick&&step.back&&step.index==null||
-                step is PlayerCommand&&step.op in setOf(PlayerOp.BACK,PlayerOp.RETURN))return true
-        }
-        if(stremio)when(val step=localPlayer(v)){
-            is MediaConversation.Control->return true
-            is PlayerCommand->return step.op in setOf(PlayerOp.SHOW,PlayerOp.OPEN,PlayerOp.RESUME)
-            else->Unit
+            if(step is MediaConversation.Control||step is MediaConversation.Pick&&step.back&&step.index==null||
+                step is PlayerCommand&&step.op in setOf(PlayerOp.BACK,PlayerOp.RETURN,PlayerOp.SHOW,PlayerOp.OPEN,PlayerOp.RESUME))return true
         }
         if(statusRequest(v))return true
         if(AbortWords.recognized(v)!=null)return true

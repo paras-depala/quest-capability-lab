@@ -6,7 +6,8 @@ internal enum class TrackKind(val title:String){AUDIO("Audio tracks"),SUBS("Subt
 internal enum class PlayerOp {SHOW,OPEN,LIST,CURRENT,SET,ASK,PICK,UP,DOWN,TOP,BOTTOM,PREV,NEXT,BACK,RETURN,HOME,EPISODES,OPTIONS,PAUSE,RESUME}
 internal data class PlayerCommand(val op:PlayerOp,val kind:TrackKind?=null,val track:TrackSpec?=null,
     val other:TrackSpec?=null,val index:Int?=null,val choices:List<TrackSpec> = emptyList(),
-    val testPrior:String?=null,val episodeTitle:String?=null):MediaConversation.Step
+    val testPrior:String?=null,val episodeTitle:String?=null,
+    val menuPauseClock:StremioPlayer.Clock?=null):MediaConversation.Step
 
 internal data class TrackSpec(val code:String,val variant:String=""){
     val label get()=when(code){
@@ -44,6 +45,30 @@ internal data class TrackSpec(val code:String,val variant:String=""){
             val code=names[base]?:codes[base]?:base.takeIf{it.length==2&&it in Locale.getISOLanguages()}
                 ?:if(spoken)return null else base.split(" ").mapNotNull{names[it]?:codes[it]}.distinct().singleOrNull()?:return null
             return TrackSpec(code,variant)
+        }
+    }
+}
+
+/** Keep detailed receipts on screen and automatic playback replies short.
+ * Explicit Read, requested lists and narration still use their full text. */
+internal object PlayerSpeech {
+    const val TYPE_QUESTION="Which track type?"
+    fun automatic(op:PlayerOp,result:MediaOutcome):String=when(result.evidence){
+        MediaEvidence.MENU,MediaEvidence.MOVED,MediaEvidence.TRACK->if(result.menuPaused)"Playback paused." else ""
+        MediaEvidence.RESUMED->""
+        MediaEvidence.PAUSED->"Paused."
+        MediaEvidence.STOPPED->"Stopped."
+        MediaEvidence.INTERRUPTED->"Interrupted."
+        MediaEvidence.OPTIONS->result.detail
+        MediaEvidence.BOUNDARY->"List boundary."
+        else->when{
+            result.detail.endsWith("?")->result.detail.substringAfterLast(". ")
+            op==PlayerOp.PAUSE||op==PlayerOp.RESUME->
+                if(result.detail=="Close the track menu first.")"Close the menu first." else "Playback unconfirmed."
+            op==PlayerOp.BACK||op==PlayerOp.RETURN->"Couldn't close menu."
+            op==PlayerOp.SET||op==PlayerOp.PICK||op==PlayerOp.ASK->"Track unconfirmed."
+            op==PlayerOp.OPEN||op==PlayerOp.SHOW->"Menu unconfirmed."
+            else->"Couldn't verify."
         }
     }
 }

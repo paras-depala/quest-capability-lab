@@ -24,7 +24,7 @@ The case filter matches a substring. Failures show the scenario, virtual time, d
 
 Run `python assistant/scripts/replay-stremio.py --diagnose-pgs`. This diagnostic applies identical success criteria with and without a visible drag handle, across same-window and child-window menus. It opens a menu with a nested PGS format label and six adjustment buttons. The Delay, Size and Vertical offset fields are visible either immediately or after opening. It then changes language twice, closes Subtitles, switches unmarked audio and asks to resume. The numbers and source qualifier are synthetic. No test reads the headset.
 
-The .77 reference passes the four cases with a handle. The diagnostic returns a nonzero exit for the four failures without a handle. Keep these failures visible separately from the existing regression count. When fixing the reader, include both sets in the default suite. Preserve the tests that prevent a blind Back without a known parent and a blind toggle without a verified pause.
+The .77 reference passed the four cases with a handle. All four cases without a handle failed. Both sets now run in the default suite. Use the `PGS` filter to also exercise delayed rows, switching between menus, manual dismissal, a changed playback position, short replies and cancellation. A verified menu pause may support an explicit Resume on the same player. The menu must never trigger automatic playback.
 
 ## Test boundary
 

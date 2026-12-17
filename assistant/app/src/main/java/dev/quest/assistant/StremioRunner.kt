@@ -24,6 +24,9 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
     private var layout=""
     private var enteredWithAudio=false
     private var observedMenuPause=false
+    private var entryClock:StremioPlayer.Clock?=null
+    private var settlingChild:Int?=null
+    private var settleUntil=0L
     private val started=SystemClock.elapsedRealtime()
     private val deadline=started+when{
         request.other!=null->25000L
@@ -108,9 +111,11 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
         val note=if(effects>0&&plan.changed&&!plan.selectionReported&&e in setOf(MediaEvidence.UNVERIFIED,MediaEvidence.INTERRUPTED,MediaEvidence.STOPPED))
             " A change may already have been requested." else ""
         android.util.Log.i("QuestContinuous","player_end="+e.name+" effects="+effects+" ms="+(SystemClock.elapsedRealtime()-started)+" reason="+failure+" retry="+retryReason.ifEmpty{"none"})
-        val paused=observedMenuPause&&e in setOf(MediaEvidence.TRACK,MediaEvidence.MENU,MediaEvidence.OPTIONS)
+        val paused=observedMenuPause&&(e in setOf(MediaEvidence.TRACK,MediaEvidence.MENU,MediaEvidence.OPTIONS)||
+            e==MediaEvidence.UNVERIFIED&&plan.selectionReported)
         val hint=if(paused)" Playback paused." else ""
-        complete(MediaOutcome(reason+note+hint,e,target,subtitle=plan.applied,menuPaused=paused,choices=choices))
+        complete(MediaOutcome(reason+note+hint,e,target,clock=entryClock.takeIf{paused},
+            subtitle=plan.applied,menuPaused=paused,choices=choices))
     }
     private fun valid()=active&&allowed()&&service.getSystemService(android.os.PowerManager::class.java).isInteractive
     private var failure="none"
@@ -141,15 +146,22 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
             }
             val s=snapshot()?:return retry(failure)
             val first=s.view
+            val expected=plan.expectedSheet
+            if(settlingChild!=null&&s.id!=settlingChild)return lost("window")
             if(s.id!=window){
-                if(plan.expectedSheet!=null&&parent==null&&first.sheet==null&&
-                    !first.overlay&&!first.hidden&&first.labels.isEmpty())return retry("settling")
-                if(plan.expectedSheet!=null&&plan.expectedSheet==first.sheet&&parent==null){
-                    binding(s.id to window);parent=window;window=s.id
-                }else if(plan.expectsParent&&parent==s.id&&(first.overlay||first.hidden)){
-                    binding(null);window=s.id;parent=null
-                }else if(plan.readingDestination&&effects>0)window=s.id
-                else return lost("window")
+                if(expected!=null&&parent==null&&first.sheet==null&&!first.overlay){
+                    // Compose can publish the child heading before its rows.
+                    // Waiting is read-only and cannot establish ownership.
+                    val heading=MediaRules.normalized(expected.title)
+                    if(first.labels.isNotEmpty()&&first.labels.none{MediaRules.normalized(it)==heading})
+                        return lost("window")
+                    if(settlingChild==null){settlingChild=s.id;settleUntil=now+1200L}
+                    if(now>=settleUntil)return lost("window")
+                    retryReason="settling";ui.postDelayed(tick,160L);return
+                }
+                val entering=expected!=null&&expected==first.sheet&&parent==null
+                val leaving=plan.expectsParent&&parent==s.id&&(first.overlay||first.hidden)
+                if(!entering&&!leaving&&!(plan.readingDestination&&effects>0))return lost("window")
             }
             if(!plan.readingDestination&&identity!=null&&first.overlay&&!first.matches(identity))
                 return lost("identity")
@@ -171,6 +183,18 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
                 (n.click||n.down||n.up||n.focusable)&&
                     (s.refs[i]!=fresh.refs[i]||first.nodes[i].click!=n.click||first.nodes[i].parent!=n.parent)
             })return retry("owner")
+            // Bind only once the same focused child and its actionable rows
+            // survive both reads. A disappearing dialog never becomes a parent.
+            if(s.id!=window){
+                if(!valid()||service.activePlaybackTarget()!=target.copy(windowId=s.id))return lost("focus")
+                if(!plan.readingDestination&&v.sheet!=null){
+                    parent=window;binding(s.id to window)
+                }else{
+                    parent=null;binding(null)
+                }
+                window=s.id
+                settlingChild=null
+            }
             if(!plan.readingDestination&&v.overlay&&plan.transportOwner(v)==null&&
                 request.op in setOf(PlayerOp.PAUSE,PlayerOp.RESUME)&&!settled){
                 settled=true;ui.postDelayed(tick,180L);return
@@ -194,7 +218,10 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
             }
             if(v.overlay)sawPlayer=true
             val action=plan.advance(v,now,audio)
-            if(v.overlay&&plan.expectedSheet!=null&&action is PlayerEffect.Click)enteredWithAudio=audio
+            if(v.overlay&&plan.expectedSheet!=null&&action is PlayerEffect.Click){
+                enteredWithAudio=audio
+                if(audio&&!observedMenuPause)entryClock=v.clock
+            }
             if(s.refs.isEmpty()&&action !is PlayerEffect.End&&action!=PlayerEffect.Wait)return lost("receipt_only")
             if(action==PlayerEffect.Wait){ui.postDelayed(tick,200L);return}
             if(!valid()||SystemClock.elapsedRealtime()>=deadline)return lost("expired")

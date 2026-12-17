@@ -42,6 +42,8 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     private var preflight=request.other!=null
     private var preflightAudio=false
     private var closing=false
+    private var returningToPlayer=false
+    private var dismissedSheet=false
     private var startSheet:TrackKind?=null
     private var began=false
     private var second=false
@@ -63,7 +65,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     val readingDestination get()=sent&&op in setOf(PlayerOp.EPISODES,PlayerOp.HOME)
     fun transportOwner(v:PlayerView)=v.transport(series?.takeIf{trusted&&version215&&it.movieYear!=null})
     val expectedSheet get()=kind.takeIf{opened&&!closing}
-    val expectsParent get()=closing||picked
+    val expectsParent get()=closing||picked||returningToPlayer
     private fun end(detail:String,e:MediaEvidence=MediaEvidence.UNVERIFIED)=
         PlayerEffect.End((if(audioDone&&e==MediaEvidence.UNVERIFIED)"Audio verified. " else "")+detail,e)
     private fun waitMore()=PlayerEffect.Wait
@@ -145,6 +147,19 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             sent=true
             return PlayerEffect.Back
         }
+        if(returningToPlayer){
+            if(!v.overlay&&!v.hidden)return waitMore()
+            returningToPlayer=false
+        }
+        // Changing pickers or explicitly resuming can dismiss a single
+        // recognised child. Never issue another Back if the first did nothing.
+        if(!dismissedSheet&&!opened&&trusted&&v.sheet!=null&&(
+            op==PlayerOp.OPEN&&kind!=null&&kind!=v.sheet||
+            op==PlayerOp.RESUME&&wasPaused&&request.menuPauseClock!=null)){
+            dismissedSheet=true
+            returningToPlayer=true
+            return PlayerEffect.Back
+        }
         if(op in setOf(PlayerOp.UP,PlayerOp.DOWN,PlayerOp.TOP,PlayerOp.BOTTOM))return scroll(v)
         if(op in setOf(PlayerOp.PREV,PlayerOp.NEXT))return focus(v)
         if(closing){
@@ -180,7 +195,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             if(v.sheet!=null)return end("Close the track menu first.")
             return transport(v,now,audible)
         }
-        if(op==PlayerOp.ASK&&kind==null&&v.sheet==null)return end("Audio or subtitles?")
+        if(op==PlayerOp.ASK&&kind==null&&v.sheet==null)return end(PlayerSpeech.TYPE_QUESTION)
         if(v.sheet!=null){
             if(kind==null&&want==null&&op!=PlayerOp.PICK)return end("Which track do you want?")
             if(kind==null)kind=v.sheet
@@ -209,6 +224,16 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         val moving=delta in 1..4&&dt in 200..3500&&delta*1000L<=dt*2+1100
         val still=delta==0&&dt>=1600
         if(delta<0||delta>4||clock.position>=clock.duration-1)return end("Playback position changed unexpectedly.")
+        // Silence and a stationary clock may also mean buffering. A menu
+        // pause belongs to one verified episode at its recorded position.
+        if(!sent&&label==null&&still&&!audible){
+            val entry=request.menuPauseClock
+            if(entry!=null&&(!trusted||entry.duration!=clock.duration||
+                    clock.position-entry.position !in 0..2))
+                return end("The player position changed.")
+            if(!wasPaused&&trusted&&!pause&&dt>=2000L)
+                return end("Paused state unclear.")
+        }
         val playing=when{
             label==PlaybackControl.RESUME&&moving->return end("Playback indicators disagree.")
             label==PlaybackControl.PAUSE&&(!sent||moving)->true
@@ -305,7 +330,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(op==PlayerOp.LIST){
             val labels=rows.mapNotNull{it.spec?.label}.distinct()
             if(labels.isEmpty())return end("Stremio didn't expose any identifiable languages.")
-            return end("Visible options include "+labels.take(8).joinToString()+".",MediaEvidence.OPTIONS)
+            return end(labels.take(8).joinToString()+".",MediaEvidence.OPTIONS)
         }
         if(op==PlayerOp.PICK&&want==null){
             if(request.index!=null&&(request.choices.isEmpty()||request.choices!=v.options))
@@ -336,7 +361,10 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             closing=true;second=false;recheck=false
             return PlayerEffect.Back
         }
-        if(v.multipleSources&&active==null&&kind==TrackKind.SUBS&&
+        // The left column changes languages. Right-hand rows can be file
+        // variants or toggles. They are evidence only, except for explicit Off.
+        val leftOnly=v.hasLanguageColumn&&kind==TrackKind.SUBS&&spec.code!="off"
+        if(!leftOnly&&v.multipleSources&&active==null&&kind==TrackKind.SUBS&&
             (spec.code=="off"||rows.any{spec.matches(it.text)}))
             return end("Stremio shows several subtitle sources without an active marker. Choose one in the menu.")
         if(recheck)return end("The final audio selection is unverified.")
@@ -354,7 +382,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         }
         if(kind==TrackKind.AUDIO&&rows.size==1&&!rows.first().selected&&v.scroll==null)
             return end("Stremio lists only "+rows.first().spec?.label+" and doesn't mark the active soundtrack.")
-        val source=v.sources.filter{spec.matches(it.text)}
+        val source=if(leftOnly)emptyList() else v.sources.filter{spec.matches(it.text)}
         if(preview&&source.isEmpty())return waitMore()
         if(source.size>1)return end("Several sources match. Choose a specific source in Stremio.")
         val candidates=rows.filter{spec.matches(it.text)}
@@ -375,7 +403,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(candidates.isEmpty()&&source.isEmpty()&&found.size==1&&list?.up==true)return scroll(v,true)
         val candidate=source.singleOrNull()?:candidates.singleOrNull()
             ?:return end("I couldn't find "+spec.label+" in this menu.")
-        if(version215&&kind==TrackKind.SUBS&&spec.code!="off"){
+        if(leftOnly||version215&&kind==TrackKind.SUBS&&spec.code!="off"){
             if(candidate in v.sources)return end("I can't verify which subtitle source is active.")
             picked=true
         }else if(kind==TrackKind.SUBS&&spec.code!="off"&&source.isEmpty()&&

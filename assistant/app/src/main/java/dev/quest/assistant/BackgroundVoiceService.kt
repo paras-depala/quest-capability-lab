@@ -256,7 +256,7 @@ class BackgroundVoiceService : Service() {
         }
         if (session.replySerial != observedReply) {
             observedReply = session.replySerial
-            if (session.claimSpokenReply(observedReply)) speak(session.lastReply)
+            if (session.claimSpokenReply(observedReply)) speak(session.spokenReply)
         }
         val approval = pendingApproval?.takeIf { it.ready(now) && !speaking && !session.busy }
         // Open the echo-controlled input immediately on Resume so the next
@@ -279,9 +279,8 @@ class BackgroundVoiceService : Service() {
             val epoch=session.nativePermissionEpoch
             val op=session.operationToken()
             val thread=session.activeThreadId()
-            val armedTarget=if((continuous||barge)&&session.mediaPreauthorized)MediaNavigation.playbackTarget() else null
-            val turnTargets=linkedMapOf<Long,PlaybackTarget?>()
-            var stalePlayer=false
+            val players=if((continuous||barge)&&session.mediaPreauthorized)
+                ContinuousVoice.TurnPlayers(MediaNavigation.playbackTarget()) else null
             captureApproval = approval
             capture = QuietSpeechCapture(applicationContext,
                 ready = {
@@ -302,17 +301,23 @@ class BackgroundVoiceService : Service() {
                 result = { value ->
                     val cut=held
                     if(!continuous){stopCapture();nextCapture = SystemClock.elapsedRealtime() + 120}
-                    if (canListen() && (AbortWords.recognized(value)!=null ||
-                        !stalePlayer&&epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
+                    val abort=AbortWords.recognized(value)!=null
+                    if (canListen() && (abort ||
+                        epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
+                        val armedTarget=players?.target
+                        val current=if(players!=null&&!abort&&value!=null)MediaNavigation.playbackTarget() else null
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         val local=if(armedTarget?.packageName=="com.stremio.twod")ContinuousVoice.localPlayer(value) else null
-                        if(AbortWords.recognized(value)!=null)acceptTurn(value,approval,interruptOnly)
+                        if(abort)acceptTurn(value,approval,interruptOnly)
+                        else if(players?.stale(value,current){session.playerAnswer(it)!=null}==true){
+                            trace("ignored kind=stale_owner")
+                        }
                         else if(local!=null&&value!=null){
                             val text=ContinuousVoice.clean(value.text)
                             val time=SystemClock.elapsedRealtime()
                             if(echo)trace("ignored kind=echo")
                             else if(!session.mediaPreauthorized||!window.awake(time)||(if(barge)!cut else speaking)||
-                                !ContinuousVoice.localScope(armedTarget,MediaNavigation.playbackTarget(),session.playerAnswer(text))){
+                                !ContinuousVoice.localScope(armedTarget,current,session.playerAnswer(text))){
                                 trace("ignored kind=track_scope")
                             }else if(resuming&&session.busy&&local==MediaConversation.Control(PlaybackControl.PAUSE)){
                                 trace("queued_opposite")
@@ -325,13 +330,13 @@ class BackgroundVoiceService : Service() {
                             }
                         }
                         else if(value?.recoveredTrack!=null&&(!session.mediaPreauthorized||
-                            !ContinuousVoice.recoveryInScope(value,armedTarget,MediaNavigation.playbackTarget(),
+                            !ContinuousVoice.recoveryInScope(value,armedTarget,current,
                                 session.playerAnswer(ContinuousVoice.clean(value.text))))){
                             trace("ignored kind=track_scope")
                         }
                         else if(!echo&&resuming&&session.busy&&value?.usableForControl()==true&&
                             value.noSpeech<=.35f&&MediaConversation.control(value.text)==PlaybackControl.PAUSE){
-                            MediaNavigation.playbackTarget()?.let{
+                            current?.let{
                                 trace("queued_opposite")
                                 afterResume(it,op,epoch,thread,SystemClock.elapsedRealtime()+4000L)
                             }
@@ -339,11 +344,11 @@ class BackgroundVoiceService : Service() {
                         else if(!echo&&paused!=null&&ContinuousVoice.resumeWords(value)){
                             val time=SystemClock.elapsedRealtime()
                             if(ContinuousVoice.resumeMatch(value)&&!session.busy&&window.awake(time)&&!mediaPlaying()&&
-                                session.pausedTarget(time)==paused&&MediaNavigation.playbackTarget()==paused){
+                                session.pausedTarget(time)==paused&&current!=null&&MediaNavigation.parentPlayer(current)==paused){
                                 trace("command=RESUME")
                                 ContinuousChecks.stop()
                                 stopCapture()
-                                runPlaybackAction(PlaybackControl.RESUME,paused,false)
+                                runPlaybackAction(PlaybackControl.RESUME,current,false)
                             }else trace("ignored media=false kind=resume_scope")
                         }else if(!echo&&(!barge||cut&&value?.usableForControl()==true)){
                             if(barge)stopSpeech()
@@ -373,16 +378,13 @@ class BackgroundVoiceService : Service() {
                 requireUnsilenced = true,
                 backgroundCommands = false,
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
-                stremioPicker=armedTarget?.packageName=="com.stremio.twod",
+                stremioPicker=players?.target?.packageName=="com.stremio.twod",
                 queuedTurn={id->
-                    if(continuous&&canListen()&&session.mediaPreauthorized){
-                        if(turnTargets.size>=3)turnTargets.remove(turnTargets.keys.first())
-                        turnTargets[id]=MediaNavigation.playbackTarget()
-                    }
+                    if(continuous&&canListen()&&session.mediaPreauthorized)players?.queue(id,MediaNavigation.playbackTarget())
                 },
                 onTurn={id,end->
                     lastId=id;heardAt=end
-                    stalePlayer=turnTargets.containsKey(id)&&turnTargets.remove(id)!=MediaNavigation.playbackTarget()
+                    players?.select(id)
                     if(!session.busy&&!ContinuousChecks.active())session.resetCheckEvidence()
                 },
                 onDecode={start->decoding=(decoding+if(start)1 else -1).coerceAtLeast(0)},
@@ -462,8 +464,8 @@ class BackgroundVoiceService : Service() {
         val step=session.playerAnswer(text)?:MediaConversation.parse(text)
         val request=session.movieChoice(text)?:MediaRules.parse(text)
         if(step!=null||request!=null){
-            if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Please repeat that media request.");return}
-            if(!session.mediaPreauthorized){speak("Enable session media actions in Permissions first.");return}
+            if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Say that again?");return}
+            if(!session.mediaPreauthorized){speak("Enable media actions.");return}
             trace("media="+(step?.javaClass?.simpleName?:request?.app?.name))
             if(step!=null)session.followMedia(text,step,!synthetic,::canListen)
             else session.backgroundMedia(text,requireNotNull(request),::canListen,!synthetic)
@@ -475,7 +477,7 @@ class BackgroundVoiceService : Service() {
         }
         val executor=if(confident&&session.mediaPreauthorized)BackgroundActions(this,text,::canListen) else null
         trace("chat tools="+(executor!=null))
-        if(!session.send(text,executor,spokenRequest=true))speak("Open Quest Assistant to check the chat connection.")
+        if(!session.send(text,executor,spokenRequest=true))speak("Check the chat connection.")
     }
 
     private fun showListening() {
@@ -499,11 +501,11 @@ class BackgroundVoiceService : Service() {
                 pendingApproval = null
                 stopSpeech()
                 val prior = session.replySerial
-                session.cancel()
+                session.cancel(stopReplyOnly=true)
                 session.setMotion("Stationary")
                 val result = if (session.replySerial != prior && session.claimSpokenReply(session.replySerial)) {
                     observedReply = session.replySerial
-                    session.lastReply
+                    session.spokenReply
                 } else "Stopped."
                 speak(result)
             }
@@ -518,8 +520,8 @@ class BackgroundVoiceService : Service() {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.STATUS)
                 val battery = getSystemService(BatteryManager::class.java)
                     ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
-                speak(if (battery != null) "Battery $battery percent. ${session.mode} selected."
-                    else "Battery level unavailable. ${session.mode} selected.")
+                speak(if (battery != null) "Battery $battery percent."
+                    else "Battery unavailable.")
             }
             BackgroundVoiceWindow.Command.CHAT -> select("Chat")
             BackgroundVoiceWindow.Command.WORK -> select("Work")
@@ -531,13 +533,13 @@ class BackgroundVoiceService : Service() {
 
     private fun playback(control: PlaybackControl?) {
         if (!session.nativeToolsAllowed || !session.installedAppsAllowed || !MediaNavigation.available()) {
-            speak("Enable native app tools and the media navigation service to use playback commands.")
+            speak("Enable playback controls.")
             return
         }
         val target = MediaNavigation.playbackTarget()
         if (target == null || control == null && target.app != MediaApp.STREMIO) {
             speak(if (control == null) "Focus Stremio to play the next episode."
-                else "Focus a supported native player to use " + control.title + ".")
+                else "Focus the player.")
             return
         }
         if (session.mediaPreauthorized) {

@@ -84,6 +84,65 @@ class ContinuousVoiceTest {
         assertFalse(ContinuousVoice.briefAllowed(QuietTranscript("Pause",.6f,.1f),false))
     }
     private fun heard(text:String)=QuietTranscript(text,.95f,.07f)
+    @Test fun shortStremioControlsSurviveEitherScoreWithoutAPauseReceipt(){
+        for(text in listOf("Pause","Carry on","Resume","Go back","Close subtitles")){
+            val voice=heard(text)
+            assertTrue(text,ContinuousVoice.briefAllowed(voice,false,true))
+            assertTrue(text,ContinuousVoice.briefAllowed(voice.copy(confidence=.45f),false,true))
+            assertFalse(text,ContinuousVoice.briefAllowed(voice.copy(confidence=.44f),false,true))
+        }
+        assertFalse(ContinuousVoice.briefAllowed(heard("Resume"),false,false))
+        assertFalse(ContinuousVoice.briefAllowed(heard("Carry on").copy(noSpeech=.36f),false,true))
+        for(text in listOf("Do not resume","Select the second one","Approve","Japanese audio"))
+            assertFalse(text,ContinuousVoice.briefAllowed(heard(text),false,true))
+    }
+    @Test fun interruptionKeepsPlayerOwnershipAtBothConfidenceLevels(){
+        val player=PlaybackTarget(MediaApp.STREMIO,"com.stremio.twod",12)
+        val turns=ContinuousVoice.TurnPlayers(player)
+        val youtube=PlaybackTarget(MediaApp.YOUTUBE,MediaApp.YOUTUBE.packages.first(),12)
+        for(text in listOf("Go back","Close subtitles","Japanese audio","Carry on","Pause")){
+            val local=QuietTranscript(text,.45f,.35f)
+            assertNotNull(text,ContinuousVoice.localPlayer(local))
+            assertNull(text,ContinuousVoice.localPlayer(local.copy(confidence=.449f)))
+            assertNull(text,ContinuousVoice.localPlayer(local.copy(noSpeech=.351f)))
+            for(voice in listOf(local,heard(text))){
+                assertFalse(text,turns.stale(voice,player))
+                assertTrue(text,turns.stale(voice,player.copy(windowId=13)))
+                assertTrue(text,turns.stale(voice,youtube))
+                assertTrue(text,turns.stale(voice,null))
+            }
+        }
+        for(text in listOf("play the next episode","Freeze the video","Play the second one",
+            "Search for cats","Close Stremio and search YouTube for cats","Rewind ten seconds"))
+            assertTrue(text,turns.stale(heard(text),youtube))
+        assertTrue(turns.stale(heard("English"),youtube){it=="English"})
+        for(text in listOf("Stop","Rosie, stop listening","I approve","Deny","Status","Switch to work",
+            "Search YouTube for cats","What is two plus two?"))
+            assertFalse(text,turns.stale(heard(text),youtube))
+        assertFalse(ContinuousVoice.accept(QuietTranscript("Go back",.45f,.1f),true,false,"Please go back.",true))
+        assertFalse(ContinuousVoice.accept(heard("Go back"),true,false,"Please go back.",true))
+    }
+    @Test fun continuousTurnsUseTheirOwnWindowEvenAfterALongIdleRecorder(){
+        val parent=PlaybackTarget(MediaApp.STREMIO,"com.stremio.twod",12)
+        val sheet=parent.copy(windowId=13)
+        val turns=ContinuousVoice.TurnPlayers(parent)
+        val close=QuietTranscript("Close subtitles",.45f,.1f)
+        turns.queue(1,parent)
+        turns.queue(2,sheet)
+        turns.select(1)
+        assertTrue(turns.stale(close,sheet))
+        turns.select(2)
+        assertFalse(turns.stale(close,sheet))
+        assertTrue(ContinuousVoice.localScope(turns.target,sheet,null))
+        assertFalse(ContinuousVoice.localScope(turns.target,parent,null))
+        turns.queue(3,null)
+        turns.select(3)
+        assertTrue(turns.stale(heard("Pause"),parent))
+        assertFalse(turns.stale(heard("Status"),parent))
+        turns.select(99)
+        assertTrue(turns.stale(close,null))
+        assertFalse(turns.stale(heard("Stop listening"),null))
+    }
     @Test fun pausedWindowRecoversOnlyExactResumeAndRejectsOtherSpeech(){
         for(text in listOf("Resume","Résumé.","Please resume playback","Rosie, resume the video","Continue playing")){
             assertTrue(ContinuousVoice.resumeMatch(QuietTranscript(text,.68f,.17f)))

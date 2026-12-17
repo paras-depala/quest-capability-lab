@@ -97,8 +97,7 @@ private fun transport(){
     scenario("hidden without binding"){expect(PlayerCommand(PlayerOp.PAUSE),UNVERIFIED,trusted=false)}
 }
 
-// Reuse the identical success criteria for the two renderings. The explicit
-// diagnostic also exercises the handle-free layout that failed on .77.
+// The identical sequence must work before and after the handle becomes visible.
 private fun pgsMenus(handle:Boolean){
     for(same in listOf(true,false))for(expanded in listOf(false,true)){
         scenario("PGS dialog handle=$handle same=$same expanded=$expanded"){
@@ -119,6 +118,80 @@ private fun pgsMenus(handle:Boolean){
 
 private fun menus(){
     pgsMenus(true)
+    pgsMenus(false)
+    for(same in listOf(false,true)){
+        scenario("PGS language only on the left same=$same"){
+            sameWindow=same;pgs=true;screen=Screen.PLAYER
+            say("Subtitles",MENU,"subs")
+            say("Subtitles",MENU)
+            // The right source already says English but gives no proof of selection.
+            say("English subtitles",UNVERIFIED,"subtitle-English")
+            showAdjustments=true
+            say("Japanese subtitles",TRACK,"subtitle-Japanese")
+            say("Japanese subtitles",TRACK)
+            say("Close subtitles",MENU,"back")
+        }
+        scenario("PGS explicit Resume from verified menu same=$same"){
+            sameWindow=same;pgs=true;showAdjustments=true
+            say("Subtitles",MENU,"reveal","subs")
+            check(pauseClock!=null&&!playing)
+            say("Resume",RESUMED,"back","toggle")
+            check(playing)
+        }
+        scenario("PGS requested menu switch same=$same"){
+            sameWindow=same;pgs=true
+            say("Subtitles",MENU,"reveal","subs")
+            say("Audio tracks",MENU,"back","audio")
+            say("Audio tracks",MENU)
+            say("Subtitles",MENU,"back","subs")
+            say("Close subtitles",MENU,"back")
+            check(!playing)
+        }
+        scenario("PGS manual position change forbids resume toggle same=$same"){
+            sameWindow=same;pgs=true
+            say("Subtitles",MENU,"reveal","subs")
+            say("Close subtitles",MENU,"back")
+            position+=30_000L
+            say("Resume",UNVERIFIED)
+            check(!playing)
+        }
+        scenario("PGS delayed rows and late handle same=$same"){
+            sameWindow=same;pgs=true;screen=Screen.PLAYER;extraLabel=true
+            later(1025){extraLabel=false;showAdjustments=true}
+            say("Subtitles",MENU,"subs")
+            compact=false
+            say("Close subtitles",MENU,"back")
+            check(knownPause)
+            say("Resume",RESUMED,"toggle")
+        }
+        scenario("PGS manual dismissal after verified opening same=$same"){
+            sameWindow=same;pgs=true
+            say("Subtitles",MENU,"reveal","subs")
+            check(knownPause)
+            screen=Screen.PLAYER;service.window=10
+            say("Close subtitles",UNVERIFIED)
+            say("Resume",RESUMED,"toggle")
+        }
+        scenario("PGS cancellation before menu settles same=$same"){
+            sameWindow=same;pgs=true;screen=Screen.PLAYER;extraLabel=true
+            later(700){granted=false}
+            say("Subtitles",INTERRUPTED,"subs")
+            check(parent==null)
+        }
+    }
+    scenario("PGS missing user-visible pause proof cannot dismiss for Resume"){
+        screen=Screen.SUBS;playing=false;pgs=true
+        say("Resume",UNVERIFIED)
+        check(screen==Screen.SUBS)
+    }
+    scenario("PGS concise receipts preserve the full detail"){
+        val detail="I requested Japanese audio. Stremio didn't confirm it."
+        check(PlayerSpeech.automatic(PlayerOp.SET,MediaOutcome(detail,UNVERIFIED))=="Track unconfirmed.")
+        check(PlayerSpeech.automatic(PlayerOp.OPEN,MediaOutcome("Opened",MENU)).isEmpty())
+        check(PlayerSpeech.automatic(PlayerOp.RESUME,MediaOutcome("Playing",RESUMED)).isEmpty())
+        check(PlayerSpeech.automatic(PlayerOp.OPEN,MediaOutcome("Opened",MENU,menuPaused=true))=="Playback paused.")
+        for(k in listOf("Audio","Subtitles"))check(!VoiceTurnRouter.echo(k,PlayerSpeech.TYPE_QUESTION))
+    }
     scenario("PGS late handle with no player binding never permits a blind Back"){
         screen=Screen.SUBS;playing=false;compact=false;pgs=true;showAdjustments=true
         expect(PlayerCommand(PlayerOp.BACK,TrackKind.SUBS),UNVERIFIED,trusted=false)
@@ -130,8 +203,10 @@ private fun menus(){
         say("Open audio tracks",MENU,"audio")
         say("Japanese audio",UNVERIFIED,"audio-Japanese")
         check(!knownPause)
+        val start=SystemClock.now
         val result=run(PlayerCommand(PlayerOp.RESUME))
         check(effects.isEmpty()&&!playing&&result.evidence!=RESUMED)
+        check(SystemClock.now-start<3000)
     }
     for(same in listOf(false,true)){
         scenario("live dismiss named menu same=$same"){

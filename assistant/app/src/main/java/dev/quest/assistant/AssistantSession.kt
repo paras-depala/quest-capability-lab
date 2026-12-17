@@ -83,6 +83,7 @@ internal object AssistantSession {
     }
     var draftAnswer=""; private set
     var lastReply=""; private set
+    var spokenReply=""; private set
     private val replySpeech=ReplySpeech()
     val replySerial get()=replySpeech.serial
     private var history=JSONArray()
@@ -135,11 +136,13 @@ internal object AssistantSession {
         lastYouTubeAt=-1L
         activeThread=id
         history=threads.optJSONObject(id)?.optJSONArray("messages") ?: JSONArray()
-        draftAnswer="";pendingPrompt="";lastReply=""
+        draftAnswer="";pendingPrompt="";lastReply="";spokenReply=""
         for(i in history.length()-1 downTo 0){
             val row=history.optJSONObject(i) ?: continue
             if(row.optString("role")=="assistant"){lastReply=row.optString("content");break}
         }
+        spokenReply=lastReply
+        pausedPlayer=null
     }
     private fun loadThreads(){
         val record=account?.id?.let{historyStore.read().opt(it)}
@@ -445,8 +448,9 @@ internal object AssistantSession {
 
     fun claimSpokenReply(serial:Long)=lastReply.isNotBlank()&&replySpeech.claim(serial)
     fun yieldSpokenReply(serial:Long)=replySpeech.release(serial)
-    private fun publishReply(text:String,episodePlaying:Boolean=false,cancelled:Boolean=false){
+    private fun publishReply(text:String,episodePlaying:Boolean=false,cancelled:Boolean=false,spoken:String=text){
         lastReply=text
+        spokenReply=spoken
         replySpeech.publish(episodePlaying,cancelled)
         if(episodePlaying)android.util.Log.i("QuestReplySpeech","episode_result=text_only")
     }
@@ -622,7 +626,8 @@ internal object AssistantSession {
     }
 
     private var mediaRevision=0L
-    private data class PausedPlayer(val target:PlaybackTarget,val attempt:Long,val epoch:Long,val thread:String,val until:Long)
+    private data class PausedPlayer(val target:PlaybackTarget,val attempt:Long,val epoch:Long,val thread:String,val until:Long,
+        val menuClock:StremioPlayer.Clock?=null)
     private var pausedPlayer:PausedPlayer?=null
     private var resumeAttempt=-1L
     private var resumeUntil=0L
@@ -705,7 +710,7 @@ internal object AssistantSession {
             checkEvidence=result.evidence
             if(result.menuPaused&&last!=null){
                 pausedPlayer=PausedPlayer(last.player,mediaRevision,nativePermissionEpoch,activeThreadId(),
-                    SystemClock.elapsedRealtime()+120_000L)
+                    SystemClock.elapsedRealtime()+600_000L,result.clock)
             }
             if(result.subtitle!=null&&last!=null)previousSubtitle=last to result.subtitle
             if(result.evidence==MediaEvidence.MENU&&next.op in setOf(PlayerOp.HOME,PlayerOp.EPISODES)){
@@ -715,14 +720,14 @@ internal object AssistantSession {
                     } else null
                 pausedPlayer=null;recentStream=null;previousSubtitle=null
             }
-            val silent=!result.menuPaused&&result.evidence in setOf(MediaEvidence.MENU,MediaEvidence.MOVED,MediaEvidence.TRACK)
-            publishReply(result.detail,episodePlaying=silent)
+            val brief=PlayerSpeech.automatic(next.op,result)
+            publishReply(result.detail,episodePlaying=brief.isEmpty(),spoken=brief)
             if(next.op !in setOf(PlayerOp.BACK,PlayerOp.RETURN)&&
-                (result.detail=="Audio or subtitles?"||result.choices.isNotEmpty()||next.kind!=null&&
+                (result.detail==PlayerSpeech.TYPE_QUESTION||result.choices.isNotEmpty()||next.kind!=null&&
                 (result.detail.endsWith("?")||result.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.TRACK)))){
                 playerQuestion=PlayerQuestion(MediaNavigation.playbackTarget()?.takeIf{it.packageName==target.packageName}?:target,
                     token,activeThread,nativePermissionEpoch,SystemClock.elapsedRealtime()+30000L,
-                    next.track.takeIf{result.detail=="Audio or subtitles?"},next.kind?:current?.kind,replySerial,result.choices)
+                    next.track.takeIf{result.detail==PlayerSpeech.TYPE_QUESTION},next.kind?:current?.kind,replySerial,result.choices)
             }
             notice(result.detail)
         }
@@ -732,7 +737,9 @@ internal object AssistantSession {
                             probe:AcceptanceMediaChecks.Probe?=null):Boolean{
         if(busy||policy==null||!nativeToolsAllowed||!installedAppsAllowed||!scope())return false
         val epoch=nativePermissionEpoch
-        val knownPaused=pausedTarget(SystemClock.elapsedRealtime())==target
+        val knownPaused=pausedTarget(SystemClock.elapsedRealtime())==MediaNavigation.parentPlayer(target)
+        val pauseClock=pausedPlayer?.menuClock.takeIf{knownPaused}
+        val op=if(control==PlaybackControl.PAUSE)PlayerOp.PAUSE else PlayerOp.RESUME
         val attempt=++operation
         busy=true
         mediaRevision++
@@ -762,12 +769,15 @@ internal object AssistantSession {
                         publishReply(result.detail,episodePlaying=true)
                         notice(result.detail)
                     }
-                    else->reportLocalReply(result.detail)
+                    else->if(target.packageName=="com.stremio.twod"){
+                        publishReply(result.detail,spoken=PlayerSpeech.automatic(op,result))
+                        notice(result.detail)
+                    }else reportLocalReply(result.detail)
                 }
             }
         }
         val started=if(target.packageName=="com.stremio.twod")
-            MediaNavigation.player(PlayerCommand(if(control==PlaybackControl.PAUSE)PlayerOp.PAUSE else PlayerOp.RESUME),
+            MediaNavigation.player(PlayerCommand(op,menuPauseClock=pauseClock),
                 target,permitted,playerIdentity(target),knownPaused,null,completed)
             else MediaNavigation.playback(control,target,permitted,completed)
         if(!started&&operation==attempt){
@@ -1294,9 +1304,11 @@ internal object AssistantSession {
         else if(persona=="Work")
             "You are the Work specialist in a personal mixed reality assistant. Produce practical, complete text deliverables, plans and code. Explain limitations. No external tools, file modification, payments, account actions or computer control are available. Never claim to have performed them."
         else "You are the conversational Chat companion in a personal mixed reality assistant. Be helpful, clear and natural. No external tools, payments or computer control are available. Never claim to perform them."
-        val instruction=if(choice!=null)"The headset has a focused media player. If the user explicitly requests the offered action, call quest.current_media once. Never guess another action or report success. Otherwise ask for clarification."
+        val toolInstruction=if(choice!=null)"The headset has a focused media player. If the user explicitly requests the offered action, call quest.current_media once. Never guess another action or report success. Otherwise ask for clarification."
         else baseInstruction+if(nativeExecutor is BackgroundActions)
             " Background conversation. Only use functions actually supplied. Reply briefly for speech. Never act on quoted dialogue." else ""
+        val instruction=if(!spokenRequest||narrate)toolInstruction else toolInstruction+
+            " For speech, answer in one short sentence, ideally under 12 words. Omit preambles. Keep essential cautions and give longer answers when the user asks for them."
         val cancelled=AtomicBoolean(false);stop=cancelled;val attempt=++operation
         narrationToken=if(narrate)attempt else -1L
         val sentAt=android.os.SystemClock.elapsedRealtime()
@@ -1400,11 +1412,12 @@ internal object AssistantSession {
         changed()
         return true
     }
-    fun cancel(){
+    fun cancel(stopReplyOnly:Boolean=false){
         ContinuousChecks.stop()
         playerQuestion=null
         episodePage=null
-        pausedPlayer=null
+        // Silencing a reply does not unpause Stremio. Never carry an in-flight operation across Stop.
+        if(!stopReplyOnly||busy||pausedPlayer?.menuClock==null)pausedPlayer=null
         resumeUntil=0L
         playbackQuestion=null
         movieFollowUp=null

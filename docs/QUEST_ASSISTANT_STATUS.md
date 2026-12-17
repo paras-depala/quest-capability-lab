@@ -2,6 +2,17 @@
 
 Updated 2026-12-17. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Stremio language menus and shorter replies, 2026-12-17
+
+**v0.12.78 (100)** follows the live .77 reproduction at `99eea6f`. No new dependencies, permission or service. The .45 local threshold and .35 silence ceiling remain. No screenshot, coordinate tap or global media key is used to find a menu.
+
+- **MEDIA-04 / NAV-01.** Recognise both observed layouts, with and without the handle, including a nested PGS tag and three numeric setting pairs. Reveal only hidden controls. Bind requests to a confirmed child and parent after two compatible reads. Allow the new window up to 1.2 s to populate. Use the left language owners for language selection and scrolling. A source is evidence, never a language button. Explicit Off retains its separate verified control. Unknown formats, duplicate choices and ambiguous markers cannot prove a language change.
+- **Playback.** Keep an observed menu pause with its original clock for up to ten minutes within the same player, thread, media revision and permission session. An explicit Resume can dismiss one known sheet. Recheck episode, duration, position, silence and clock before pressing an unlabelled toggle. With a stationary, silent player and no pause evidence, end early without pressing it. Changing menus or stopping a reply alone must not start playback.
+- **VOICE-01/02 / SAFE-01.** Short automatic media replies, detailed text retained for explicit Read. Keep successful actions quiet where possible. Spoken chat defaults to a very short answer unless more is requested. Keep interruption and Stop. Revalidate the player on an interruption and bind continuous turns to their own target. Keep the same short related commands at low and high confidence.
+- **Local verification.** Reproduced four failures in the eight-case PGS diagnostic before editing. After the batch all 8/8 passed, included in the 118/118 default replay. Additional cases cover slow rows, menu switching, close, same-position Resume, changed position, cancellation, repeated requests, short spoken receipts and missing pause evidence. 31/31 Python tests passed. Local simulations do not verify the real microphone, audible language, rendered captions or Quest UI.
+
+**Next step.** Check the grouped signed candidate, confirm the microphone and player are idle before updating in place, then verify on the headset with fresh wearer consent.
+
 ## Stremio follow-ups and response time, 2026-12-17
 
 **v0.12.77 (99)** at `244540bd3debe281e54464126930d5e24d2bfb66` follows the .76 evidence at `bba9e02`. [Signed CI 50051536341](https://github.com/paras-depala/quest-capability-lab/actions/runs/50051536341), APK 17115192720 and reports 17115188928. SHA-256 `e561a2c4c3dbb1047ffc3aefb430fa6d43b273626feec880c5cbb625f5ae324e`. Persistent signer verified. QA-02 CI_PASS with 251 Android tests, no skips, native tests and ARM64 preflight, zero lint errors and 94 existing warnings. The .45 direct threshold, .35 no-speech ceiling and local, preauthorised Stremio scope remain in place. No new service, dependency or OS permission.

@@ -54,6 +54,7 @@ internal class FakeStremio(val film:Boolean=false) {
     private var tick=0
     val effects=mutableListOf<String>()
     var knownPause=false
+    var pauseClock:StremioPlayer.Clock?=null
     var prior:TrackSpec?=null
     init {
         SystemClock.now=0
@@ -201,13 +202,16 @@ internal class FakeStremio(val film:Boolean=false) {
         effects.clear()
         val results=mutableListOf<MediaOutcome>()
         val t=requireNotNull(service.activePlaybackTarget())
-        val r=StremioRunner(service,ui,t,cmd,{granted},if(trusted)identity else null,knownPause,prior,
+        val request=if(cmd.op==PlayerOp.RESUME)cmd.copy(menuPauseClock=pauseClock) else cmd
+        val r=StremioRunner(service,ui,t,request,{granted},if(trusted)identity else null,knownPause,prior,
             parent?.takeIf{it.first==t.windowId}?.second,{parent=it}){results+=it}
         runner=r
         r.start()
         ui.drain()
         val result=results.single()
         if(result.evidence==MediaEvidence.PAUSED||result.menuPaused)knownPause=true
+        if(result.menuPaused)pauseClock=result.clock
+        if(result.evidence in setOf(MediaEvidence.PAUSED,MediaEvidence.RESUMED))pauseClock=null
         if(result.evidence==MediaEvidence.RESUMED)knownPause=false
         result.subtitle?.let{prior=it}
         runner=null
