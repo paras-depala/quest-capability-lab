@@ -8,6 +8,7 @@ import android.view.accessibility.AccessibilityNodeInfo as Node
 internal class FakeStremio(val film:Boolean=false) {
     enum class Screen { HIDDEN, PLAYER, AUDIO, SUBS, HOME, EPISODES, DIALOG }
     val ui=Handler()
+    val voice=BackgroundVoiceWindow(0,true)
     val service=MediaNavigationService()
     val identity=PlayerIdentity(StremioSeries("tt0000001","Fixture",emptyList(),if(film)1968 else null),
         if(film)null else StremioEpisode(EpisodeNumber(1,1),"Pilot"))

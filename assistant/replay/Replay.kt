@@ -24,13 +24,16 @@ private fun FakeStremio.expect(cmd:PlayerCommand,want:MediaEvidence,vararg steps
     check(effects==steps.toList()){"${cmd.op} expected actions ${steps.toList()} got $effects"}
 }
 private fun FakeStremio.say(text:String,want:MediaEvidence,vararg steps:String){
-    val speech=QuietTranscript(text,.95f,.05f)
-    val spoken=BackgroundVoiceWindow(0,true).accept(speech,SystemClock.now,false)
+    say(QuietTranscript(text,.95f,.05f),want,*steps)
+}
+private fun FakeStremio.say(speech:QuietTranscript,want:MediaEvidence,vararg steps:String){
+    val text=speech.text
+    val spoken=voice.accept(speech,SystemClock.now,false)
     val cmd=when(spoken){
         BackgroundVoiceWindow.Command.PAUSE->PlayerCommand(PlayerOp.PAUSE)
         BackgroundVoiceWindow.Command.RESUME->PlayerCommand(PlayerOp.RESUME)
         else->{
-            check(ContinuousVoice.accept(speech,playing,false,"",true)){"Speech gate rejected $text"}
+            check(ContinuousVoice.accept(speech,playing,false,"",MediaRules.normalized(text)=="subtitles")){"Speech gate rejected $text"}
             when(val step=MediaConversation.parse(text)){
                 is PlayerCommand->step
                 is MediaConversation.Pick->if(step.back)PlayerCommand(PlayerOp.BACK) else error("Unexpected ordinal")
@@ -193,9 +196,35 @@ private fun speech(){
         check(ContinuousVoice.retryPicker(first))
         val recovered=requireNotNull(ContinuousVoice.recoverPicker(first,second))
         check(recovered==second)
-        say(recovered.text,MENU,"reveal","audio")
+        say(recovered,MENU,"reveal","audio")
         for(other in listOf("Japanese audio","Go back","Subtitles","Play","Turn them on")){
             check(ContinuousVoice.recoverPicker(first,second.copy(text=other))==first)
+        }
+    }
+    for(same in listOf(true,false)){
+        scenario("repeat transport then recovered audio and Japanese then English same=$same"){
+            sameWindow=same
+            delay=530L
+            repeat(2){
+                screen=Screen.HIDDEN
+                say("Pause",PAUSED,"reveal","toggle")
+                say("Carry on",RESUMED,"toggle")
+            }
+            screen=Screen.HIDDEN
+            val first=QuietTranscript("Audio tracks",.61f,.1f)
+            val pass=requireNotNull(ContinuousVoice.retryMode(first,true,22_000,false,true,false))
+            check(pass==ContinuousVoice.Retry.PICKER)
+            val result=requireNotNull(ContinuousVoice.resolveRetry(pass,first,first.copy(confidence=.89f)))
+            check(ContinuousVoice.briefAllowed(result,false))
+            say(result,MENU,"reveal","audio")
+            say("Go back",MENU,"back")
+            say("Subtitles",MENU,"subs")
+            for(language in listOf("Japanese","English")){
+                val start=SystemClock.now
+                say("$language subtitles",UNVERIFIED,"subtitle-$language")
+                check(subtitle==language&&SystemClock.now-start<3000L)
+            }
+            check(!playing&&track=="English")
         }
     }
     scenario("local decoder retry modes preserve nearby media limits"){
