@@ -46,6 +46,9 @@ SYSTEM_PANELS = {
 GROUPS = {
     "core": ("assistant", "settings"),
     "direct": ("sound", "accessibility", "battery", "apps", "notifications"),
+    # Leave other pages above the original task root, then return to it. Keep
+    # requests distinct from the previous reply so a stale label cannot pass.
+    "revisit": ("notifications", "sound", "accessibility", "battery", "apps", "sound", "notifications"),
     "settings": tuple(r for r in ROUTES if r != "assistant" and r not in FILES),
     "files": FILES,
     "all": tuple(ROUTES),
@@ -233,9 +236,12 @@ class Routes(controls.Controls):
                    reserve=0, verify_pages=False):
         names = selection(route, group, include_files)
         report["routes"] = {}
+        visits = {}
         for name in names:
-            result = report["routes"][name] = {"sent": False, "accepted": False, "verified": False}
-            report.update(stage="candidate", route=name)
+            visits[name] = visits.get(name, 0) + 1
+            key = name if visits[name] == 1 else f"{name}#{visits[name]}"
+            result = report["routes"][key] = {"sent": False, "accepted": False, "verified": False}
+            report.update(stage="candidate", route=key)
             self.verify_candidate(version, digest)
             report["stage"] = "preflight"
             if reserve:
@@ -280,10 +286,11 @@ class Routes(controls.Controls):
                                    and not result["returned_from_shell"]) or
                                   (destination is not None and page == name and result["returned_from_shell"]))
             if reserve:
-                print(name, "verified" if result["verified"] else "accepted", file=sys.stderr, flush=True)
+                print(key, "verified" if result["verified"] else "accepted", file=sys.stderr, flush=True)
         report["stage"] = "complete"
         report["result"] = "VERIFIED" if all(row["verified"] for row in report["routes"].values()) else "ACCEPTED"
-        if any(row.get("observed_page") not in (None, "unconfirmed", key) for key, row in report["routes"].items()):
+        if any(row.get("observed_page") not in (None, "unconfirmed", key.partition("#")[0])
+               for key, row in report["routes"].items()):
             report.update(result="FAIL", failure_stage="wrong-page")
 
 

@@ -161,6 +161,25 @@ class RouteTests(unittest.TestCase):
             self.check(route="wifi")
         self.assertEqual(0, self.q.launches)
 
+    def test_revisit_keeps_all_results_even_if_the_repeat_succeeds(self):
+        self.q.destination = SETTINGS
+        def page():
+            page_name = next(name for name, (phrase, _) in routes.ROUTES.items()
+                             if phrase == self.q.commands[-1])
+            if page_name == "sound" and self.q.commands.count("Open sound settings") == 1:
+                page_name = "notifications"
+            text = next(text for text, role in routes.HEADINGS.items() if role == page_name)
+            self.q.filtered = ('node index="0\nbounds="[0,0][1280,800]"\n'
+                               f'node index="0\ntext="{text}"\nbounds="[370,41][1240,69]"')
+        self.q.after_send = page
+        self.check(group="revisit", verify_pages=True)
+        rows = self.report["routes"]
+        self.assertEqual(7, len(rows))
+        self.assertEqual("wrong-page", self.report["failure_stage"])
+        self.assertFalse(rows["sound"]["verified"])
+        self.assertTrue(rows["sound#2"]["verified"])
+        self.assertTrue(rows["notifications#2"]["verified"])
+
     def test_title_evidence_excludes_sidebar_and_multiple_headings(self):
         top = 'node index="0\nbounds="[0,0][1280,800]"\n'
         link = 'node index="2\ntext="Wi-Fi"\nbounds="[78,253][117,272]"\n'
