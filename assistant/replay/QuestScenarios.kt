@@ -3,6 +3,28 @@ package dev.quest.assistant
 /** The same prompts as the USB jobs, through the real gates with a player present.
  * These are supplied transcripts. No Android calls, input events or microphone. */
 internal fun questScenarios() {
+    scenario("room avatar selection during conversation and after a full window") {
+        val room = RoomSelection()
+        room.focus(true)
+        val inScene = checkNotNull(room.ticket())
+        check(room.choose(inScene, "Chat", 100L, 1_000L))
+        val spoken = QuietTranscript("Switch to Work", .97f, .01f)
+        val turn = VoiceTurnRouter.route(spoken, modal = false, busy = false, conversation = true)
+        check(turn == VoiceTurn.Control(UiSpeech("click", "Work avatar")))
+        check(room.choose(inScene, "Work", 500L, 1_000L))
+        check(room.choose(inScene, "Chat", 750L, 1_000L))
+        check(room.reactionAt("Chat") == 100L)
+
+        // A queued pick from before opening the full window cannot fire on return.
+        room.focus(false)
+        check(room.ticket() == null)
+        room.focus(true)
+        check(!room.choose(inScene, "Work", 2_500L, 1_000L))
+        check(room.reactionAt("Work") == 500L)
+        check(room.choose(checkNotNull(room.ticket()), "Work", 2_600L, 1_000L))
+        check(room.reactionAt("Work") == 2_600L)
+        check(effects.isEmpty())
+    }
     val routes = listOf(
         "Open Quest settings", "Open Wi-Fi settings", "Open Bluetooth settings",
         "Open display settings", "Open sound settings", "Open storage settings",

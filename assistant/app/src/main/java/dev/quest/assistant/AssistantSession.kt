@@ -47,6 +47,8 @@ internal object AssistantSession {
     @Volatile var reaction="Wave"; private set
     @Volatile var cooldownMs=1000L; private set
     var policy: String?=null; private set
+    // Survives opening a second surface within this session.
+    var requireReview=false
     var microphoneAllowed=false; private set
     @Volatile var roomAllowed=false; private set
     var speakReplies=false; private set
@@ -368,7 +370,7 @@ internal object AssistantSession {
         VisionCapture.clear()
         app.stopService(android.content.Intent(app,VisionCaptureService::class.java))
         LocalWirelessAdb.disconnect()
-        policy=null;customAccess=false;roomAllowed=false;installedAppsAllowed=false;nativeConfirmEach=true;allActionsPreauthorized=false
+        policy=null;requireReview=false;customAccess=false;roomAllowed=false;installedAppsAllowed=false;nativeConfirmEach=true;allActionsPreauthorized=false
         voiceModeActive=false;voiceSystemFallback=false;shellToolsAllowed=false;nativePermissionEpoch++
         restoreOrdinaryPreferences();changed()
     }
@@ -1591,6 +1593,7 @@ internal object AssistantSession {
     }
     fun cancel(stopReplyOnly:Boolean=false){
         QuestRouteCheck.stop()
+        RoomPanelCheck.cancel()
         ContinuousChecks.stop()
         playerQuestion=null
         episodePage=null

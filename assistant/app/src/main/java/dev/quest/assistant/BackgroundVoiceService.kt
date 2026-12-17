@@ -32,6 +32,9 @@ class BackgroundVoiceService : Service() {
         private var activeGrant = 0L
         private var running: BackgroundVoiceService? = null
         private var panelGone=false
+        // Installed only while the immersive scene has XR focus. The same
+        // continuous microphone keeps handling chat, media and interruption.
+        internal var roomControl:((UiSpeech)->Boolean)?=null
 
         internal fun panelResumed(){panelGone=false}
         internal fun releaseSpeechMute():Boolean{
@@ -488,6 +491,10 @@ class BackgroundVoiceService : Service() {
         // The typed local path above owns headset commands. Synthetic media
         // jobs and conversational fallback may never promote one.
         if(QuestCommand.parse(text)!=null)return
+        if(!synthetic&&confident){
+            val control=roomControl
+            if(control!=null&&VoiceUiWords.natural(text,false)?.let(control)==true)return
+        }
         val settings=QuestSettingsTool.pages(text).isNotEmpty()
         val step=if(settings)null else session.playerAnswer(text)?:MediaConversation.parse(text)
         val request=if(settings)null else session.movieChoice(text)?:MediaRules.parse(text)
@@ -602,7 +609,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun select(mode: String) {
-        session.selectMode(mode)
+        if(roomControl?.invoke(UiSpeech("click",mode))!=true)session.selectMode(mode)
         speak("${session.mode} selected.")
     }
 

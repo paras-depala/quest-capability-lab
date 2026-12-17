@@ -61,6 +61,8 @@ internal object VoiceUiWords{
             "switch to chat avatar" to UiSpeech("click","Chat avatar"),
             "switch to work" to UiSpeech("click","Work avatar"),
             "switch to chat" to UiSpeech("click","Chat avatar"),
+            "back to avatars" to UiSpeech("click","Back to avatars"),
+            "return to avatars" to UiSpeech("click","Back to avatars"),
             "open room" to UiSpeech("click","Room"))
         fixed[k]?.let{return it}
         // In app-owned menus, natural label commands are local, not AI prompts.

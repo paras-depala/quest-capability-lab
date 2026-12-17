@@ -1,14 +1,277 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:orientation="vertical" android:padding="16dp" android:background="#EF142338"
-    android:layout_width="match_parent" android:layout_height="match_parent">
-    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="QUEST ASSISTANT" android:textSize="24sp" android:textStyle="bold" android:textColor="#FFFFFF"/>
-    <TextView android:id="@+id/room_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Select an avatar" android:textSize="14sp" android:textColor="#FFFFFF" android:maxLines="6"/>
-    <Button android:id="@+id/overlay" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open assistant / settings"/>
-    <Button android:id="@+id/recenter" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Bring avatars into view"/>
-    <Button android:id="@+id/load_scene" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Load room geometry"/>
-    <Button android:id="@+id/capture_scene" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open room setup"/>
-    <Button android:id="@+id/toggle_listening" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Start listening"/>
-    <Button android:id="@+id/stop_motion" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Stop avatar movement"/>
-    <Button android:id="@+id/return_panel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Switch to windowed mode"/>
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/room_surface"
+    android:descendantFocusability="beforeDescendants"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <!-- Enter the room without raising the keyboard or selecting the message text. -->
+    <requestFocus />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/room_chat"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/room_chat_tab"
+            android:minHeight="48dp"
+            android:text="Chat"
+            android:textAllCaps="false"
+            android:textColor="#A9DFFF"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/room_work"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="7dp"
+            android:layout_weight="1"
+            android:background="@drawable/room_work_tab"
+            android:minHeight="48dp"
+            android:text="Work"
+            android:textAllCaps="false"
+            android:textColor="#FFCA92"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/room_toggle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.75"
+            android:background="@drawable/room_button"
+            android:minHeight="48dp"
+            android:paddingHorizontal="5dp"
+            android:text="Room controls"
+            android:textAllCaps="false"
+            android:textColor="#E0DBFF"
+            android:textSize="15sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/room_conversation"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginVertical="10dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <ScrollView
+            android:id="@+id/room_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:scrollbars="vertical">
+
+            <TextView
+                android:id="@+id/room_messages"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="3dp"
+                android:padding="8dp"
+                android:textColor="#F6F5FF"
+                android:textIsSelectable="true"
+                android:textSize="17sp" />
+        </ScrollView>
+
+        <TextView
+            android:id="@+id/room_feedback"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="6dp"
+            android:textColor="#CEC9EE"
+            android:textSize="14sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/room_prompt"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/room_input"
+                android:hint="Message"
+                android:imeOptions="actionSend|flagNoExtractUi"
+                android:inputType="textCapSentences"
+                android:maxLines="1"
+                android:minHeight="48dp"
+                android:paddingHorizontal="12dp"
+                android:singleLine="true"
+                android:textColor="#F6F5FF"
+                android:textColorHint="#BBBBD4"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/room_send"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="7dp"
+                android:background="@drawable/room_primary"
+                android:minWidth="54dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="11dp"
+                android:text="Send"
+                android:textAllCaps="false"
+                android:textColor="#15142B"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/room_stop"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/room_button"
+                android:minWidth="54dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="11dp"
+                android:text="Stop"
+                android:textAllCaps="false"
+                android:textColor="#FFBDCB"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <ScrollView
+        android:id="@+id/room_options"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginVertical="10dp"
+        android:layout_weight="1"
+        android:scrollbars="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/room_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:padding="8dp"
+                android:text="Select an avatar"
+                android:textColor="#D9D6F0"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/recenter"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@drawable/room_button"
+                android:minHeight="48dp"
+                android:text="Bring avatars into view"
+                android:textAllCaps="false"
+                android:textColor="#F6F5FF"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/load_scene"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@drawable/room_button"
+                android:minHeight="48dp"
+                android:text="Load room geometry"
+                android:textAllCaps="false"
+                android:textColor="#F6F5FF"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/capture_scene"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@drawable/room_button"
+                android:minHeight="48dp"
+                android:text="Open room setup"
+                android:textAllCaps="false"
+                android:textColor="#F6F5FF"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/stop_motion"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@drawable/room_button"
+                android:minHeight="48dp"
+                android:text="Stop avatar movement"
+                android:textAllCaps="false"
+                android:textColor="#FFBDCB"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/return_panel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@drawable/room_button"
+                android:minHeight="48dp"
+                android:text="Switch to windowed mode"
+                android:textAllCaps="false"
+                android:textColor="#F6F5FF"
+                android:textSize="16sp" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/toggle_listening"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="7dp"
+            android:layout_weight="1"
+            android:background="@drawable/room_primary"
+            android:minHeight="48dp"
+            android:paddingHorizontal="5dp"
+            android:text="Start listening"
+            android:textAllCaps="false"
+            android:textColor="#15142B"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/overlay"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.08"
+            android:background="@drawable/room_button"
+            android:minHeight="48dp"
+            android:paddingHorizontal="5dp"
+            android:text="Open full window"
+            android:textAllCaps="false"
+            android:textColor="#E0DBFF"
+            android:textSize="15sp" />
+    </LinearLayout>
 </LinearLayout>

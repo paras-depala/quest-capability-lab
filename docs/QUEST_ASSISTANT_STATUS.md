@@ -2,6 +2,14 @@
 
 Updated 2026-12-17. Latest installed candidate **v0.12.89 (111)** at `27fcef3`. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Avatar selection in the room, v0.12.90 candidate, 2026-12-17
+
+**Observed on v0.12.89.** The wearer could not pick the 3D avatars while the full Quest Assistant window was open. The Room and Panel activities were both resumed. Android assigned focus to the 2D panel. Scene access was ungranted, which affects loading room geometry and motion. Selecting an avatar had opened the separate 2D task. A second bug gated selection itself on the reaction cooldown. See [Meta input focus](https://developers.meta.com/vr/resources/vrc-quest-input-4/) and [scene panels](https://developers.meta.com/vr/documentation/android-apps/spatial-sdk/spatial-sdk-2dpanel/).
+
+**Candidate.** The in-scene Assistant panel now switches between conversation and room controls. Head, torso, arm and leg clicks use the same selection as the Chat and Work tabs. A reaction cooldown suppresses repeat animation alone. A focus change invalidates queued picks. The full OS window is still available explicitly with a return control. Normal Start Rosie sessions keep their existing continuous microphone owner. The in-room composer sends conversation only when the account and session permit it. The room-only microphone grant remains scoped to navigation.
+
+**Checks.** Local replay 177/177 including focus loss and rapid switching, host tests 99/99. Next verify the signed build and use the idle typed debug job `/check-room-avatars` to check the live spatial controls, OpenXR focus and listener registration. The job uses Android button callbacks and restores the original mode. It cannot prove a real pinch or controller ray. No permission grants, room capture, audio recording or physical input simulation.
+
 ## Natural headset requests on v0.12.89, 2026-12-17
 
 **Installed and verified.** [Build 50154440016](https://github.com/paras-depala/quest-capability-lab/actions/runs/50154440016) at `27fcef3a4c1864764eeffc1e4a7b9bd4a2af6535`, APK artifact `17162319134`, reports `17163695976`. The persistent signing certificate matched. In-place update preserved app data and accessibility. Installed SHA-256 matched `c618606ea048f0d675dd179666f5a735818f24c9b443dc7fae82dcd882948bba`. Android unit tests 336/336, lint zero errors and 133 warnings, packaging successful. Offline replay 176/176 and host tests 99/99, including the Windows ICU pass over 138 fixed raw Kotlin regex patterns.

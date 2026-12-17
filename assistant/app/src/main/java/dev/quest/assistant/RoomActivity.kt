@@ -25,6 +25,7 @@ import com.meta.spatial.runtime.InputListener
 import com.meta.spatial.runtime.LayerConfig
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SceneObject
+import com.meta.spatial.runtime.SessionState
 import com.meta.spatial.toolkit.*
 import com.meta.spatial.vr.LocomotionSystem
 import com.meta.spatial.vr.VRFeature
@@ -47,8 +48,15 @@ class RoomActivity : AppSystemActivity() {
     @Volatile private var roomLoaded=false
     @Volatile private var roomDescription="Room not loaded"
     @Volatile private var movementRoom:String?=null
-    private var lastOpen=0L
-    private val watcher:()->Unit={updateStatus()}
+    private val selection=RoomSelection()
+    @Volatile private var xrFocus=false
+    private var conversation:RoomConversation?=null
+    private var voiceState=""
+    private var localOwner=false
+    private val watcher:()->Unit={syncVoice();updateStatus()}
+    private val spatialCommand:(UiSpeech)->Boolean={command->
+        inputReady()&&command.verb=="click"&&roomVoice(command,false)
+    }
 
     override fun registerFeatures():List<SpatialFeature>{
         mruk=MRUKFeature(this,systemManager)
@@ -57,9 +65,9 @@ class RoomActivity : AppSystemActivity() {
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         session.init(this)
-        voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},{!active||!sceneReady},
+        voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},{!inputReady()},
             {message->roomDescription=message;updateStatus()},::roomVoice,rootOverride={controls},busy={session.busy},
-            state={message->roomDescription=message;refreshListeningButton();updateStatus()})
+            state={message->voiceState=message;refreshListeningButton();updateStatus()})
         scene.enablePassthrough(true)
         systemManager.findSystem<LocomotionSystem>().enableLocomotion(false)
         avatars=AvatarSystem(this)
@@ -71,19 +79,72 @@ class RoomActivity : AppSystemActivity() {
         scene.setLightingEnvironment(ambientColor=Vector3(.5f),sunColor=Vector3(2f),sunDirection=-Vector3(1f,3f,-2f),environmentIntensity=.3f)
         scene.enablePassthrough(true)
         sceneReady=true
+        selection.focus(inputReady())
         roomPanel=Entity.createPanelEntity(2,R.layout.room_controls,Transform(),Visible(false))
+        runOnUiThread{syncVoice()}
     }
-    override fun onResume(){super.onResume();active=true;session.subscribe(watcher);voiceNav.resume()}
-    override fun onPause(){active=false;voiceNav.pause();session.unsubscribe(watcher);super.onPause()}
-    override fun onDestroy(){if(::voiceNav.isInitialized)voiceNav.destroy();super.onDestroy()}
-    override fun onSpatialShutdown(){sceneReady=false;roomLoaded=false;if(::voiceNav.isInitialized)voiceNav.pause();session.unsubscribe(watcher);super.onSpatialShutdown()}
+    override fun onSessionStateChanged(state:SessionState){
+        super.onSessionStateChanged(state)
+        xrFocus=state==SessionState.FOCUSED
+        android.util.Log.i("QuestRoom","xr_focus="+xrFocus)
+        selection.focus(inputReady())
+        runOnUiThread{syncVoice()}
+    }
+    override fun onResume(){
+        super.onResume()
+        active=true
+        selection.focus(inputReady())
+        session.subscribe(watcher)
+        BackgroundVoiceService.observePanel(watcher)
+    }
+    private fun detach(){
+        RoomPanelCheck.cancel()
+        selection.focus(false)
+        BackgroundVoiceService.forgetPanel(watcher)
+        if(BackgroundVoiceService.roomControl===spatialCommand)BackgroundVoiceService.roomControl=null
+        session.unsubscribe(watcher)
+        localOwner=false
+        if(::voiceNav.isInitialized)voiceNav.pause()
+    }
+    override fun onPause(){active=false;detach();super.onPause()}
+    override fun onDestroy(){active=false;detach();if(::voiceNav.isInitialized)voiceNav.destroy();super.onDestroy()}
+    override fun onSpatialShutdown(){
+        sceneReady=false;xrFocus=false;roomLoaded=false;detach()
+        conversation=null;controls=null;statusView=null;listenButton=null
+        super.onSpatialShutdown()
+    }
     internal fun ready()=sceneReady&&active
+    private fun inputReady()=ready()&&xrFocus
+    private fun scheduleCheck(){
+        if(!RoomPanelCheck.pending()||!inputReady())return
+        val view=controls?:return
+        view.postDelayed({
+            if(view===controls&&inputReady())RoomPanelCheck.run(view,::inputReady)
+        },600L)
+    }
+    private fun syncVoice(){
+        if(!::voiceNav.isInitialized)return
+        scheduleCheck()
+        // Start Rosie already has a continuous owner for conversation and actions.
+        // A room-only microphone grant never starts the background service.
+        val allowed=inputReady()&&session.voiceModeActive&&session.microphoneAllowed
+        val continuous=allowed&&BackgroundVoiceService.enabled()
+        if(continuous)BackgroundVoiceService.roomControl=spatialCommand
+        else if(BackgroundVoiceService.roomControl===spatialCommand)BackgroundVoiceService.roomControl=null
+        val local=allowed&&!continuous
+        if(localOwner!=local){
+            localOwner=local
+            if(local)voiceNav.resume() else voiceNav.pause()
+        }
+        refreshListeningButton()
+    }
     internal fun choose(name:String){
+        val ticket=selection.ticket()?:return
         runOnUiThread{
-            if(!active)return@runOnUiThread
-            session.selectMode(name);updateStatus()
-            val now=SystemClock.elapsedRealtime()
-            if(now-lastOpen>=900L){lastOpen=now;openOverlay()}
+            if(!inputReady()||!selection.choose(ticket,name,SystemClock.elapsedRealtime(),session.cooldownMs))return@runOnUiThread
+            conversation?.showControls(false)
+            session.selectMode(name)
+            android.util.Log.i("QuestRoom","selection="+name)
         }
     }
     internal fun positionPanel(pose:Pose){
@@ -92,6 +153,7 @@ class RoomActivity : AppSystemActivity() {
     private fun updateStatus(){
         runOnUiThread{
             if(!session.roomAllowed&&roomLoaded){roomLoaded=false;movementRoom=null;runCatching{mruk.clearRooms()};roomDescription="Room access disabled"}
+            conversation?.render(BackgroundVoiceService.panelDetail()?:voiceState)
             statusView?.text="Selected: "+session.mode+"\nMotion: "+session.movement+
                 (if(session.movement!="Stationary"&&(!roomLoaded||!session.roomAllowed))" (waiting for room permission/data)" else "")+
                 "\n"+roomDescription+"\n"+(if(session.account?.enabled==true)"ChatGPT account connected" else "Open assistant to connect ChatGPT")
@@ -145,7 +207,7 @@ class RoomActivity : AppSystemActivity() {
         movementRoom=if(roomLoaded&&session.roomAllowed)runCatching{mruk.getCurrentRoom()?.anchor?.uuid?.toString()}.getOrNull() else null
     }
     internal fun movementReady():Boolean {
-        if(!ready()||!roomLoaded||!session.roomAllowed||checkSelfPermission(scenePermission)!=PackageManager.PERMISSION_GRANTED)return false
+        if(!inputReady()||!roomLoaded||!session.roomAllowed||checkSelfPermission(scenePermission)!=PackageManager.PERMISSION_GRANTED)return false
         return runCatching {val now=mruk.getCurrentRoom()?.anchor?.uuid?.toString();now!=null&&now==movementRoom}.getOrDefault(false)
     }
     internal fun clearStep(from:Vector3,next:Vector3,direction:Vector3):Boolean {
@@ -165,12 +227,13 @@ class RoomActivity : AppSystemActivity() {
         }.getOrDefault(false)
     }
     private fun refreshListeningButton(){
-        val active=session.voiceModeActive&&!voiceNav.needsRestart()
+        if(!::voiceNav.isInitialized)return
+        val active=session.voiceModeActive&&(BackgroundVoiceService.enabled()||!voiceNav.needsRestart())
         listenButton?.text=if(active)"Stop listening" else "Start listening"
         listenButton?.contentDescription=listenButton?.text
     }
     private fun toggleRoomListening(){
-        if(session.voiceModeActive&&!voiceNav.needsRestart()){
+        if(session.voiceModeActive&&(BackgroundVoiceService.enabled()||!voiceNav.needsRestart())){
             session.setVoiceMode(false);voiceNav.suspendAudio();refreshListeningButton();return
         }
         session.setVoiceMode(true);refreshListeningButton()
@@ -183,15 +246,20 @@ class RoomActivity : AppSystemActivity() {
         if(c.verb=="mute"){session.setVoiceMode(false);voiceNav.suspendAudio();refreshListeningButton();return true}
         if(c.verb=="stop"){session.cancel();session.setMotion("Stationary");return true}
         if(c.verb=="click")when(VoiceUiWords.key(c.target)){
+            "bring avatars into view"->{avatars.reposition=true;return true}
+            "stop avatar movement"->{session.setMotion("Stationary");return true}
             "chat","chat avatar"->{choose("Chat");return true}
             "work","work avatar"->{choose("Work");return true}
-            "assistant","settings","permissions","shizuku","shizuku connection"->{openOverlay();return true}
+            "conversation"->{conversation?.showControls(false);return true}
+            "room controls"->{conversation?.showControls(true);return true}
+            "assistant","settings","permissions","shizuku","shizuku connection","open full window","full window"->{openOverlay();return true}
             "windowed mode","return panel"->{returnHome();return true}
         }
         return false
     }
     private fun openOverlay(){
-        try{startActivity(Intent(this,PanelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
+        try{startActivity(Intent(this,PanelActivity::class.java).setAction(PanelActivity.FROM_ROOM)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))}
         catch(_:Exception){roomDescription="Assistant panel could not open";updateStatus()}
     }
     private fun returnHome(){
@@ -209,6 +277,11 @@ class RoomActivity : AppSystemActivity() {
             panel{
                 val root=requireNotNull(rootView)
                 controls=root
+                conversation=RoomConversation(root,::inputReady,::choose){
+                    BackgroundVoiceService.yieldAudio()
+                    session.cancel()
+                    session.setMotion("Stationary")
+                }
                 statusView=root.findViewById(R.id.room_status)
                 listenButton=root.findViewById<Button>(R.id.toggle_listening).apply{setOnClickListener{toggleRoomListening()}}
                 refreshListeningButton()
@@ -222,23 +295,26 @@ class RoomActivity : AppSystemActivity() {
                 root.findViewById<Button>(R.id.overlay).setOnClickListener{openOverlay()}
                 root.findViewById<Button>(R.id.stop_motion).setOnClickListener{session.setMotion("Stationary")}
                 root.findViewById<Button>(R.id.return_panel).setOnClickListener{returnHome()}
+                android.util.Log.i("QuestRoom","panel_ready")
+                scheduleCheck()
                 updateStatus()
             }
         }
     )
     private class AvatarSystem(private val activity:RoomActivity) : SystemBase() {
         private data class Part(val entity:Entity,val offset:Vector3,val arm:Boolean,val interact:Boolean,var listener:Boolean=false)
-        private data class Robot(val name:String,val parts:List<Part>,var center:Vector3,var rotation:Quaternion,var reactedAt:Long=0,var origin:Vector3=Vector3(0f),var patrol:Int=0,var lastActivated:Long=-180001)
+        private data class Robot(val name:String,val parts:List<Part>,var center:Vector3,var rotation:Quaternion,var origin:Vector3=Vector3(0f),var patrol:Int=0)
         private val robots=mutableListOf<Robot>()
         @Volatile var reposition=true
-        @Volatile private var selected:String?=null
+        private val bound=java.util.concurrent.atomic.AtomicInteger()
         private var lastTick=0L
         private var start=SystemClock.elapsedRealtime()
 
-        private fun part(offset:Vector3,size:Vector3,color:Color4,arm:Boolean=false,interactive:Boolean=false,sphere:Boolean=false):Part {
+        private fun part(offset:Vector3,size:Vector3,color:Color4,arm:Boolean=false,interactive:Boolean=true,sphere:Boolean=false):Part {
             val mat=Material().apply{baseColor=color;unlit=true}
-            val entity=if(sphere)Entity.create(listOf(Mesh(Uri.parse("mesh://sphere")),Sphere(size.x/2f),mat,Transform(),Visible(false)))
-            else Entity.create(listOf(Mesh(Uri.parse("mesh://box"),hittable=if(interactive)MeshCollision.LineTest else MeshCollision.NoCollision),Box(Vector3(-size.x/2,-size.y/2,-size.z/2),Vector3(size.x/2,size.y/2,size.z/2)),mat,Transform(),Visible(false)))
+            val collision=if(interactive)MeshCollision.LineTest else MeshCollision.NoCollision
+            val entity=if(sphere)Entity.create(listOf(Mesh(Uri.parse("mesh://sphere"),hittable=collision),Sphere(size.x/2f),mat,Transform(),Visible(false)))
+            else Entity.create(listOf(Mesh(Uri.parse("mesh://box"),hittable=collision),Box(Vector3(-size.x/2,-size.y/2,-size.z/2),Vector3(size.x/2,size.y/2,size.z/2)),mat,Transform(),Visible(false)))
             return Part(entity,offset,arm,interactive)
         }
         private fun make(name:String,color:Color4):Robot {
@@ -247,8 +323,8 @@ class RoomActivity : AppSystemActivity() {
             val parts=listOf(
                 part(Vector3(0f,0f,0f),Vector3(.25f,.32f,.18f),color,interactive=true),
                 part(Vector3(0f,.265f,0f),Vector3(.24f),color,interactive=true,sphere=true),
-                part(Vector3(-.045f,.28f,-.103f),Vector3(.035f),white,sphere=true),
-                part(Vector3(.045f,.28f,-.103f),Vector3(.035f),white,sphere=true),
+                part(Vector3(-.045f,.28f,-.103f),Vector3(.035f),white,interactive=false,sphere=true),
+                part(Vector3(.045f,.28f,-.103f),Vector3(.035f),white,interactive=false,sphere=true),
                 part(Vector3(-.18f,0f,0f),Vector3(.075f,.25f,.08f),color),
                 part(Vector3(.18f,0f,0f),Vector3(.075f,.25f,.08f),color,arm=true),
                 part(Vector3(-.065f,-.25f,0f),Vector3(.085f,.19f,.09f),dark),
@@ -317,24 +393,15 @@ class RoomActivity : AppSystemActivity() {
                 reposition=false
                 activity.resetMovementRoom()
             }
-            val request=selected
-            if(request!=null) {
-                selected=null
-                val chosen=robots.find{it.name==request}
-                if(chosen!=null&&now-chosen.lastActivated>=AssistantSession.cooldownMs){
-                    chosen.lastActivated=now
-                    chosen.reactedAt=now
-                    activity.choose(request)
-                }
-            }
             if(now-lastTick<35)return
             lastTick=now
             if(AssistantSession.movement!="Stationary")moveRobots(head)
             robots.forEachIndexed { i,r ->
                 val bob=.012f*sin((now-start)/450.0+i).toFloat()
-                val reaction=(now-r.reactedAt)<900 && AssistantSession.reaction!="None"
+                val elapsed=activity.selection.reactionAt(r.name)?.let{now-it}?:-1L
+                val reaction=elapsed in 0L..899L&&AssistantSession.reaction!="None"
                 for(p in r.parts) {
-                    val pulse=if(reaction&&AssistantSession.reaction=="Pulse") .035f*sin((now-r.reactedAt)/75.0).toFloat() else 0f
+                    val pulse=if(reaction&&AssistantSession.reaction=="Pulse") .035f*sin(elapsed/75.0).toFloat() else 0f
                     val off=Vector3(p.offset.x,p.offset.y+bob+pulse+(if(p.arm&&reaction&&AssistantSession.reaction=="Wave").14f else 0f),p.offset.z)
                     p.entity.setComponent(Transform(Pose(r.center+r.rotation*off,r.rotation)))
                     p.entity.setComponent(Visible(true))
@@ -342,9 +409,14 @@ class RoomActivity : AppSystemActivity() {
                         val future=activity.systemManager.findSystem<SceneObjectSystem>().getSceneObject(p.entity)
                         if(future!=null) {
                             p.listener=true
-                            future.thenAccept { so -> so.addInputListener(object:InputListener {
-                                override fun onClick(receiver:SceneObject,hitInfo:HitInfo,sourceOfInput:Entity) { selected=r.name }
-                            }) }
+                            future.thenAccept { so ->
+                                so.addInputListener(object:InputListener {
+                                    override fun onClick(receiver:SceneObject,hitInfo:HitInfo,sourceOfInput:Entity) {
+                                        activity.choose(r.name)
+                                    }
+                                })
+                                if(bound.incrementAndGet()==12)android.util.Log.i("QuestRoom","avatar_listeners_ready")
+                            }
                         }
                     }
                 }

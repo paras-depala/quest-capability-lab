@@ -18,6 +18,7 @@ import android.widget.*
 /** Windowed assistant: works independently of the immersive activity. */
 class PanelActivity : Activity() {
     companion object {
+        internal const val FROM_ROOM = "dev.quest.assistant.FROM_ROOM"
         internal const val SHOW_ACCEPTANCE_RESULTS = "dev.quest.assistant.SHOW_ACCEPTANCE_RESULTS"
     }
 
@@ -50,7 +51,9 @@ class PanelActivity : Activity() {
     private var bridgeStatus="Off"
     private var hadDeviceControl=false
     private var pendingPanelAction:(()->Unit)?=null
-    private var requireReview=false
+    private var requireReview:Boolean
+        get()=session.requireReview
+        set(value){session.requireReview=value}
     private var visionTicket=-1L
     private var visionDialog:AlertDialog?=null
     private val visionRequestCode=71
@@ -344,6 +347,8 @@ class PanelActivity : Activity() {
         home.history.setOnClickListener{navigationDialog()}
         home.menu.setOnClickListener{panelMenu()}
         home.tools.setOnClickListener{panelMenu(tools=true)}
+        home.backToRoom.visibility=if(intent.action==FROM_ROOM)View.VISIBLE else View.GONE
+        home.backToRoom.setOnClickListener{enterRoom()}
         home.newChat.setOnClickListener{session.newConversation()}
         home.chat.setOnClickListener{session.selectMode("Chat")}
         home.work.setOnClickListener{session.selectMode("Work")}
@@ -488,6 +493,7 @@ class PanelActivity : Activity() {
     }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
+        if(intent.action==FROM_ROOM)home.backToRoom.visibility=View.VISIBLE
         if(intent.action==SHOW_ACCEPTANCE_RESULTS&&HeadsetAcceptance.consumeResultsDisplay()){
             pendingAcceptanceResults=true
             maybeShowAcceptanceResults()
@@ -563,12 +569,17 @@ class PanelActivity : Activity() {
     }
 
     private fun enterRoom(){
+        if(session.busy||bridge.hasPendingApproval()||submitDialog!=null||voiceApprovals.isActive())return
+        if(composer.text.isNotBlank()){
+            session.report("Send or clear your draft before returning to the room.")
+            return
+        }
         if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
         try{
             enteringRoom=true
             startActivity(Intent(this,RoomActivity::class.java).apply{action=Intent.ACTION_MAIN;addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)})
             finishAndRemoveTask()
-        }catch(_:Exception){enteringRoom=false;session.report("Could not start the immersive room.")}
+        }catch(_:Exception){RoomPanelCheck.cancel();enteringRoom=false;session.report("Could not start the immersive room.")}
     }
     private fun clearVision(){
         visionTicket=-1L;visionDialog?.dismiss();visionDialog=null
@@ -812,6 +823,13 @@ class PanelActivity : Activity() {
             return
         }
         if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
+        if(text==RoomPanelCheck.REQUEST){
+            if(spokenDraft==null&&foreground&&!voiceApprovals.isActive()&&RoomPanelCheck.arm(this)){
+                composer.setText("")
+                enterRoom()
+            }else session.report("Room check needs an idle session with stationary avatars.")
+            return
+        }
         if(text==QuestRouteCheck.REQUEST){
             if(spokenDraft==null&&foreground&&hasWindowFocus()&&!session.voiceModeActive){
                 composer.setText("")
@@ -1352,7 +1370,7 @@ class PanelActivity : Activity() {
                 "chat","chat avatar"->{session.selectMode("Chat");localVoiceResult("Chat selected.");return true}
                 "work","work avatar"->{session.selectMode("Work");localVoiceResult("Work selected.");return true}
                 "account","account model","account and model"->{accounts();return true}
-                "room","enter room"->{if(!session.busy)enterRoom();return true}
+                "room","enter room","back to avatars","return to avatars"->{if(!session.busy)enterRoom();return true}
                 "shizuku","shizuku connection","shell app control","device control","wireless adb"->{if(!session.busy)showShellControl();return true}
                 "close assistant"->{if(!session.busy)finishAndRemoveTask();return true}
             }

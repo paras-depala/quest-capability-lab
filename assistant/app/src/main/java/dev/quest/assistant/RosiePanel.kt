@@ -73,6 +73,10 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
     val history=icon(RosieIcon.HISTORY,"Chat history")
     val newChat=icon(RosieIcon.NEW,"New chat")
     val menu=icon(RosieIcon.MENU,"Menu")
+    val backToRoom=button("Back to avatars").apply{
+        background=ripple(0xff302c52.toInt());glyph(RosieIcon.ROOM,lavender)
+        visibility=GONE
+    }
     val chat=button("Chat")
     val work=button("Work")
     val account=button("Connect ChatGPT").apply{
@@ -148,6 +152,7 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
             addView(newChat,dp(46),dp(46));addView(menu,dp(46),dp(46))
         },flex())
         addView(header,LayoutParams(-1,-2))
+        addView(backToRoom,LayoutParams(-2,dp(44)).apply{gravity=Gravity.CENTER_HORIZONTAL;topMargin=dp(6)})
         addView(account,LayoutParams(-2,dp(44)).apply{gravity=Gravity.CENTER_HORIZONTAL;topMargin=dp(6)})
         welcome.addView(orb,dp(208),dp(208))
         welcome.addView(greeting)
