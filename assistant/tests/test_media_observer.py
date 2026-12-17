@@ -33,6 +33,18 @@ class ObserverTest(unittest.TestCase):
         rows = [prefix + s for s in ok + invalid] + [prefix.replace("QuestContinuous", "Other") + "voice_off"]
         self.assertEqual(ok, [s for _, s in observer.live_receipts("\n".join(rows))])
 
+    def test_speech_mute_events_are_closed_and_live_only(self):
+        prefix = "1234567890.011 123 456 I QuestContinuous: "
+        valid = ["speech_mute=" + state for state in
+                 ("on", "unavailable", "skipped", "off", "override", "restore_failed")]
+        invalid = ["speech_mute=", "speech_mute=ON", "speech_mute=failed", "speech_mute=on detail=private",
+                   "speech_mute=offscreen", "speech_mute=restore_failed: private", "prefix speech_mute=on"]
+        rows = [prefix + message for message in valid + invalid]
+        rows.append(prefix.replace("QuestContinuous", "Other") + "speech_mute=on")
+        data = "\n".join(rows)
+        self.assertEqual(valid, [msg for _, msg in observer.live_receipts(data)])
+        self.assertEqual([], list(observer.receipts(data)))
+
     def test_complete_ordered_receipts_required(self):
         for job, (app, count, _) in observer.JOBS.items():
             events = []

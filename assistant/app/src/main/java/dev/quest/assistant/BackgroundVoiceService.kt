@@ -120,6 +120,13 @@ class BackgroundVoiceService : Service() {
     private var decoding=0
     private var gapStart=0L
     private val mediaWindow=PlaybackAudioWindow()
+    private val speechMute by lazy { androidSpeechMute(this){trace("speech_mute="+it)} }
+    private fun silencePlayback(active:Boolean) {
+        if(!active){speechMute.release();return}
+        if(!canListen()||session.busy||speaking||!window.awake(SystemClock.elapsedRealtime())||
+            !mediaPlaying())return
+        speechMute.begin(SystemClock.elapsedRealtime(),MediaNavigation.playbackTarget())
+    }
     private var focus:android.media.AudioFocusRequest?=null
     private var focusDisabled=false
     private var nextFocus=0L
@@ -265,7 +272,11 @@ class BackgroundVoiceService : Service() {
         val interruptOnly = session.busy&&!resuming || pendingApproval != null && approval == null
         // A buffering gap must not tear down the decoder mid-request. Keep
         // the stricter media filter until the player changes or Pause verifies.
-        val nearby = !speaking && (mediaWindow.nearby(now,resuming||mediaPlaying(),
+        if(speechMute.active)speechMute.check(now,MediaNavigation.playbackTarget(),
+            !session.busy&&!speaking&&window.awake(now))
+        // Muting can make Android report no music. Keep the original mic, echo
+        // cancellation and player binding until the speaker finishes.
+        val nearby = !speaking && (mediaWindow.nearby(now,resuming||speechMute.active||mediaPlaying(),
             {session.pausedTarget(now)}, {MediaNavigation.playbackTarget()})||focus!=null)
         if (captureForInterrupt != interruptOnly || captureApproval !== approval || captureSpeech!=speaking ||
             mediaAtCapture!=nearby && !interruptOnly) stopCapture()
@@ -388,7 +399,7 @@ class BackgroundVoiceService : Service() {
                     if(!session.busy&&!ContinuousChecks.active())session.resetCheckEvidence()
                 },
                 onDecode={start->decoding=(decoding+if(start)1 else -1).coerceAtLeast(0)},
-                onSpeech=if(nearby&&continuous)({active->if(active)duck() else releaseFocus()}) else null,
+                onSpeech=if(nearby&&continuous) ::silencePlayback else null,
                 onHold=if(barge)({value-> if(speaking){held=value;speech.hold(value)}}) else null
             ).also { it.start() }
         }
@@ -582,6 +593,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun stopCapture() {
+        speechMute.release()
         if(held){held=false;speech.hold(false)}
         if(!speaking)releaseFocus()
         if(micReady)gapStart=SystemClock.elapsedRealtime()
@@ -656,6 +668,8 @@ class BackgroundVoiceService : Service() {
         pendingApproval = null
         stopCapture()
         if (speaking) stopSpeech()
+        // Teardown removes the periodic checks. Finish any bounded release retries here.
+        repeat(2) { if(speechMute.active)speechMute.release() }
     }
 
     private fun finish(detail: String? = null) {

@@ -4,6 +4,47 @@ import android.os.SystemClock
 
 /** Local, synthetic-only comparison. No Activity, microphone, network or device actions. */
 internal object SpeechTiming {
+    // The exact same 3.5 s samples feed each independent pass and the full production path.
+    // Only the raw JNI calls expose their limit flag. The production path can recover internally.
+    private fun retryStudy(){
+        val commands=VoiceLevelRounds.prompts+"Subtitles"
+        val phrases=commands+listOf("Do not pause","The audio track sounds great")
+        val modes=listOf("320","448","full","candidate")
+        val lead=QuietEndpoint.SAMPLE_RATE*4/10
+        for((index,phrase) in phrases.withIndex()){
+            val samples=checkNotNull(BundledSynth.render(phrase))
+            val clip=ShortArray(VoiceLevelRounds.FRAMES*QuietEndpoint.FRAME_SAMPLES)
+            try{
+                check(clip.size==56_000&&samples.isNotEmpty()&&lead+samples.size<=clip.size)
+                samples.copyInto(clip,lead)
+                val expected=if(index<commands.size)checkNotNull(MediaConversation.parse(phrase)) else null
+                if(index==0)QuietNative.decodeFast(clip,FloatArray(3),320)
+                // Vary which pass runs first to distribute warm-up and thermal effects.
+                for(i in modes.indices){
+                    val mode=modes[(index+i)%modes.size]
+                    val metrics=FloatArray(3)
+                    var limit="na"
+                    val start=SystemClock.elapsedRealtime()
+                    val heard=if(mode=="candidate")QuietDecoder.stremioProbe(clip) else {
+                        val text=if(mode=="full")QuietNative.decode(clip,metrics,false,false)
+                            else QuietNative.decodeFast(clip,metrics,mode.toInt())
+                        val limited=metrics[2]!=0f||(text!=null&&text.length>500)
+                        limit=limited.toString()
+                        if(limited||text.isNullOrBlank()||metrics.any{!it.isFinite()})null
+                        else QuietTranscript(text.trim(),metrics[0],metrics[1])
+                    }
+                    val elapsed=SystemClock.elapsedRealtime()-start
+                    val parsed=heard?.let{MediaConversation.parse(it.text)}
+                    val match=expected!=null&&parsed==expected
+                    val command=BackgroundVoiceWindow(0,true).accept(heard,SystemClock.elapsedRealtime(),false)
+                    val allowed=command==BackgroundVoiceWindow.Command.PAUSE||command==BackgroundVoiceWindow.Command.RESUME||
+                        ContinuousVoice.accept(heard,true,false,"",true)
+                    println("RETRY case=$index mode=$mode ms=$elapsed limit=$limit match=$match allowed=$allowed")
+                }
+            }finally{clip.fill(0);samples.fill(0)}
+        }
+    }
+
     private fun flowCase(clip:ShortArray,index:Int,mix:String,expected:MediaConversation.Step?){
         val start=SystemClock.elapsedRealtime()
         val heard=QuietDecoder.stremioProbe(clip)
@@ -81,10 +122,11 @@ internal object SpeechTiming {
             }
             return
         }
-        require(args.size==1 && args.single() in listOf("baseline","candidate","profile","stremio","stremio-flow"))
+        require(args.size==1 && args.single() in listOf("baseline","candidate","profile","stremio","stremio-flow","retry-study"))
         val profile=args.single()=="profile"
         val fast=args.single()=="candidate"
         check(QuietNative.prepare("/data/local/tmp/quest-voice-bench-v34/model.bin"))
+        if(args.single()=="retry-study")return retryStudy()
         if(args.single()=="stremio"||args.single()=="stremio-flow")return stremio(args.single()=="stremio-flow")
         val phrases=listOf("Play Overlord season one episode one",
             "I want to watch Breaking Bad season one episode one",

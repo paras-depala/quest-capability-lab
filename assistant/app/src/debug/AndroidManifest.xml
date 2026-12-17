@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation android:name="dev.quest.assistant.SpeechMuteCheck"
+        android:targetPackage="dev.quest.assistant" android:label="Idle media mute check" />
+</manifest>

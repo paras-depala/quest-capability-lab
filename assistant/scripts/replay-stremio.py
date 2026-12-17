@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "app/src/main/java/dev/quest/assistant"
 SOURCES = """StremioRunner PlayerPlan PlayerView PlayerWords StremioPlayer StremioEpisodes
 MediaRules MediaConversation StreamRecovery QuietTranscript ContinuousVoice BackgroundVoiceWindow
-VoiceTurnRouter VoiceUiWords ApprovalWords AbortWords QuietEndpoint QuietDecoder""".split()
+VoiceTurnRouter VoiceUiWords ApprovalWords AbortWords QuietEndpoint QuietDecoder SpeechMuteGate SpeechMediaMute""".split()
 
 
 def tools():

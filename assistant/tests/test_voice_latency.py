@@ -10,6 +10,36 @@ spec.loader.exec_module(check)
 
 
 class VoiceLatencyTest(unittest.TestCase):
+    def test_retry_study_times_limits_and_thresholds_are_distinct(self):
+        rows = [f"RETRY case={i} mode={mode} ms={100 + i} limit={'na' if mode == 'candidate' else 'false'} "
+                f"match={str(i < 5).lower()} allowed={str(i < 5).lower()}"
+                for mode in ("320", "448", "full", "candidate") for i in range(7)]
+        data = "\n".join(rows)
+        varied = data.replace("limit=false match=true allowed=true", "limit=true match=false allowed=false", 1)
+        varied = varied.replace("match=true allowed=true", "match=false allowed=true", 1)
+        varied = varied.replace("match=true allowed=true", "match=true allowed=false", 1)
+        varied = varied.replace("match=false allowed=false\nRETRY case=6", "match=false allowed=true\nRETRY case=6", 1)
+        result = check.retry_summary("private\n" + "\n".join(reversed(varied.splitlines())))
+        self.assertNotIn("private", str(result))
+        self.assertEqual(result["320"]["limited"], [0])
+        self.assertEqual(result["320"]["missed"], [0, 1, 2])
+        self.assertEqual(result["320"]["wrong_allowed"], [1])
+        self.assertEqual(result["320"]["matched_allowed"], 2)
+        self.assertEqual(result["320"]["false_positives"], [5])
+        self.assertEqual(result["448"]["limited"], [])
+        self.assertEqual(result["full"]["median_decode_ms"], 103)
+        self.assertEqual(result["candidate"]["per_case_ms"], list(range(100, 107)))
+        self.assertEqual(result["candidate"]["total_ms"], 721)
+        self.assertIsNone(result["candidate"]["limited"])
+        self.assertEqual(result["candidate"]["matched_allowed"], 5)
+        for invalid in ("\n".join(rows[:-1]), data + "\n" + rows[0], data + "\nRETRY invalid",
+                        data.replace("limit=na", "limit=false", 1), data.replace("case=6", "case=7", 1),
+                        data.replace("limit=false", "limit=true", 1), data.replace("limit=false", "limit=na", 1),
+                        data.replace("match=false", "match=true", 1), data.replace("ms=100", "ms=0", 1),
+                        data.replace("allowed=true", "allowed=true transcript", 1)):
+            with self.assertRaises(RuntimeError):
+                check.retry_summary(invalid)
+
     def test_stremio_flow_distinguishes_matching_gate_and_negatives(self):
         rows = [f"FLOW mix={mix} case={i} ms=710 match=true allowed={str(i < 7).lower()} recovered=false"
                 for mix in ("clean", "mixed") for i in range(11)]

@@ -4,6 +4,39 @@ internal fun latencyScenarios(){
     val accept={v:QuietTranscript?,n:Int->QuietDecoder.retain(v,n,false,true,false)}
     val barge={v:QuietTranscript?,n:Int->QuietDecoder.retain(v,n,false,true,true)}
     val clip=ShortArray(32000)
+    scenario("media audio follows speech without interrupting the decoder or setting a level"){
+        for(app in listOf(MediaApp.YOUTUBE,MediaApp.STREMIO)){
+            val target=PlaybackTarget(app,app.packages.first(),1)
+            var muted=false
+            val changes=mutableListOf<String>()
+            val audio=SpeechMediaMute({SpeechMediaMute.State(muted,if(muted)0 else 12,true)},
+                {muted=it},{changes.add(it)})
+            val gate=SpeechMuteGate()
+            var now=0L
+            fun run(voice:Boolean,count:Int){
+                repeat(count){
+                    now+=20
+                    when(gate.accept(voice)){
+                        true->audio.begin(now,target)
+                        false->audio.release()
+                        null->Unit
+                    }
+                }
+            }
+            run(true,2);run(false,12)
+            check(!muted)
+            run(true,3)
+            check(muted)
+            run(false,11)
+            check(muted)
+            run(false,1)
+            check(!muted)
+            run(true,4)
+            check(muted)
+            audio.check(now,null,false)
+            check(!muted&&changes==listOf("on","off","on","off"))
+        }
+    }
     scenario("latency short runaway cannot swallow a complete language request"){
         val valid=QuietTranscript("English subtitles",.92f,.1f)
         val runaway=QuietTranscript("english subtitles ".repeat(40),.97f,.04f)
@@ -11,14 +44,14 @@ internal fun latencyScenarios(){
         check(!ContinuousVoice.accept(runaway,false,false,"",true))
         QuietNative.reset(runaway,valid,null)
         val heard=QuietDecoder.decode(clip,false,false,true,{false},accept)
-        check(heard==valid&&QuietNative.calls==listOf("fast","full"))
+        check(heard==valid&&QuietNative.calls==listOf("fast","wide","full"))
         check(ContinuousVoice.accept(heard,false,false,"",true))
         check(!ContinuousVoice.accept(heard,false,false,"English subtitles",true))
         QuietNative.reset(runaway,runaway,null)
         check(QuietDecoder.decode(clip,false,false,true,{false},accept)==null)
         QuietNative.reset(runaway,valid,null)
         check(QuietDecoder.finishPreview(clip,runaway,{false},accept){}==valid)
-        check(QuietNative.calls==listOf("full"))
+        check(QuietNative.calls==listOf("wide","full"))
         check(QuietDecoder.finishPreview(clip,runaway,{true},accept){error("stale")}==null)
     }
     scenario("latency limited preview never releases a control prefix"){
@@ -29,9 +62,30 @@ internal fun latencyScenarios(){
         val preview=QuietDecoder.Preview()
         preview.start(clip,clip.size,java.util.concurrent.atomic.AtomicBoolean(),accept,true)
         check(preview.pending())
-        val result=QuietDecoder.finishPreview(clip,preview.await(),{false},accept){}
+        val result=QuietDecoder.finishPreview(clip,preview.await(),{false},accept,preview.limited){}
         preview.invalidate()
-        check(result==valid&&QuietNative.calls==listOf("fast","full"))
+        check(result==valid&&QuietNative.calls==listOf("fast","wide","full"))
+    }
+    scenario("overflow uses full audio and never acts on its prefix"){
+        val valid=QuietTranscript("English subtitles",.66f,.03f)
+        QuietNative.reset(QuietTranscript("Resume",.9f,.01f),null,null)
+        QuietNative.limited=true
+        QuietNative.wide=valid
+        check(QuietDecoder.decode(clip,false,false,true,{false},accept)==valid)
+        check(QuietNative.calls==listOf("fast","wide"))
+        QuietNative.reset(null,valid,null)
+        check(QuietDecoder.decode(clip,false,false,true,{false},accept)==valid)
+        check(QuietNative.calls==listOf("fast","full"))
+    }
+    scenario("short search recovery cannot promote a player action"){
+        val pass=ContinuousVoice.Retry.SEARCH
+        for(word in listOf("Pause","English subtitles","Stop","Search YouTube for Markiplier")){
+            val v=QuietTranscript(word,.92f,.03f)
+            QuietNative.reset(null,v,null)
+            val result=QuietDecoder.retry(clip,pass,null){false}
+            check((result==v)==(word=="Stop"||word.startsWith("Search")))
+            check(QuietNative.calls==listOf("search"))
+        }
     }
     scenario("latency resumed speech cancels only the stale native preview"){
         val started=java.util.concurrent.CountDownLatch(1)

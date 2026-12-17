@@ -119,6 +119,8 @@ _REASON = (r"(?:none|root|package|tree|protected|editable|child|empty|scope|dead
            r"title|menu_changed|duration|animation|owner|receipt_only|focus|exception)")
 VOICE = re.compile("|".join((
     r"session_started|local_player|mic_unavailable|voice_off|endpoint_drop|decode_failed|speaking|result=PLAYER_CONTROL",
+    r"speech_mute=(?:on|unavailable|skipped|off|override|restore_failed)",
+    rf"mic_profile source=[0-9]{{1,4}} route=(?:-1|[0-9]{{1,3}}) echo={_BOOL}",
     rf"ready media={_BOOL} interrupt={_BOOL} speaking={_BOOL} paused={_BOOL}",
     rf"decoded={_KIND} retry={_BOOL} pass=(?:PICKER|LANGUAGE|STATUS|PAUSED|SEARCH|NONE)(?: initial={_KIND})?"
     rf" id={_MS} endpoint_ms={_MS} queue_ms={_MS} first_ms={_MS} fallback={_BOOL} retry_ms={_MS} ready_ms={_MS}",

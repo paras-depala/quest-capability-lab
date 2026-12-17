@@ -176,6 +176,12 @@ Java_dev_quest_assistant_QuietNative_decodeTrack(JNIEnv *env,jobject,jshortArray
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_dev_quest_assistant_QuietNative_decodeSearch(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jint context) {
+    if(!pcm||env->GetArrayLength(pcm)>64000||context!=512)return nullptr;
+    return transcribe(env,pcm,metrics,true,false,context);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_dev_quest_assistant_QuietNative_decodeFast(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jint context) {
     return transcribe(env,pcm,metrics,false,false,context);
 }

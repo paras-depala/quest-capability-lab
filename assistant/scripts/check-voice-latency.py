@@ -75,6 +75,37 @@ def flow_summary(output):
     return result
 
 
+def retry_summary(output):
+    row = re.compile(r"RETRY case=([0-6]) mode=(320|448|full|candidate) ms=([1-9][0-9]{0,4}) "
+                     r"limit=(true|false|na) match=(true|false) allowed=(true|false)")
+    groups = {mode: {} for mode in ("320", "448", "full", "candidate")}
+    for line in output.splitlines():
+        if not line.strip().startswith("RETRY"):
+            continue
+        match = row.fullmatch(line.strip())
+        if not match:
+            raise RuntimeError("invalid-retry-measurement")
+        case, mode, ms, limit, exact, allowed = match.groups()
+        index = int(case)
+        if (index in groups[mode] or (limit == "na") != (mode == "candidate")
+                or (limit == "true" and "true" in (exact, allowed))
+                or (index >= 5 and exact == "true")):
+            raise RuntimeError("inconsistent-retry-measurement")
+        groups[mode][index] = (int(ms), limit == "true", exact == "true", allowed == "true")
+    result = {}
+    for mode, cases in groups.items():
+        if len(cases) != 7:
+            raise RuntimeError("incomplete-retry-measurement")
+        times = [cases[i][0] for i in range(7)]
+        result[mode] = dict(per_case_ms=times, median_decode_ms=median(times), total_ms=sum(times),
+                            limited=None if mode == "candidate" else [i for i in range(7) if cases[i][1]],
+                            matched_allowed=sum(cases[i][2] and cases[i][3] for i in range(5)),
+                            missed=[i for i in range(5) if not (cases[i][2] and cases[i][3])],
+                            wrong_allowed=[i for i in range(5) if cases[i][3] and not cases[i][2]],
+                            false_positives=[i for i in (5, 6) if cases[i][3]])
+    return result
+
+
 def summary(output):
     rows = {}
     for line in output.splitlines():
@@ -123,6 +154,8 @@ def main():
     versions = p.add_mutually_exclusive_group()
     versions.add_argument("--stremio", action="store_true", help="Candidate-only synthetic player commands, clean and mixed.")
     versions.add_argument("--stremio-flow", action="store_true", help="Candidate-only fixed command and rejection probes.")
+    versions.add_argument("--retry-study", action="store_true",
+                          help="Compare 320, 448, full and candidate paths on seven fixed 3.5 s synthetic clips.")
     versions.add_argument("--media-base", action="store_true", help="Compare v0.12.60 with the candidate using each APK's driver.")
     versions.add_argument("--previous", action="store_true", help="Compare the v0.12.41 fast path against the new build using each APK's own driver.")
     p.add_argument("--profile", action="store_true", help="Measure fixed context windows on v0.12.35+.")
@@ -132,11 +165,11 @@ def main():
     p.add_argument("--candidate", type=Path, required=True)
     p.add_argument("--apk-sha256", required=True, help="Verified candidate CI SHA-256")
     a = p.parse_args()
-    candidate_only = a.stremio or a.stremio_flow
+    candidate_only = a.stremio or a.stremio_flow or a.retry_study
     if candidate_only and (a.profile or a.baseline is not None):
-        p.error("Stremio probes use only the candidate.")
+        p.error("Candidate-only probes cannot use --profile or --baseline.")
     if not candidate_only and a.baseline is None:
-        p.error("--baseline is required outside Stremio probes.")
+        p.error("--baseline is required outside candidate-only probes.")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", a.serial):
         p.error("Use a USB serial.")
 
@@ -201,7 +234,9 @@ def main():
                 output = shell("CLASSPATH=" + WORK + "/" + driver, "app_process",
                                "-Djava.library.path=" + WORK, "/system/bin",
                                "dev.quest.assistant.SpeechTiming", mode, stage="measure-" + mode, timeout=240)
-                if mode == "stremio-flow":
+                if mode == "retry-study":
+                    samples = retry_summary(output)
+                elif mode == "stremio-flow":
                     samples = flow_summary(output)
                 elif mode == "stremio":
                     samples = stremio_summary(output)
@@ -216,7 +251,8 @@ def main():
                 placed.pop()
                 return samples
             if candidate_only:
-                print(json.dumps(measure("stremio-flow" if a.stremio_flow else "stremio", "new.so")))
+                mode = "retry-study" if a.retry_study else "stremio-flow" if a.stremio_flow else "stremio"
+                print(json.dumps(measure(mode, "new.so")))
                 return
             if a.profile:
                 profile = measure("profile", "new.so")
