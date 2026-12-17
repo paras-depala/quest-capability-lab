@@ -19,6 +19,8 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
     private var parent:Int?=original
     private var retried=false
     private var surface=""
+    private var enteredWithAudio=false
+    private var observedMenuPause=false
     private val started=SystemClock.elapsedRealtime()
     private val deadline=started+when{
         request.other!=null->25000L
@@ -69,7 +71,9 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
         val note=if(plan.changed&&e in setOf(MediaEvidence.UNVERIFIED,MediaEvidence.INTERRUPTED,MediaEvidence.STOPPED))
             " A change may already have been requested." else ""
         android.util.Log.i("QuestContinuous","player_end="+e.name+" effects="+effects+" ms="+(SystemClock.elapsedRealtime()-started))
-        complete(MediaOutcome(reason+note,e,target,subtitle=plan.applied))
+        val paused=observedMenuPause&&e in setOf(MediaEvidence.TRACK,MediaEvidence.MENU,MediaEvidence.OPTIONS)
+        val hint=if(paused)" Playback audio stopped when the menu opened. I left it alone." else ""
+        complete(MediaOutcome(reason+note+hint,e,target,subtitle=plan.applied,menuPaused=paused))
     }
     private fun valid()=active&&allowed()&&service.getSystemService(android.os.PowerManager::class.java).isInteractive
     private fun lost()=finish("The player or permission changed.",MediaEvidence.INTERRUPTED)
@@ -87,6 +91,9 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
             }
             val v=s.view
             if(s.id!=window){
+                if(plan.expectedSheet!=null&&parent==null&&v.sheet==null&&!retried){
+                    retried=true;ui.postDelayed(tick,230L);return
+                }
                 if(plan.expectedSheet!=null&&plan.expectedSheet==v.sheet&&parent==null){
                     binding(s.id to window);parent=window;window=s.id
                 }else if(plan.expectsParent&&parent==s.id&&(v.overlay||v.hidden)){
@@ -98,7 +105,10 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
                 " hidden="+v.hidden+" transport="+(v.transport()!=null)+" rows="+v.languages.size+" sources="+v.sources.size+
                 " selection="+(v.languages+v.sources).count{it.selected}+" scroll="+(v.scroll!=null)
             if(summary!=surface){surface=summary;android.util.Log.i("QuestContinuous",summary)}
-            val action=plan.advance(v,now)
+            val audio=ContinuousVoice.playing(service)
+            if(enteredWithAudio&&v.sheet!=null&&!audio)observedMenuPause=true
+            val action=plan.advance(v,now,audio)
+            if(v.overlay&&plan.expectedSheet!=null&&action is PlayerEffect.Click)enteredWithAudio=audio
             if(action is PlayerEffect.End)return finish(action.detail,action.evidence)
             if(action==PlayerEffect.Wait){ui.postDelayed(tick,210L);return}
             if(effects>=if(request.other!=null)24 else 14)return finish("Menu action limit reached.",MediaEvidence.UNVERIFIED)

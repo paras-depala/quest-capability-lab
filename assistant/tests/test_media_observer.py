@@ -19,11 +19,13 @@ class ObserverTest(unittest.TestCase):
         for job, (app, count, _) in observer.JOBS.items():
             events = []
             for n in range(1, count + 1):
-                events.append(f"check {app} step={n} running")
+                player = app in ("PLAYER", "TRACKS")
+                events.append(f"check {app} step={n} running" + (" attempt=17 evidence=UNVERIFIED" if player else ""))
                 self.assertEqual("WAIT", observer.progress(job, events)[0])
                 if n == 2:
                     events.append("result=MATCHING_RESULTS" if job == "youtube" else "result=PLAYER_CONTROL")
-                events.append(f"check {app} step={n} observed")
+                events.append(f"check {app} step={n} observed" + (
+                    " attempt=17 evidence=" + observer.PLAYER_PROOFS[n-1] if player else ""))
             self.assertEqual(("PASS", count, "observed"), observer.progress(job, events))
             self.assertEqual("FAIL", observer.progress(job, events[1:])[0])
             if job == "youtube-flow":
@@ -32,9 +34,13 @@ class ObserverTest(unittest.TestCase):
     def test_player_receipt_not_recovery(self):
         events = ["check PLAYER step=1 running", "check PLAYER step=1 observed",
                   "check PLAYER step=2 running", "check PLAYER step=2 unverified"]
+        self.assertEqual("attempt", observer.progress("stremio-player", events)[2])
+        events = [e+" attempt=20 evidence="+("PLAYER_CONTROL" if "observed" in e else "UNVERIFIED") for e in events]
         self.assertEqual(("FAIL", 2, "unverified"), observer.progress("stremio-player", events))
+        self.assertEqual("attempt", observer.progress("stremio-player", events[:1]+[events[1].replace("20","21")])[2])
+        self.assertEqual("evidence", observer.progress("stremio-player", events[:1]+[events[1].replace("PLAYER_CONTROL","MENU")])[2])
         self.assertEqual("sequence", observer.progress("stremio", events)[2])
-        self.assertFalse(observer.EVENT.fullmatch("check PLAYER step=11 running"))
+        self.assertFalse(observer.EVENT.fullmatch("check PLAYER step=15 running"))
 
     def test_no_raw_log_payload_returned(self):
         events = ["check YOUTUBE step=1 running", "personal", "check YOUTUBE step=1 unverified"]

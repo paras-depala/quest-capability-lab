@@ -14,38 +14,65 @@ JOBS = {
     "context": ("CONTEXT", 7, "Check title and ChatGPT pause"),
     "youtube-flow": ("YOUTUBE", 9, "Check YouTube while playing"),
     "youtube": ("YOUTUBE", 6, "Check YouTube follow-ups"),
-    "stremio-player": ("PLAYER", 10, "Check Stremio player"),
+    "stremio-player": ("PLAYER", 14, "Check Stremio player"),
+    "stremio-tracks": ("TRACKS", 14, "Check Overlord menus"),
     "stremio": ("STREMIO", 3, "Check stream recovery"),
 }
-EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT|PLAYER) step=([1-9]|10) "
-                   r"(running|observed|stopped|expired|changed|unverified|unavailable|no_background|lost_focus|unrecognized)")
+PLAYER_PROOFS = ("PLAYER_CONTROL", "PAUSED", "RESUMED", "MENU", "MENU", "OPTIONS", "MENU",
+                 "MENU", "OPTIONS", "MOVED", "MOVED", "MENU", "MENU", "MENU")
+EVENT = re.compile(r"check (YOUTUBE|STREMIO|CONTEXT|PLAYER|TRACKS) step=([1-9]|1[0-4]) "
+                   r"(running|observed|stopped|expired|changed|unverified|unavailable|no_background|lost_focus|unrecognized|limited|partial)"
+                   r"(?: attempt=([0-9]{1,19}) evidence=(UNVERIFIED|STOPPED|INTERRUPTED|PLAYER_CONTROL|"
+                   r"PAUSED|RESUMED|MENU|OPTIONS|MOVED|BOUNDARY))?")
 
 
 def progress(job, messages):
     app, count, _ = JOBS[job]
     step, running = 1, False
-    second_result = None
+    second_result = attempt = limited = None
+    complete = False
     for message in messages:
         match = EVENT.fullmatch(message)
         if not match:
             if running and step == 2 and message in ("result=MATCHING_RESULTS", "result=PLAYER_CONTROL"):
                 second_result = message
             continue
-        name, n, state = match.groups()
+        name, n, state, token, proof = match.groups()
+        if complete:
+            return "FAIL", step, "duplicate"
         if name != app or int(n) != step or running == (state == "running"):
+            return "FAIL", step, "sequence"
+        if app in ("PLAYER", "TRACKS"):
+            attempt = attempt or token
+            if not token or attempt != token:
+                return "FAIL", step, "attempt"
+            if state == "running" and proof != "UNVERIFIED":
+                return "FAIL", step, "stale"
+            if state == "limited":
+                if step not in (6, 9, 10, 11) or proof not in ("UNVERIFIED", "BOUNDARY"):
+                    return "FAIL", step, "invalid-limit"
+                limited = limited or step
+                step, running = step + 1, False
+                continue
+            if state in ("observed", "partial") and (proof != PLAYER_PROOFS[step-1] or
+                    (state == "partial") != (limited is not None and step == count)):
+                return "FAIL", step, "evidence"
+        elif token or state in ("partial", "limited"):
             return "FAIL", step, "sequence"
         if state == "running":
             running = True
-        elif state != "observed":
+        elif state not in ("observed", "partial"):
             return "FAIL", step, state
         elif step == 2 and app == "YOUTUBE" and second_result != (
                 "result=PLAYER_CONTROL" if job == "youtube-flow" else "result=MATCHING_RESULTS"):
             return "FAIL", step, "job-mismatch"
         elif step == count:
-            return "PASS", step, state
+            complete = True
         else:
             step += 1
             running = False
+    if complete:
+        return ("FAIL", limited, "limited") if limited else ("PASS", step, "observed")
     return "WAIT", step, "observing" if running else "waiting"
 
 
@@ -89,6 +116,10 @@ def observe(args):
                     events.append(row[1])
                 seen.add(row)
         result, step, stage = progress(args.job, events)
+        if result != "WAIT":
+            q.verify_candidate(args.version, args.sha256)
+            if owner() != pid:
+                raise device.Blocked("assistant-restarted")
         if last != (step, stage):
             print(json.dumps(dict(job=args.job, synthetic=True, result=result, step=step,
                                   stage=stage, elapsed_s=round(time.monotonic() - start, 1))), flush=True)

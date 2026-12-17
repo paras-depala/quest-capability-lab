@@ -9,19 +9,25 @@ internal object ContinuousChecks {
     private val ui=Handler(Looper.getMainLooper())
     private val session get()=AssistantSession
     private class Job(val app:MediaApp,val epoch:Long,val thread:String,val started:Long,
-        val flow:Boolean=false,val context:Boolean=false,val player:Boolean=false,var index:Int=0,var serial:Long=0)
-    private val Job.label get()=if(player)"PLAYER" else if(context)"CONTEXT" else app.name
+        val flow:Boolean=false,val context:Boolean=false,val player:Boolean=false,var index:Int=0,var serial:Long=0,val alternate:Boolean=false){
+        var limited=false
+    }
+    private val Job.label get()=if(alternate)"TRACKS" else if(player)"PLAYER" else if(context)"CONTEXT" else app.name
     private val playerSequence=listOf(
         "Play Wistoria Wand and Sword season one episode one on Stremio 2D" to MediaEvidence.PLAYER_CONTROL,
         "Pause" to MediaEvidence.PAUSED,
         "Play" to MediaEvidence.RESUMED,
         "Show the controls" to MediaEvidence.MENU,
         "Audio tracks" to MediaEvidence.MENU,
+        "What audio tracks are available?" to MediaEvidence.OPTIONS,
         "Close this menu" to MediaEvidence.MENU,
         "Subtitles" to MediaEvidence.MENU,
+        "What subtitle languages are available?" to MediaEvidence.OPTIONS,
         "Scroll down" to MediaEvidence.MOVED,
         "Scroll up" to MediaEvidence.MOVED,
-        "Back to the video" to MediaEvidence.MENU)
+        "Back to the video" to MediaEvidence.MENU,
+        "Show the controls" to MediaEvidence.MENU,
+        "Main menu" to MediaEvidence.MENU)
     private val contextSequence=listOf(
         "Search YouTube for Chinese dragons" to MediaEvidence.MATCHING_RESULTS,
         "Play the first video" to MediaEvidence.PLAYER_CONTROL,
@@ -37,10 +43,14 @@ internal object ContinuousChecks {
         report=value
         android.util.Log.i("QuestContinuous","check "+value)
     }
+    private fun record(j:Job,state:String){
+        val audit=if(j.player)" attempt="+j.started+" evidence="+session.checkEvidence.name else ""
+        note(j.label+" step="+(j.index+1)+" "+state+audit)
+    }
     private fun end(j:Job,why:String){
         if(job!==j)return
         job=null
-        note(j.label+" step="+(j.index+1)+" "+why)
+        record(j,if(j.limited&&why=="observed")"partial" else why)
         session.report("Media check "+report)
     }
     fun active()=job!=null
@@ -65,12 +75,12 @@ internal object ContinuousChecks {
             else "Play Overlord season one episode one on Stremio 2D"
         dispatch(j,text)
     }
-    fun startPlayer(){
+    fun startPlayer(alternate:Boolean=false){
         if(job!=null||session.busy||!session.playerCheckAvailable()||!MediaNavigation.available())return
         val j=Job(MediaApp.STREMIO,session.nativePermissionEpoch,session.activeThreadId(),
-            SystemClock.elapsedRealtime(),player=true)
+            SystemClock.elapsedRealtime(),player=true,alternate=alternate)
         job=j
-        dispatch(j,playerSequence.first().first)
+        dispatch(j,if(alternate)"Play Overlord season one episode one on Stremio 2D" else playerSequence.first().first)
     }
     fun startContext(){
         if(job!=null||session.busy||!session.checkContextAvailable()||!MediaNavigation.available())return
@@ -86,7 +96,7 @@ internal object ContinuousChecks {
         if(!valid(j)||session.busy){end(j,"unavailable");return}
         j.serial=session.replySerial
         session.resetCheckEvidence()
-        note(j.label+" step="+(j.index+1)+" running")
+        record(j,"running")
         if(j.player&&j.index>0){
             val step=MediaConversation.parse(text)?:return end(j,"unrecognized")
             session.followMedia(text,step,false){valid(j)}
@@ -118,17 +128,21 @@ internal object ContinuousChecks {
             j.app==MediaApp.YOUTUBE&&j.index>=3->MediaEvidence.PAUSED
             else->MediaEvidence.PLAYER_CONTROL
         }
-        if(session.replySerial!=j.serial+1||session.checkEvidence!=expected||
-            MediaNavigation.playbackTarget()?.app!=j.app){end(j,"unverified");return}
+        val current=MediaNavigation.playbackTarget()
+        val optional=j.player&&j.index in setOf(5,8,9,10)&&
+            session.checkEvidence in setOf(MediaEvidence.UNVERIFIED,MediaEvidence.BOUNDARY)
+        if(session.replySerial!=j.serial+1||!optional&&session.checkEvidence!=expected||
+            current?.app!=j.app||j.player&&current.packageName!="com.stremio.twod"){end(j,"unverified");return}
+        if(optional)j.limited=true
         if(j.index==(if(j.player)playerSequence.lastIndex else if(j.context)contextSequence.lastIndex else if(j.flow)sequence.lastIndex else if(j.app==MediaApp.YOUTUBE)5 else 2)){end(j,"observed");return}
         val target=MediaNavigation.playbackTarget()?:return end(j,"lost_focus")
         val token=session.operationToken()
-        note(j.label+" step="+(j.index+1)+" observed")
+        record(j,if(optional)"limited" else "observed")
         ui.postDelayed({
             if(!valid(j)||session.busy||session.operationToken()!=token||session.replySerial!=j.serial+1||
                 MediaNavigation.playbackTarget()!=target){end(j,"changed");return@postDelayed}
             j.index++
-            val text=if(j.player)playerSequence[j.index].first else if(j.context)contextSequence[j.index].first else if(j.flow)sequence[j.index].first else if(j.app==MediaApp.YOUTUBE) {
+            val text=if(j.alternate&&j.index==playerSequence.lastIndex)"Back to the episode list" else if(j.player)playerSequence[j.index].first else if(j.context)contextSequence[j.index].first else if(j.flow)sequence[j.index].first else if(j.app==MediaApp.YOUTUBE) {
                 when(j.index){1->"Go back and search for Markiplier";2->"Select the first video";4->"Resume";else->"Pause"}
             }else if(j.index==1)"It's buffering" else "Play the next episode"
             dispatch(j,text)

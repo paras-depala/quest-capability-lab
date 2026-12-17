@@ -56,7 +56,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(reveals>=if(sent)1 else 2)return waitMore()
         return PlayerEffect.Reveal(reveals++%2==0)
     }
-    fun advance(v:PlayerView,now:Long):PlayerEffect{
+    fun advance(v:PlayerView,now:Long,audible:Boolean=false):PlayerEffect{
         if(!began){startSheet=v.sheet;began=true}
         if(v.loading)return waitMore()
         val clock=v.clock
@@ -101,9 +101,13 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(op==PlayerOp.SHOW)return if(v.overlay)end("Player controls visible.",MediaEvidence.MENU)
             else end("I couldn't identify the player controls.")
         if(op==PlayerOp.OPTIONS)return end("This player doesn't expose a verified options menu.")
-        if(op==PlayerOp.PAUSE||op==PlayerOp.RESUME)return transport(v,now)
+        if(op==PlayerOp.PAUSE||op==PlayerOp.RESUME){
+            if(v.sheet!=null)return end("Close the track menu first.")
+            return transport(v,now,audible)
+        }
         if(op==PlayerOp.ASK&&v.sheet==null)return end("Audio or subtitles?")
         if(v.sheet!=null){
+            if(kind==null&&want==null&&op!=PlayerOp.PICK)return end("Which track do you want?")
             if(kind==null)kind=v.sheet
             if(kind!=v.sheet)return end("Close the other track menu first.")
             if(op==PlayerOp.OPEN)return end(v.sheet.title+" open.",MediaEvidence.MENU)
@@ -119,7 +123,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         opened=true
         return PlayerEffect.Click(button)
     }
-    private fun transport(v:PlayerView,now:Long):PlayerEffect{
+    private fun transport(v:PlayerView,now:Long,audible:Boolean):PlayerEffect{
         val clock=v.clock?:return end("No verifiable Stremio clock.")
         val button=v.transport()?:return if(sent)waitMore() else end("No unique playback control.")
         val pause=op==PlayerOp.PAUSE
@@ -138,7 +142,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             label==PlaybackControl.PAUSE&&(!sent||moving)->true
             label==PlaybackControl.RESUME&&still->false
             label==null&&moving->true
-            label==null&&still&&(sent&&pause||!sent&&wasPaused)->false
+            label==null&&still&&!audible&&(sent&&pause||!sent&&wasPaused)->false
             else->return waitMore()
         }
         if(playing!=pause)return end(if(playing)"Playback is active." else "Playback is paused.",
@@ -219,13 +223,18 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             closing=true;second=false;recheck=false
             return PlayerEffect.Back
         }
+        if(v.multipleSources&&active==null&&kind==TrackKind.SUBS&&
+            (spec.code=="off"||rows.any{spec.matches(it.text)}))
+            return end("Stremio shows several subtitle sources without an active marker. Choose one in the menu.")
         if(recheck)return end("The final audio selection is unverified.")
         if(picked)return waitMore()
+        if(spec.code=="off"&&active==null&&rows.none{it.spec?.code=="off"})
+            return end("Stremio doesn't show an active source or a subtitles off control.")
         if(spec.code=="off"&&active!=null){
             picked=true
             return PlayerEffect.Click(active.owner)
         }
-        if(kind==TrackKind.AUDIO&&rows.size==1&&!rows.first().selected)
+        if(kind==TrackKind.AUDIO&&rows.size==1&&!rows.first().selected&&v.scroll==null)
             return end("Stremio lists only "+rows.first().spec?.label+" and doesn't mark the active soundtrack.")
         val source=v.sources.filter{spec.matches(it.text)}
         if(preview&&source.isEmpty())return waitMore()

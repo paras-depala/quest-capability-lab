@@ -635,7 +635,7 @@ internal object AssistantSession {
         runPlayback(control,target,{approved()&&voiceScope()})
     }
     private fun streamFor(target:PlaybackTarget)=recentStream?.takeIf{
-        it.player==target&&it.epoch==nativePermissionEpoch&&it.thread==activeThread&&it.revision==StremioImport.revision
+        it.player==MediaNavigation.parentPlayer(target)&&it.epoch==nativePermissionEpoch&&it.thread==activeThread&&it.revision==StremioImport.revision
     }
     private fun playerIdentity(target:PlaybackTarget)=streamFor(target)?.destination?.let{PlayerIdentity(it.series,it.episode)}
     private var playerQuestion:PlayerQuestion?=null
@@ -686,11 +686,15 @@ internal object AssistantSession {
             busy=false
             if(!valid){notice("Stremio controls interrupted.");return@player}
             checkEvidence=result.evidence
+            if(result.menuPaused&&last!=null){
+                pausedPlayer=PausedPlayer(last.player,mediaRevision,nativePermissionEpoch,activeThreadId(),
+                    SystemClock.elapsedRealtime()+120_000L)
+            }
             if(result.subtitle!=null&&last!=null)previousSubtitle=last to result.subtitle
             if(result.evidence==MediaEvidence.MENU&&next.op in setOf(PlayerOp.HOME,PlayerOp.EPISODES)){
                 pausedPlayer=null;recentStream=null;previousSubtitle=null
             }
-            val silent=result.evidence in setOf(MediaEvidence.MENU,MediaEvidence.MOVED,MediaEvidence.TRACK)
+            val silent=!result.menuPaused&&result.evidence in setOf(MediaEvidence.MENU,MediaEvidence.MOVED,MediaEvidence.TRACK)
             publishReply(result.detail,episodePlaying=silent)
             if(result.detail=="Audio or subtitles?"||next.kind!=null&&
                 (result.detail.endsWith("?")||result.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.TRACK))){

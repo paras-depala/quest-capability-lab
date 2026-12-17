@@ -16,10 +16,10 @@ internal object ContinuousVoice {
                 c.audioAttributes.contentType!=android.media.AudioAttributes.CONTENT_TYPE_UNKNOWN
         }
     }
-    fun accept(value: QuietTranscript?, media: Boolean, followUp: Boolean, previous: String): Boolean {
+    fun accept(value: QuietTranscript?, media: Boolean, followUp: Boolean, previous: String, stremio:Boolean=false): Boolean {
         if (value == null || !value.usableForPrompt() || value.confidence !in 0f..1f || value.noSpeech !in 0f..1f) return false
         val words = MediaRules.normalized(value.text)
-        if (words.isEmpty() || words.length > 500 || incidental.matches(words) ||
+        if (words.isEmpty() || words.length > 500 || incidental.matches(words) && !(stremio && words=="subtitles" && value.usableForControl() && value.noSpeech<=.35f) ||
             ApprovalWords.decisionPhrase(value.text) || AbortWords.command(value.text) != null ||
             previous.isNotEmpty() && VoiceTurnRouter.echo(value.text,previous)) return false
         if (MediaConversation.searchOnly(value.text))return true

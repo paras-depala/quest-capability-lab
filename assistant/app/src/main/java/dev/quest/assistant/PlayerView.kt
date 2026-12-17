@@ -15,7 +15,20 @@ internal class PlayerView(val nodes:List<PlayerNode>){
     private val children=nodes.indices.groupBy{nodes[it].parent}
     fun ancestors(i:Int)=generateSequence(i){nodes.getOrNull(it)?.parent?.takeIf{p->p>=0}}.take(20)
     fun owner(i:Int)=ancestors(i).take(4).firstOrNull{nodes[it].click}
-    private val modal=keys.any{it in setOf("drag handle","close sheet","close bottom sheet")}
+    // The compact audio dialog has no drag handle. Require a static heading,
+    // followed by only actionable language rows in a single sibling list.
+    private fun compactAudio():Boolean {
+        val labels=keys.indices.filter{keys[it].isNotBlank()}
+        val header=labels.firstOrNull()?:return false
+        if(keys[header]!="audio tracks"||owner(header)!=null||labels.size<2)return false
+        val parents=labels.drop(1).map{i->
+            val own=owner(i)?:return false
+            if(TrackSpec.read(keys[i])?.code in setOf(null,"off")||nodes[own].parent<0)return false
+            nodes[own].parent
+        }
+        return parents.distinct().size==1&&nodes[parents.first()].parent==nodes[header].parent
+    }
+    private val modal=compactAudio()||keys.any{it in setOf("drag handle","close sheet","close bottom sheet")}
     val sheet=if(modal)TrackKind.entries.singleOrNull{k->keys.contains(MediaRules.normalized(k.title))} else null
     val clock=StremioPlayer.clock(labels)?:if(keys.contains("audio tracks")&&keys.contains("playback speed")&&
         nodes.any{it.range!=null}&&keys.any{it.contains(Regex("""\b(?:s\d+ ?e\d+|\d+x\d+)\b"""))})
@@ -32,13 +45,18 @@ internal class PlayerView(val nodes:List<PlayerNode>){
         return TrackRow(own,nodes[i].text,path.any{nodes[it].selected||MediaRules.normalized(nodes[it].state) in setOf("selected","checked","active")},
             n.focused,ancestors(own).firstOrNull{it in columns}?:-1)
     }
+    private val formats=if(sheet==TrackKind.SUBS)keys.indices.filter{
+        keys[it] in setOf("ssa","ass","srt","vtt","subrip","webvtt")
+    }.mapNotNull(::owner).toSet() else emptySet()
+    val multipleSources get()=formats.size>1
     private val rows=if(sheet==null)emptyList() else nodes.indices.mapNotNull{i->
         if(nodes[i].text.isEmpty()||TrackSpec.read(nodes[i].text)==null)null else row(i)
     }.distinctBy{it.owner}
-    private val group=rows.groupBy{nodes[it.owner].parent}.filterValues{it.size>1}.keys.singleOrNull()
+    private val group=rows.filter{it.owner !in formats}.groupBy{nodes[it.owner].parent}.filterValues{it.size>1}.keys.singleOrNull()
     private val langColumn=group?.takeIf{it in columns}?:rows.firstOrNull{it.column>=0}?.column
     val languages=when{
         sheet!=TrackKind.SUBS->rows
+        formats.isNotEmpty()->rows.filter{it.owner !in formats}
         group!=null->rows.filter{nodes[it.owner].parent==group}
         langColumn!=null->rows.filter{it.column==langColumn}
         else->rows
@@ -47,7 +65,7 @@ internal class PlayerView(val nodes:List<PlayerNode>){
     val delay=sheet==TrackKind.SUBS&&keys.any{it=="delay"||it=="subtitle delay"||it=="subtitles delay"}
     val sources=rows-languages.toSet()
     fun activeSource(version215:Boolean)=sources.singleOrNull()?.takeIf{
-        version215&&delay&&!disabled&&it.owner !in languages.map{r->r.owner}
+        version215&&!multipleSources&&delay&&!disabled&&it.owner !in languages.map{r->r.owner}
     }
     val scroll=langColumn?:columns.singleOrNull()?.takeIf{
         sheet!=null||keys.any{key->key in setOf("episodes","streams","select stream","select a stream")}

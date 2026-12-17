@@ -42,6 +42,8 @@ internal object MediaNavigation{
     fun player(command:PlayerCommand,target:PlaybackTarget,permitted:()->Boolean,identity:PlayerIdentity?,
                paused:Boolean,prior:TrackSpec?,complete:(MediaOutcome)->Unit):Boolean=
         service?.beginPlayer(command,target,permitted,identity,paused,prior,complete)==true
+    fun parentPlayer(target:PlaybackTarget)=if(target.packageName=="com.stremio.twod")
+        target.copy(windowId=service?.playerWindow(target.windowId)?:target.windowId) else target
     fun playbackTarget():PlaybackTarget?=service?.activePlaybackTarget()
     fun playback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean =
         service?.beginPlayback(control,target,permitted,complete)==true
@@ -174,6 +176,7 @@ class MediaNavigationService:AccessibilityService(){
     private var task:Task?=null
     private var playerJob:StremioRunner?=null
     private var sheetParent:Pair<Int,Int>?=null
+    internal fun playerWindow(id:Int)=sheetParent?.takeIf{it.first==id}?.second?:id
     internal fun beginPlayer(command:PlayerCommand,target:PlaybackTarget,permitted:()->Boolean,identity:PlayerIdentity?,
                              paused:Boolean,prior:TrackSpec?,complete:(MediaOutcome)->Unit):Boolean{
         if(task!=null||playback!=null||playerJob!=null||stremioDiscovery.active||!permitted()||

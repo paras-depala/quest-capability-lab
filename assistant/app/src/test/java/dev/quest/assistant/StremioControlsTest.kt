@@ -83,6 +83,58 @@ class StremioControlsTest {
         assertEquals(MediaEvidence.TRACK,(off.advance(disabled,1000) as PlayerEffect.End).evidence)
         assertEquals(TrackSpec("en"),off.applied)
     }
+    @Test fun compactAudioDialogIsBoundToOneHeadingAndTrackGroup(){
+        val compact=listOf(PlayerNode(),PlayerNode(text="Audio Tracks",parent=0),PlayerNode(parent=0),
+            PlayerNode(parent=2,click=true),PlayerNode(parent=3,text="English (Stereo)"),
+            PlayerNode(parent=2,click=true),PlayerNode(parent=5,text="Japanese (Stereo)"))
+        val v=PlayerView(compact)
+        assertEquals(TrackKind.AUDIO,v.sheet)
+        assertEquals(2,v.languages.size)
+        assertNull(PlayerView(compact+PlayerNode(text="Playback Speed")).sheet)
+        assertNull(PlayerView(compact+PlayerNode(text="Delete")).sheet)
+        assertNull(PlayerView(compact.take(3)).sheet)
+        val current=PlayerPlan(requireNotNull(command("Current audio")),true,true)
+        assertEquals(MediaEvidence.UNVERIFIED,(current.advance(v,0) as PlayerEffect.End).evidence)
+        val list=PlayerPlan(requireNotNull(command("What audio tracks are available?")),true,true)
+        assertEquals(MediaEvidence.OPTIONS,(list.advance(v,0) as PlayerEffect.End).evidence)
+    }
+    @Test fun oneLanguageAndTwoUnmarkedSourcesCannotProveSelection(){
+        val v=PlayerView(listOf(PlayerNode(text="Drag handle"),PlayerNode(text="Subtitles"),
+            PlayerNode(click=true),PlayerNode(text="English",parent=2),
+            PlayerNode(click=true),PlayerNode(text="Signs Songs",parent=4),PlayerNode(text="SSA",parent=4),
+            PlayerNode(click=true),PlayerNode(text="English",parent=7),PlayerNode(text="SSA",parent=7)))
+        assertEquals(1,v.languages.size)
+        assertNull(v.activeSource(true))
+        for(text in listOf("English subtitles","Turn subtitles off","French subtitles")){
+            val p=PlayerPlan(requireNotNull(command(text)),true,true)
+            assertEquals(MediaEvidence.UNVERIFIED,(p.advance(v,0) as PlayerEffect.End).evidence)
+        }
+    }
+    @Test fun noPauseProofWhileAudioKeepsPlaying(){
+        val p=PlayerPlan(PlayerCommand(PlayerOp.PAUSE),true,true)
+        p.advance(video(1),0,true)
+        assertEquals(PlayerEffect.Click(6),p.advance(video(2),850,true))
+        p.advance(video(2),1300,true)
+        assertEquals(PlayerEffect.Wait,p.advance(video(2),3100,true))
+        assertEquals(MediaEvidence.PAUSED,(p.advance(video(2),3400,false) as PlayerEffect.End).evidence)
+    }
+    @Test fun listMotionAndMenuReturnRequireNewEvidence(){
+        fun menu(a:String,b:String)=PlayerView(listOf(PlayerNode(text="Drag handle"),PlayerNode(text="Subtitles"),
+            PlayerNode(down=true,up=true),PlayerNode(parent=2,click=true),PlayerNode(parent=3,text=a),
+            PlayerNode(parent=2,click=true),PlayerNode(parent=5,text=b)))
+        val first=menu("English","French")
+        val next=menu("French","Spanish")
+        val down=PlayerPlan(requireNotNull(command("Scroll down")),true,true)
+        assertEquals(PlayerEffect.Scroll(2,true),down.advance(first,0))
+        assertEquals(PlayerEffect.Wait,down.advance(first,500))
+        assertEquals(MediaEvidence.MOVED,(down.advance(next,1000) as PlayerEffect.End).evidence)
+        val back=PlayerPlan(requireNotNull(command("Back to the video")),true,true)
+        assertEquals(PlayerEffect.Back,back.advance(first,0))
+        assertEquals(PlayerEffect.Wait,back.advance(first,500))
+        assertEquals(MediaEvidence.MENU,(back.advance(video(2),800) as PlayerEffect.End).evidence)
+        val list=PlayerPlan(requireNotNull(command("What subtitle languages are available?")),true,true)
+        assertEquals(MediaEvidence.OPTIONS,(list.advance(first,0) as PlayerEffect.End).evidence)
+    }
     @Test fun proofRequiresDirectionAndStableIdentity(){
         val a=listOf("en","ja","it")
         assertTrue(PlayerView.moved(a,listOf("it","ar","fr"),true))

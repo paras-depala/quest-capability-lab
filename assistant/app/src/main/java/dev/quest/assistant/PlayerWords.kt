@@ -75,7 +75,7 @@ internal object PlayerWords {
             "open more options","more options","open player options"->PlayerOp.OPTIONS
             "main menu","go to the main menu","go to stremio s main menu","go to stremio home","open stremio main menu","go to main menu"->PlayerOp.HOME
             "episode list","back to the episode list","show the episode list","go to the episode list"->PlayerOp.EPISODES
-            "close this menu","close menu","close the menu","dismiss menu"->PlayerOp.BACK
+            "close this menu","go back to the video","close menu","close the menu","dismiss menu"->PlayerOp.BACK
             "back to the video","back to video","return to the video","hide controls"->PlayerOp.RETURN
             "scroll up","page up","a page up","scroll up a page"->PlayerOp.UP
             "scroll down","page down","a page down","scroll down a page"->PlayerOp.DOWN
@@ -85,7 +85,7 @@ internal object PlayerWords {
             "move down","move down one"->PlayerOp.NEXT
             "select this","select that","select highlighted"->PlayerOp.PICK
             "turn subtitles back on","turn on subtitles","turn on captions","enable captions","enable subtitles"->return set("subtitles","on")
-            "turn off subtitles","turn off captions","disable captions","disable subtitles","no subtitles"->return set("subtitles","off")
+            "turn off subtitles","turn off the subtitles","turn the subtitles off","turn off captions","disable captions","disable subtitles","no subtitles"->return set("subtitles","off")
             "turn them back on","turn them on"->return PlayerCommand(PlayerOp.SET,track=TrackSpec("on"))
             else->null
         }
