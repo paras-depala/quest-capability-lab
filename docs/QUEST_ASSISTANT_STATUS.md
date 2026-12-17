@@ -2,6 +2,12 @@
 
 Updated 2026-12-17. Latest installed candidate **v0.12.93 (115)** at `57673b8`. The completion contract in this directory defines acceptance criteria.
 
+## Rosie speech speed, v0.12.94 (116), 2026-12-17
+
+**Candidate.** Target 190 words per minute with the same offline speaker. The original continuous 12-word reference measured 168.24 WPM. The app previously divided it into three playback clips. Hear Rosie now keeps the calibration phrase together and logs its completed frame count. The selected model speed applies to the window, room and background service. Ordinary quick-start and streaming behavior remain in place.
+
+**Next step.** Verify the signed build on the idle headset using Hear Rosie. Keep the microphone off and compare the output duration to the fixed reference.
+
 ## Immersive decoder timing, v0.12.93 (115), 2026-12-17
 
 **INSTALLED, synthetic room checks verified.** The new decoder checks its own [allowed CPU set](https://github.com/aosp-mirror/platform_bionic/blob/main/libc/include/sched.h#L217) each pass. It uses two workers on a two- or three-CPU set, one on a single CPU and the original four on larger or unknown sets. No device affinity, clock or power setting is changed. The synthetic job separately measures worker count, UI wait and fallback. The room can silently prepare an opening during streaming. Playback still requires a fresh reply claim with an exact text match. Offline replay 180/180, host tests 112/112 including the final service connection report, local Kotlin tests 353/353. The Android build includes native compile-time checks for the worker limits.

@@ -12,6 +12,16 @@ class NarrationTest {
         assertFalse(Narration.requested("What is a story?"))
     }
 
+    @Test fun speedReferencePlaysAsOneClipWithoutDelayingNormalOpenings(){
+        val preview=RosieEnglish.PREVIEW
+        assertEquals(12,preview.split(" ").size)
+        assertEquals(preview,Narration.quickParts(preview).single())
+        val reply="The next episode is ready. Would you like to play it now?"
+        val clips=Narration.quickParts(reply).toList()
+        assertEquals(Narration.opening(reply),clips.first())
+        assertEquals(reply,clips.joinToString(" "))
+    }
+
     @Test fun firstSentenceBeforeCompletionAndNoDuplicateTail(){
         val feed=Narration()
         val intro="The moon was missing."

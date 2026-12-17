@@ -8,7 +8,9 @@ import kotlin.math.sqrt
 internal object RosieEnglish {
     const val PREVIEW = "Hey, you. Good to have you back. What should we watch tonight?"
     const val RATE = 24000
-    const val SPEED = 0.97f
+    // Calibrated with the pinned speaker and the 12-word preview after pcm().
+    // The model's duration prediction is nonlinear. 1.188 gives about 190 WPM.
+    const val SPEED = 1.188f
     private val vowels = mapOf(
         "aa" to "ɑː", "ae" to "æ", "ah" to "ʌ", "ao" to "ɔː", "aw" to "aʊ",
         "ax" to "ə", "ay" to "aɪ", "eh" to "ɛ", "er" to "ɜː", "ey" to "eɪ",

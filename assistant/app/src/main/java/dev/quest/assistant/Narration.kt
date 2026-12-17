@@ -33,7 +33,10 @@ internal class Narration {
             return if(n>0)RosieEnglish.parts(text.take(n)).singleOrNull() else null
         }
 
-        fun quickParts(text:String):Sequence<String> = Narration().apply{update(text,true)}.parts{true}
+        fun quickParts(text:String):Sequence<String> =
+            // Keep the speed reference in one take, without pauses at the quick-start cuts.
+            if (text == RosieEnglish.PREVIEW) sequenceOf(text)
+            else Narration().apply{update(text,true)}.parts{true}
     }
 
     @Volatile private var snapshot=""

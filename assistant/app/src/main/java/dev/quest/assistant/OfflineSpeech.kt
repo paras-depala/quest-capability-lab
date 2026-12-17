@@ -283,7 +283,12 @@ internal class OfflineSpeech(context: Context) {
                         error("Audio output failed")
                     }
                     playing = output.submit<Boolean> {
-                        try { play(samples,id,RosieEnglish.RATE) } finally { samples.fill(0) }
+                        try {
+                            val completed = play(samples,id,RosieEnglish.RATE)
+                            if (completed && narration == null && message == RosieEnglish.PREVIEW)
+                                android.util.Log.i("QuestRosie","preview_frames="+samples.size)
+                            completed
+                        } finally { samples.fill(0) }
                     }
                     if (!started) android.util.Log.i("QuestRosie","ready_ms="+(SystemClock.elapsedRealtime()-began))
                     started = true
