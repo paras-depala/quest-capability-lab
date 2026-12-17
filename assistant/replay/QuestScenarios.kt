@@ -12,6 +12,11 @@ internal fun questScenarios() {
     )
     check(routes.size == QuestCommand.Open.entries.size)
     val phrases = routes.zip(QuestCommand.Open.entries).toMap<String, QuestCommand>() + mapOf(
+        "Open sounds settings" to QuestCommand.Open.SOUND,
+        "Switch from Wi-Fi to sound" to QuestCommand.Open.SOUND,
+        "Take me to the audio controls" to QuestCommand.Open.SOUND,
+        "Where can I adjust the volume?" to QuestCommand.Open.SOUND,
+        "Turn it back up" to QuestCommand.Volume(LevelChange.Adjust(null, true)),
         "Battery level" to QuestCommand.Info.BATTERY,
         "Is it charging" to QuestCommand.Info.CHARGING,
         "How much space is left" to QuestCommand.Info.STORAGE,
@@ -50,11 +55,49 @@ internal fun questScenarios() {
             check(QuestCommand.parse(ContinuousVoice.clean(phrase)) == expected)
         }
         check(!ContinuousVoice.accept(v, true, false, phrase, true))
-        if (!QuestControl.readOnly(expected)) {
-            val weak = v.copy(confidence = .55f)
-            check(!ContinuousVoice.accept(weak, true, false, "", true))
+        for (score in listOf(0f, .49f, .55f, .79f)) {
+            val weak = v.copy(confidence = score, noSpeech = .35f)
+            check(QuestControl.spoken(weak, media = true) == expected)
+            check(VoiceTurnRouter.route(weak, false, false, true, media = true) == VoiceTurn.Prompt(phrase))
+            check(ContinuousVoice.accept(weak, true, false, "", true))
+            check(!ContinuousVoice.accept(weak, true, false, phrase, true))
+            check(!ContinuousVoice.accept(weak.copy(noSpeech = .36f), true, false, "", true))
+            check(ContinuousVoice.briefAllowed(weak, false, true))
+            check(ContinuousVoice.retryMode(weak, true, 32000, true, true, true) == null)
             check(ContinuousVoice.localPlayer(weak) == null)
         }
+        check(effects.isEmpty())
+    }
+    scenario("Wi-Fi followed by sound during the reply and an indirect navigation request") {
+        val sound = QuietTranscript("Open sounds settings", .05f, .08f)
+        check(ContinuousVoice.accept(sound, true, false, "Requested Wi-Fi settings."))
+        check(QuestControl.spoken(sound, true) == QuestCommand.Open.SOUND)
+        val phrase = "Can you get me to wherever I can tweak how loud my headset is?"
+        val indirect = QuietTranscript(phrase, .57f, .1f)
+        check(QuestControl.spoken(indirect) == null && !indirect.usableForControl())
+        check(QuestSettingsTool.pages(phrase) == listOf("sound"))
+        check(VoiceTurnRouter.route(indirect, false, false, true) == VoiceTurn.Prompt(phrase))
+        check(ContinuousVoice.accept(indirect, true, false, "Requested Wi-Fi settings."))
+        check(!ContinuousVoice.accept(indirect, true, false, phrase))
+        check(!ContinuousVoice.accept(indirect.copy(confidence=.49f), false, false, ""))
+        check(MediaConversation.parse(phrase) == null && QuietDecoder.retain(indirect, 48000, false, false, true))
+        check(effects.isEmpty())
+    }
+    scenario("headset command brief barge and continuous low score skip fallback") {
+        val clip = ShortArray(32000)
+        val heard = QuietTranscript("Unmute", .1f, .12f)
+        for (barge in listOf(false, true)) {
+            QuietNative.reset(heard, QuietTranscript("Status", .98f, .02f), null)
+            val answer = QuietDecoder.decode(clip, false, false, true, { false },
+                { v, n -> QuietDecoder.retain(v, n, false, true, barge, media = true) })
+            check(answer == heard && QuietNative.calls == listOf("fast"))
+            check(ContinuousVoice.retryMode(answer, true, clip.size, false, true, true) == null)
+            check(QuestControl.spoken(answer, true) == QuestCommand.Volume(LevelChange.Mute(false)))
+            check(QuietDecoder.finishPreview(clip, heard, { true }, null) { error("cancelled") } == null)
+        }
+        QuietNative.reset(heard, QuietTranscript("Stop", .95f, .1f), null)
+        check(QuietDecoder.interrupt(clip) { false }?.text == "Stop")
+        check(QuietNative.calls == listOf("fast", "short"))
         check(effects.isEmpty())
     }
 }

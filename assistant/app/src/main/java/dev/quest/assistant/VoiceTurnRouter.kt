@@ -19,22 +19,30 @@ internal object VoiceTurnRouter {
         return tokens.zipWithNext().count{(a,b)->" $a $b " in spoken}*4 >= (tokens.size-1)*3
     }
 
-    fun route(value:QuietTranscript?,modal:Boolean,busy:Boolean,conversation:Boolean,interruptOnly:Boolean=false):VoiceTurn {
+    fun route(value:QuietTranscript?,modal:Boolean,busy:Boolean,conversation:Boolean,
+              interruptOnly:Boolean=false,media:Boolean=false):VoiceTurn {
         AbortWords.recognized(value)?.let{return VoiceTurn.Control(it)}
         if(interruptOnly||busy)return VoiceTurn.Ignored("Listening only for Stop or Abort while the assistant is working or speaking.")
         if(value==null)return VoiceTurn.Ignored("No clear speech recognized.")
         if(AbortWords.command(value.text)!=null)return VoiceTurn.Ignored("Stop command unclear; please repeat.")
         val text=value.text.trim()
+        // The panel reparses this exact text before any conversation fallback.
+        // Keep a failed headset request out of every other command path.
+        if(!modal&&QuestCommand.parse(text)!=null){
+            return if(QuestControl.spoken(value,media)!=null)VoiceTurn.Prompt(text)
+                else VoiceTurn.Ignored("Too little speech detected.")
+        }
         if(!value.usableForPrompt())return VoiceTurn.Ignored(
             if(value.noSpeech>.70f)"Too little speech detected. Wait for Listening, then speak."
             else "I couldn't make out the words. Please try again.")
         val key=VoiceUiWords.key(text)
         // Approval words outside a pending approval do not become prompts.
         if(ApprovalWords.decisionPhrase(text)||key in setOf("approve","deny","approved","denied"))return VoiceTurn.Ignored("No approval is pending.")
-        // Device changes must never enter the conversation fallback with a lower confidence gate.
-        if(!modal&&QuestCommand.parse(text)!=null){
-            return if(value.usableForControl())VoiceTurn.Prompt(text)
-                else VoiceTurn.Ignored("Headset command unclear.")
+        // An indirect navigation request may need the settings-only model tool.
+        // It cannot grant conversational speech the local command exception.
+        if(!modal&&QuestSettingsTool.pages(text).isNotEmpty()){
+            return if(QuestControl.settingsPrompt(value,media))VoiceTurn.Prompt(text)
+                else VoiceTurn.Ignored("I couldn’t tell which page you wanted.")
         }
         val control=VoiceUiWords.natural(text,modal)
         if(control!=null){

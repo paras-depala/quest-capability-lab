@@ -27,6 +27,10 @@ internal class HeadsetActions(private val activity:Activity,private val ownDialo
         if(DeviceTools.isAppTool(action)&&appScope==null)return ActionResult("unavailable","Installed-app permission was not granted for this native request.")
         return try{
             when(action.name){
+                QuestSettingsTool.NAME->{
+                    val page=requireNotNull(QuestSettingsTool.target(action.value))
+                    ActionResult("unconfirmed",QuestShortcuts.open(activity,page))
+                }
                 "get_status"->{
                     val battery=(activity.getSystemService(android.content.Context.BATTERY_SERVICE) as? BatteryManager)
                         ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf{it in 0..100}

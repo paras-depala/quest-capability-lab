@@ -17,8 +17,10 @@ internal object DeviceTools {
     private val args=mapOf("get_status" to "", "show_message" to "message", "select_avatar" to "avatar",
         "open_website" to "site", "stop_avatar_motion" to "", "find_installed_apps" to "query",
         "launch_installed_app" to "package", "open_app_settings" to "package", "force_stop_app" to "package")
-    fun isAppTool(action:DeviceAction)=action.name in setOf(EpisodeTool.NAME,MovieTool.NAME,YouTubeTool.NAME,"find_installed_apps","launch_installed_app","open_app_settings","force_stop_app")
+    fun isAppTool(action:DeviceAction)=action.name in setOf(EpisodeTool.NAME,MovieTool.NAME,YouTubeTool.NAME,QuestSettingsTool.NAME,"find_installed_apps","launch_installed_app","open_app_settings","force_stop_app")
     fun valid(action:DeviceAction):Boolean=when(action.name){
+        QuestSettingsTool.NAME->QuestSettingsTool.target(action.value)!=null&&action.episode==null&&
+            action.year==null&&action.creator==null&&!action.exactTitle
         YouTubeTool.NAME->action.episode==null&&action.year==null&&YouTubeTool.valid(action.value,action.creator)
         MovieTool.NAME->action.episode==null&&MovieTool.validYear(action.year)&&EpisodeTool.validTitle(action.value)
         EpisodeTool.NAME->action.year==null&&EpisodeTool.validTitle(action.value)&&action.episode?.let{it.season in 1..9999&&it.episode in 1..9999}==true
@@ -36,6 +38,7 @@ internal object DeviceTools {
         DeviceAction(name,value).takeIf{it.name in setOf("show_message","select_avatar","open_website")&&valid(it)}
 
     fun describe(action:DeviceAction):String=when(action.name){
+        QuestSettingsTool.NAME->"Request the "+action.value+" page in Quest settings? No settings will be changed."
         YouTubeTool.NAME->"Play "+action.value+(action.creator?.let{" by "+it}?:"")+" on YouTube?"
         MovieTool.NAME->"Play the movie "+action.value+(action.year?.let{" ($it)"}?:"")+" in Stremio 2D?"
         EpisodeTool.NAME->"Play "+action.value+" "+action.episode?.label+" in Stremio 2D?"
@@ -50,7 +53,8 @@ internal object DeviceTools {
         "force_stop_app"->"Force-stop the installed app "+action.value+". This may interrupt playback or discard unsaved work. The app may need to be relaunched."
         else->"Unsupported action."
     }
-    fun definitions(includeApps:Boolean=false,includeForceStop:Boolean=false,preauthorized:Boolean=false,background:Boolean=false,mediaChoice:String?=null):JSONArray {
+    fun definitions(includeApps:Boolean=false,includeForceStop:Boolean=false,preauthorized:Boolean=false,background:Boolean=false,
+                    mediaChoice:String?=null,settingsPages:List<String> = emptyList()):JSONArray {
         fun schema(key:String="",values:List<String>?=null):JSONObject {
             val props=JSONObject();val required=JSONArray()
             if(key.isNotEmpty()){
@@ -86,6 +90,10 @@ internal object DeviceTools {
             // No other effect is allowed while resolving a contextual command.
             while(functions.length()>0)functions.remove(0)
             functions.put(tool("current_media","Only for the user's current media instruction. Never for quoted dialogue, questions or negation. The headset binds the current target and arguments.",schema("action",listOf(mediaChoice))))
+        }else if(settingsPages.isNotEmpty()){
+            while(functions.length()>0)functions.remove(0)
+            if(includeApps&&settingsPages.all{QuestSettingsTool.target(it)!=null})
+                functions.put(tool(QuestSettingsTool.NAME,QuestSettingsTool.INSTRUCTIONS,schema("page",settingsPages)))
         }
         return JSONArray().put(JSONObject().put("type","namespace").put("name",NAMESPACE)
             .put("description","Explicitly permitted local Quest Assistant actions. No screen capture, arbitrary input, payments or arbitrary shell access. Force-stop is available only when its explicit tool is present.")
@@ -157,8 +165,19 @@ internal fun interface NativeExecutor {
 internal object NativeAgent {
     const val MAX_ACTIONS=4
     private val validId=Regex("^[A-Za-z0-9_.-]{1,64}$")
+    // Android's JSONObject can silently replace duplicate keys. The only permitted
+    // argument is a plain, lower-case page ID in a single-field JSON object.
+    private val settingsArgument=Regex("""\s*\{\s*"page"\s*:\s*"([a-z]+)"\s*}\s*""")
+    private fun settingsPage(item:JSONObject):String? {
+        val id=item.opt("call_id") as? String?:return null
+        if(!validId.matches(id)||DeviceTools.completedName(item)!=QuestSettingsTool.NAME)return null
+        if(item.has("caller")&&item.optJSONObject("caller")?.opt("type")!="direct")return null
+        val raw=item.opt("arguments") as? String?:return null
+        return if(raw.length>2048)null else settingsArgument.matchEntire(raw)?.groupValues?.get(1)
+    }
     fun run(initial:JSONArray,cancelled:AtomicBoolean,request:(JSONArray)->ModelTurn,
-            executor:NativeExecutor,episodeScope:EpisodeTool.Scope?=null,mediaChoice:String?=null,onStatus:(String)->Unit={}):AgentAnswer {
+            executor:NativeExecutor,episodeScope:EpisodeTool.Scope?=null,mediaChoice:String?=null,
+            settingsPages:List<String> = emptyList(),onStatus:(String)->Unit={}):AgentAnswer {
         val input=JSONArray(initial.toString())
         val usedIds=mutableSetOf<String>()
         val audit=mutableListOf<String>()
@@ -197,6 +216,19 @@ internal object NativeAgent {
                         MediaConversation.proposal(prompt.optString("content"))?.first!=mediaChoice)
                         return result("I couldn't confirm that media command. Which action did you want?")
                     return AgentAnswer("",false,mediaChoice=mediaChoice)
+                }
+                // This tool is absent from the general parser. Only the current user turn
+                // may name its destination, and the local receipt ends the entire request.
+                if(settingsPages.isNotEmpty()){
+                    val user=initial.optJSONObject(initial.length()-1)
+                    val prompt=user?.opt("content") as? String
+                    val page=calls.singleOrNull()?.let(::settingsPage)
+                    if(round!=0||episodeScope?.clarification!=null||page==null||page !in settingsPages||
+                        prompt==null||user?.optString("role")!="user"||QuestSettingsTool.pages(prompt)!=settingsPages)
+                        return result("Which Quest settings page would you like?")
+                    if(cancelled.get())return result("Stopped by you.")
+                    val actual=executor.execute(DeviceAction(QuestSettingsTool.NAME,page),cancelled)
+                    return AgentAnswer(actual.detail,true)
                 }
                 if(calls.isEmpty())return result(turn.text)
                 if(round>=MAX_ACTIONS)return result("Stopped at the per-request limit of $MAX_ACTIONS device calls. No further action was run.")

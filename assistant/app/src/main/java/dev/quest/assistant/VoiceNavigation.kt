@@ -116,11 +116,12 @@ internal class VoiceNavigation(private val activity:Activity,
             result={value->
                 if(valid()){
                     val echo=talkOver&&value!=null&&AbortWords.recognized(value)==null&&VoiceTurnRouter.echo(value.text,spokenText())
-                    val localStatus=activity is PanelActivity&&nearby&&!stopOnly&&!busy()&&ContinuousVoice.statusRequest(value)
+                    val localStatus=activity is PanelActivity&&nearby&&!stopOnly&&!busy()&&ContinuousVoice.statusRequest(value)&&
+                        value!=null&&QuestCommand.parse(value.text)==null
                     val filtered=nearby&&!localStatus&&value!=null&&AbortWords.recognized(value)==null&&
                         !ContinuousVoice.accept(value,true,AssistantSession.awaitingPlaybackDetail(value.text),"")
                     val route=if(localStatus)VoiceTurn.Control(UiSpeech("local status"))
-                        else VoiceTurnRouter.route(if(echo||filtered)null else value,modal,busy(),canConverse(),stopOnly||playing&&!talkOver)
+                        else VoiceTurnRouter.route(if(echo||filtered)null else value,modal,busy(),canConverse(),stopOnly||playing&&!talkOver,media=nearby||talkOver)
                     val cut=talkOver&&holding&&route !is VoiceTurn.Ignored
                     if(cut)holding=false // Do not restart audio just before cancelling it.
                     halt();nextAt=SystemClock.elapsedRealtime()+180L

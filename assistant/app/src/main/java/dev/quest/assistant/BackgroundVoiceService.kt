@@ -366,7 +366,8 @@ class BackgroundVoiceService : Service() {
                                 stopCapture()
                                 runPlaybackAction(PlaybackControl.RESUME,current,false)
                             }else trace("ignored media=false kind=resume_scope")
-                        }else if(!echo&&(!barge||cut&&value?.usableForControl()==true)){
+                        }else if(!echo&&(!barge||cut&&(value?.usableForControl()==true||
+                            QuestControl.spoken(value,media=true)!=null||QuestControl.settingsPrompt(value,media=true)))){
                             if(barge)stopSpeech()
                             acceptTurn(value,approval,interruptOnly)
                         }else trace(if(echo)"ignored kind=echo" else "ignored kind=barge_gate")
@@ -459,7 +460,8 @@ class BackgroundVoiceService : Service() {
             }
         } else if (pendingApproval == null && approval == null) {
             val busy=session.busy||speaking||interruptOnly
-            val command=window.accept(value,now,busy)
+            val headset=value!=null&&QuestCommand.parse(value.text)!=null
+            val command=if(headset)null else window.accept(value,now,busy)
             if(command!=null){
                 trace("command="+command.name)
                 handle(command)
@@ -469,7 +471,12 @@ class BackgroundVoiceService : Service() {
                 val rejection=ContinuousVoice.rejection(value,nearby,follow,if(now<echoUntil)lastSpoken else "",
                         session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")
                 if(rejection==null){
-                    route(ContinuousVoice.clean(value.text),value.usableForControl())
+                    val local=QuestControl.spoken(value,nearby)
+                    if(local!=null){
+                        ContinuousChecks.stop()
+                        trace("headset_command kind="+(if(local is QuestCommand.Open)local.name else local.javaClass.simpleName))
+                        session.runQuestCommand(local,scope=::canListen)
+                    }else if(!headset)route(ContinuousVoice.clean(value.text),value.usableForControl())
                 }else trace("ignored media="+nearby+" kind="+ContinuousVoice.kind(value)+" reason="+rejection.name)
             }
         }
@@ -478,15 +485,12 @@ class BackgroundVoiceService : Service() {
     private fun route(text:String,confident:Boolean,synthetic:Boolean=false){
         if(text.isBlank()||!canListen()||session.busy)return
         if(!synthetic)ContinuousChecks.stop()
-        QuestCommand.parse(text)?.let{command->
-            if(!synthetic&&confident&&pendingApproval==null){
-                trace("headset_command")
-                session.runQuestCommand(command,this,scope=::canListen)
-            }
-            return
-        }
-        val step=session.playerAnswer(text)?:MediaConversation.parse(text)
-        val request=session.movieChoice(text)?:MediaRules.parse(text)
+        // The typed local path above owns headset commands. Synthetic media
+        // jobs and conversational fallback may never promote one.
+        if(QuestCommand.parse(text)!=null)return
+        val settings=QuestSettingsTool.pages(text).isNotEmpty()
+        val step=if(settings)null else session.playerAnswer(text)?:MediaConversation.parse(text)
+        val request=if(settings)null else session.movieChoice(text)?:MediaRules.parse(text)
         if(synthetic&&step is MediaConversation.Resize)return
         if(step!=null||request!=null){
             if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Say that again?");return}
@@ -500,7 +504,7 @@ class BackgroundVoiceService : Service() {
         if(SubmissionPolicy.requiresApproval(session.policy,false)){
             speak("Open the panel to approve sending a chat request.");return
         }
-        val executor=if(confident&&session.mediaPreauthorized)BackgroundActions(this,text,::canListen) else null
+        val executor=if((confident||settings)&&session.mediaPreauthorized)BackgroundActions(this,text,::canListen) else null
         trace("chat tools="+(executor!=null))
         if(!session.send(text,executor,spokenRequest=true))speak("Check the chat connection.")
     }

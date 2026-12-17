@@ -18,6 +18,8 @@ SETTINGS = "com.oculus.panelapp.settings/com.oculus.panelapp.settings.SettingsAc
 FILES = "com.oculus.systemutilities/.FileManagerActivity"
 SOUND_PAGE = "com.android.settings/.Settings$SoundSettingsActivity"
 SPA = "com.android.settings/com.android.settings.spa.SpaActivity"
+WIFI = ('node index="0\nbounds="[0,0][1280,800]"\n'
+        'node index="0\ntext="Wi-Fi"\nbounds="[370,41][1240,69]"\n')
 SOUND = """- STREAM_MUSIC:
    Muted: false
    Min: 0
@@ -49,6 +51,8 @@ class Simulated(routes.Routes):
         self.is_system = True
         self.filtered = ""
         self.after_type = self.after_send = lambda: None
+        self.markers = self.headings = 0
+        self.after_heading = self.after_marker = lambda: None
 
     def _read_panel_nodes(self):
         if self.component != ASSISTANT:
@@ -68,7 +72,20 @@ class Simulated(routes.Routes):
             raise AssertionError("Unexpected device operation")
         cmd = args[1:]
         if cmd[0].startswith("uiautomator dump --windows") and self.component in (SETTINGS, FILES, SPA):
-            return self.filtered
+            if self.commands == ["/check-wifi-sound"] and cmd != (routes.label_filter("settings"),):
+                raise AssertionError("Unexpected filter")
+            self.headings += 1
+            filtered = self.filtered
+            self.after_heading()
+            return filtered
+        if cmd == ("run-as", device.ASSISTANT, "touch", "cache/quest-wifi-sound.ready"):
+            if self.commands != ["/check-wifi-sound"] or self.markers or self.component != SETTINGS:
+                raise AssertionError("Unsafe marker")
+            self.markers += 1
+            self.status = "Requested sound settings."
+            self.component = SOUND_PAGE
+            self.after_marker()
+            return ""
         if cmd == ("dumpsys", "package", device.ASSISTANT):
             return "  versionName=0.12.86\n"
         if cmd == ("pm", "path", device.ASSISTANT):
@@ -106,7 +123,8 @@ class Simulated(routes.Routes):
             self.after_type()
         elif cmd[3:] == ("tap", "15", "5"):
             self.commands.append(self.draft)
-            self.status = dict(routes.ROUTES.values())[self.draft]
+            self.status = ("Requested Wi-Fi settings." if self.draft == "/check-wifi-sound"
+                           else dict(routes.ROUTES.values())[self.draft])
             if self.draft != "Bring Rosie back":
                 self.component = self.destination
             self.draft = ""
@@ -253,6 +271,87 @@ class RouteTests(unittest.TestCase):
                          self.report["routes"]["settings"])
         for name in ("private", "abcdef", SHELL, "Requested", "Open Quest"):
             self.assertNotIn(name, repr(self.report))
+
+    def test_wifi_sound_single_composer_request_and_verified_background_handoff(self):
+        self.q.destination, self.q.filtered = SETTINGS, WIFI
+        self.check(wifi_sound=True)
+        self.assertEqual(["/check-wifi-sound"], self.q.commands)
+        self.assertEqual((2, 2, 1, 1), (self.q.candidates, self.q.headings, self.q.markers, self.q.launches))
+        self.assertEqual("VERIFIED", self.report["result"])
+        row = self.report["routes"]["wifi-sound"]
+        for key in ("sent", "wifi_verified", "marker_sent", "sound_verified", "accepted", "verified"):
+            self.assertTrue(row[key])
+        for value in ("private", "abcdef", SOUND_PAGE, SETTINGS, "Requested", "/check-", "cache/", "bounds"):
+            self.assertNotIn(value, repr(self.report))
+
+    def test_wifi_sound_never_part_of_a_group_and_blocks_stale_final_reply(self):
+        for selection in ({"route": "wifi"}, {"group": "all"}):
+            with self.assertRaisesRegex(routes.Blocked, "multiple-selections"):
+                self.check(wifi_sound=True, **selection)
+        self.assertNotIn("wifi-sound", routes.selection(None, "all", True))
+        self.q.status = "Requested sound settings."
+        with self.assertRaisesRegex(routes.Blocked, "stale-receipt"):
+            self.check(wifi_sound=True)
+        self.assertEqual([], self.q.commands)
+        self.assertEqual(0, self.q.markers)
+
+    def test_wifi_sound_no_marker_on_missing_wrong_or_changed_wifi_evidence(self):
+        for component, filtered in [(SHELL, ""), (OTHER, ""), (SOUND_PAGE, ""), (SETTINGS, ""),
+                                    (SETTINGS, WIFI.replace("Wi-Fi", "Bluetooth")),
+                                    (SETTINGS, WIFI.replace("[370,41][1240,69]", "[78,253][117,272]")),
+                                    (SETTINGS, WIFI * 2)]:
+            self.q = Simulated()
+            self.q.destination, self.q.filtered = component, filtered
+            with self.assertRaises(routes.Blocked):
+                self.check(wifi_sound=True)
+            self.assertEqual((0, 0), (self.q.markers, self.q.launches))
+        for field, value in [("key", "abcd"), ("filtered", ""), ("digest", "b" * 64),
+                             ("active_media", True), ("active_mic", True), ("user", 1),
+                             ("sent_at", -100), ("is_system", False)]:
+            with self.subTest(field=field):
+                self.q = Simulated()
+                self.q.destination, self.q.filtered = SETTINGS, WIFI
+                self.q.after_heading = lambda: setattr(self.q, field, value)
+                with self.assertRaises(routes.Blocked):
+                    self.check(wifi_sound=True)
+                self.assertEqual((0, 0), (self.q.markers, self.q.launches))
+
+    def test_wifi_sound_one_marker_no_restore_for_wrong_or_unstable_sound_activity(self):
+        for component in (SETTINGS, SHELL, OTHER, SPA, ASSISTANT):
+            self.q = Simulated()
+            self.q.destination, self.q.filtered = SETTINGS, WIFI
+            self.q.after_marker = lambda: setattr(self.q, "component", component)
+            with self.assertRaisesRegex(routes.Blocked, "sound-unconfirmed|sound-focus"):
+                self.check(wifi_sound=True)
+            self.assertEqual((1, 0), (self.q.markers, self.q.launches))
+            self.assertFalse(self.report["routes"]["wifi-sound"]["verified"])
+        for change_at in (2, 3):
+            self.q = Simulated()
+            self.q.destination, self.q.filtered = SETTINGS, WIFI
+            focus = self.q.focus
+            count = 0
+            def changing():
+                nonlocal count
+                if self.q.markers:
+                    count += 1
+                    if count == change_at:
+                        self.q.component = SHELL
+                return focus()
+            self.q.focus = changing
+            with self.assertRaisesRegex(routes.Blocked, "sound-changed|destination-focus"):
+                self.check(wifi_sound=True)
+            self.assertEqual((1, 0), (self.q.markers, self.q.launches))
+
+    def test_wifi_sound_observed_activity_cannot_replace_the_fresh_reply(self):
+        self.q.destination, self.q.filtered = SETTINGS, WIFI
+        self.q.after_marker = lambda: setattr(self.q, "status", "Requested Wi-Fi settings.")
+        with self.assertRaisesRegex(routes.Blocked, "reply-unconfirmed"):
+            self.check(wifi_sound=True)
+        row = self.report["routes"]["wifi-sound"]
+        self.assertTrue(row["sound_verified"])
+        self.assertFalse(row["accepted"])
+        self.assertFalse(row["verified"])
+        self.assertEqual((1, 1), (self.q.markers, self.q.launches))
 
     def test_already_visible_is_verified(self):
         self.check(route="assistant")

@@ -81,7 +81,8 @@ internal object ContinuousVoice {
         if(value.confidence !in 0f..1f||value.noSpeech !in 0f..1f)return Rejection.METRICS
         if(stremio&&localPlayer(value)!=null)
             return if(previous.isNotEmpty()&&VoiceTurnRouter.echo(value.text,previous))Rejection.ECHO else null
-        if(!value.usableForPrompt())return Rejection.SCORE
+        val headset=QuestCommand.parse(value.text)!=null
+        if(!headset&&!value.usableForPrompt())return Rejection.SCORE
         val words=MediaRules.normalized(value.text)
         if(words.isEmpty())return Rejection.EMPTY
         if(words.length>500)return Rejection.LENGTH
@@ -90,8 +91,9 @@ internal object ContinuousVoice {
         if(ApprovalWords.decisionPhrase(value.text))return Rejection.DECISION
         if(AbortWords.command(value.text)!=null)return Rejection.ABORT
         if(previous.isNotEmpty()&&VoiceTurnRouter.echo(value.text,previous))return Rejection.ECHO
-        if(QuestCommand.parse(value.text)!=null)
-            return if(value.usableForControl()&&(!media||value.noSpeech<=.35f))null else Rejection.SCORE
+        if(headset)return if(QuestControl.spoken(value,media)!=null)null else Rejection.SCORE
+        if(QuestSettingsTool.pages(value.text).isNotEmpty())
+            return if(QuestControl.settingsPrompt(value,media))null else Rejection.SCORE
         if(MediaConversation.searchOnly(value.text))return null
         if(media){
             if(!value.usableForControl()||value.noSpeech>.35f)return Rejection.SCORE
@@ -130,6 +132,7 @@ internal object ContinuousVoice {
         if(second!=null&&second.usableForControl()&&second.noSpeech<=.35f&&statusRequest(second))second else first
 
     fun briefAllowed(v:QuietTranscript?,paused:Boolean,stremio:Boolean=false):Boolean {
+        if(QuestControl.spoken(v,media=true)!=null)return true
         if(stremio&&v!=null&&v.noSpeech in 0f..0.35f&&v.confidence in .45f..1f){
             // A menu can pause playback before a verified paused target exists.
             // Keep the same short commands at either recognition score.
@@ -187,6 +190,9 @@ internal object ContinuousVoice {
         return localScope(armed,current,clarification)&&MediaConversation.parse(clean(v.text))==wanted
     }
     fun retryMode(first:QuietTranscript?,stremio:Boolean,samples:Int,paused:Boolean,brief:Boolean,statusBudget:Boolean):Retry?{
+        // Neither a local request nor an unsafe rendition of one should be
+        // reinterpreted as a status check, resume, search or player selection.
+        if(first!=null&&(QuestCommand.parse(first.text)!=null||QuestSettingsTool.pages(first.text).isNotEmpty()))return null
         if(stremio&&samples<=64_000){
             if(localPlayer(first)!=null||clearPicker(first))return null
             trackRetry(first)?.let{return it.takeUnless{brief&&it==Retry.LANGUAGE}}

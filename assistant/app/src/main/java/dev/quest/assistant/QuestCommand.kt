@@ -22,7 +22,7 @@ internal sealed interface QuestCommand {
 
     companion object {
         private val spaces = Regex(" +")
-        private val lead = Regex("""^(?:(?:hey |ok |okay )?(?:rosie|(?:quest )?assistant)[,:]? )?(?:please )?(?:(?:can|could|would|will) you )?(?:please )?""")
+        private val lead = Regex("""^(?:(?:hey |ok |okay )?(?:rosie|(?:quest )?assistant)[,:]? )?(?:please,? )?(?:(?:can|could|would|will) you,? )?(?:please,? )?""")
         private val separator = Regex("""(?:, *|; *| (?:and(?: then)?|then|or) )""")
         private val readings = listOf(
             Info.BATTERY to Regex("""(?:(?:what's|what is|check|show|tell me) )?(?:(?:the|my|your) )?(?:(?:quest|headset) )?battery(?: level| percentage| status)?|how much (?:battery(?: life)?|charge)(?: (?:is (?:there )?|do i have |have i got |is (?:there )?on (?:my|the) quest )?left| do i have| have i got)?|what (?:percent|percentage|level) is (?:my |the )?battery(?: at)?"""),
@@ -33,12 +33,45 @@ internal sealed interface QuestCommand {
             Info.AUDIO to Regex("""where(?:'s| is) (?:the |my )?(?:audio|sound)(?: (?:going|playing|coming from))?|(?:what's|what is|check|show) (?:my |the )?(?:audio|sound) (?:output|route)|are (?:my |the )?(?:headphones|earbuds|earphones) connected|(?:am i|are we) using (?:bluetooth|headphones|the speakers)"""),
             Info.SUMMARY to Regex("""(?:what's |what is |show |check |give me )?(?:my |the )?(?:quest|headset|device|system) status|how(?:'s| is) (?:my |the )?(?:quest|headset) doing""")
         )
-        private val launch = Regex("""(?:open|bring up|show(?: me)?|go to|take me to|launch|pull up|switch to|return to|go back to) (?:the |my )?(.+)""")
+        private val launch = Regex("""(?:open(?: up)?|bring up|show(?: me)?|go (?:back )?to|get me (?:back )?to|take me (?:back )?to|launch|pull up|switch (?:back )?to|return to|(?:can|could|may) i (?:get to|access|see|open)) (.+)""")
+        private val requestPage = Regex("""(?:i(?:'d like| would like| need| want)(?: to (?:open|see|change|adjust|access|manage|go to))?|where (?:is|are)|where's) (.+)""")
+        private val locateControl = Regex("""(?:where (?:can|do) i|show me where (?:i can|to)|take me where i can) (?:adjust|change|control|manage) (.+)""")
+        private val transition = Regex("""(?:(?:switch|move|go) from (.+?) to|get me out of (.+?) and (?:in)?to) (.+)""")
+        private val article = Regex("""^(?:the|my) """)
+        private const val PAGE = "(?:settings?|controls?|options?|preferences?)(?: page| screen| menu)?"
+        private val namedPage = Regex("""(.+) $PAGE|$PAGE for (.+)""")
+        private val nonLevel = Regex("""(?:$PAGE|tracks?|languages?)(?: .+)?""")
         private val radio = Regex("""(?:turn|switch) (?:the )?(wifi|bluetooth) (?:on|off)|(?:(?:turn|switch) (?:on|off)|enable|disable) (?:the )?(wifi|bluetooth)""")
         private val headphones = Regex("""(?:connect(?: to)?|pair(?: with)?) (?:my |the |new |a |some )*(?:bluetooth )?(?:headphones|earphones|earbuds|headset|speaker|airpods)|is (?:the |my )?bluetooth (?:on|off|enabled|connected)""")
         private val recenter = Regex("""re-?cent(?:er|re)(?: (?:my |the )?(?:view|orientation|viewpoint|headset|quest|position))?|reset (?:my |the )?(?:view|orientation|viewpoint|position)""")
         private val passthrough = Regex("""(?:(?:turn|switch) (?:on |off )?|enable |disable |toggle |start |exit )?(?:the )?pass ?through(?: mode)?(?: on| off)?""")
         private val power = Regex("""(?:restart|reboot|shut ?down|power off|turn off) (?:the |my )?(?:headset|quest|device|quest 3)|(?:turn|power) (?:my |the )?(?:headset|quest|device) off""")
+
+        // Bare names are only unambiguous inside a request to locate a control or
+        // move between two settings pages. "Open audio" still belongs to the player.
+        private fun settingsPage(place: String, allowBare: Boolean = false): Open? {
+            val name = place.replaceFirst(article, "")
+            val page = namedPage.matchEntire(name)
+            val topic = when {
+                page != null -> (page.groupValues[1].ifEmpty { page.groupValues[2] }).replaceFirst(article, "")
+                allowBare -> name
+                else -> return null
+            }
+            return when (topic) {
+                "quick", "system", "headset", "quest", "quest quick", "device" -> Open.SETTINGS
+                "wifi", "network", "internet" -> Open.WIFI
+                "bluetooth" -> Open.BLUETOOTH
+                "display", "brightness", "screen", "display and brightness" -> Open.DISPLAY
+                "audio", "sound", "sounds", "volume", "media volume" -> Open.SOUND
+                "storage" -> Open.STORAGE
+                "accessibility" -> Open.ACCESSIBILITY
+                "battery", "power" -> Open.BATTERY
+                "app", "apps", "application", "applications" -> Open.APPS
+                "notification", "notifications" -> Open.NOTIFICATIONS
+                "hand tracking", "hands" -> Open.HANDS
+                else -> null
+            }
+        }
 
         private fun destination(words: String): Open? {
             radio.matchEntire(words)?.groupValues?.let {
@@ -46,20 +79,27 @@ internal sealed interface QuestCommand {
             }
             if (headphones.matches(words)) return Open.BLUETOOTH
             if (words == "bring rosie back" || words == "bring back rosie") return Open.ASSISTANT
-            val place = launch.matchEntire(words)?.groupValues?.get(1) ?: return null
+            transition.matchEntire(words)?.groupValues?.let {
+                if (settingsPage(it[1].ifEmpty { it[2] }, allowBare = true) == null) return null
+                return settingsPage(it[3], allowBare = true)
+            }
+            locateControl.matchEntire(words)?.let { return settingsPage(it.groupValues[1], allowBare = true) }
+            val target = launch.matchEntire(words)?.groupValues?.get(1)
+                ?: return settingsPage(requestPage.matchEntire(words)?.groupValues?.get(1) ?: words)
+            if (" from " in target) {
+                if (settingsPage(target.substringAfter(" from "), allowBare = true) == null) return null
+                return settingsPage(target.substringBefore(" from "))
+            }
+            settingsPage(target)?.let { return it }
+            val place = target.replaceFirst(article, "")
             return when (place) {
-                "quick settings", "system settings", "headset settings", "quest settings",
-                "quest quick settings", "device settings", "settings on my quest" -> Open.SETTINGS
-                "wifi", "wifi settings", "network settings", "internet settings" -> Open.WIFI
-                "bluetooth", "bluetooth settings", "bluetooth pairing" -> Open.BLUETOOTH
-                "display settings", "brightness settings", "screen settings", "display and brightness" -> Open.DISPLAY
-                "audio settings", "sound settings", "volume settings" -> Open.SOUND
-                "storage", "storage settings" -> Open.STORAGE
-                "accessibility", "accessibility settings" -> Open.ACCESSIBILITY
-                "battery settings", "power settings" -> Open.BATTERY
-                "app settings", "apps settings", "application settings", "applications settings" -> Open.APPS
-                "notification settings", "notifications settings" -> Open.NOTIFICATIONS
-                "hand tracking", "hand tracking settings", "hands settings" -> Open.HANDS
+                "settings on my quest" -> Open.SETTINGS
+                "wifi" -> Open.WIFI
+                "bluetooth", "bluetooth pairing" -> Open.BLUETOOTH
+                "display and brightness" -> Open.DISPLAY
+                "storage" -> Open.STORAGE
+                "accessibility" -> Open.ACCESSIBILITY
+                "hand tracking" -> Open.HANDS
                 "files", "files app", "file manager" -> Open.FILES
                 "downloads", "download folder", "downloads folder" -> Open.DOWNLOADS
                 "media files", "media folder" -> Open.MEDIA
@@ -77,7 +117,7 @@ internal sealed interface QuestCommand {
         private val toggleSound = Regex("""(?:turn|switch) (?:(?:the |my )?(?:audio|sound|speakers|volume) (on|off)|(on|off) (?:the |my )?(?:audio|sound|speakers|volume))""")
         private val setLevel = Regex("""(?:set|change|put|turn) ($LEVEL)(?: (?:to|at))?(?: (.+))?""")
         private val adjustLevel = Regex("""(increase|raise|lower|decrease|reduce|boost) ($LEVEL|(?:the )?audio)""")
-        private val adjustDirection = Regex("""(?:turn |put )?($LEVEL|(?:the )?audio|it) (up|down)|(?:turn|put) (up|down) ($LEVEL|(?:the )?audio)""")
+        private val adjustDirection = Regex("""(?:turn |put )?($LEVEL|(?:the |my )?audio|it) (?:back )?(up|down)|(?:turn|put) (?:back )?(up|down) ($LEVEL|(?:the |my )?audio)""")
         private val adjustStyle = Regex("""make (it|$LEVEL|(?:the |my )?(?:screen|display)) (louder|quieter|softer|brighter|dimmer|darker)""")
         private val dim = Regex("""(dim|brighten)(?: (?:the |my )?(?:screen|display|headset))?""")
         private val amount = Regex(""" (by|to) (.+)$""")
@@ -148,6 +188,7 @@ internal sealed interface QuestCommand {
                 }
             }
             setLevel.matchEntire(words)?.groupValues?.let {
+                if (nonLevel.matches(it[2])) return null
                 val n = number(it[2]) ?: return Help.LEVEL
                 return level("brightness" in it[1], LevelChange.Set(n))
             }

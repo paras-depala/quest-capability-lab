@@ -79,8 +79,10 @@ internal object QuietDecoder {
         return nativePass(clip,0,true,false,cancelled)?.takeIf{!cancelled()&&AbortWords.recognized(it)!=null}
     }
 
-    fun retain(value:QuietTranscript?,samples:Int,paused:Boolean,stremio:Boolean,barge:Boolean):Boolean {
+    fun retain(value:QuietTranscript?,samples:Int,paused:Boolean,stremio:Boolean,barge:Boolean,
+               media:Boolean=false):Boolean {
         if(stremio&&AbortWords.recognized(value)!=null)return true
+        if(QuestControl.spoken(value,media||barge)!=null||QuestControl.settingsPrompt(value,media||barge))return true
         if(barge)return stremio&&samples in 32_000..64_000&&ContinuousVoice.localPlayer(value)!=null
         return ContinuousVoice.retainPreview(value,paused,stremio,samples)
     }

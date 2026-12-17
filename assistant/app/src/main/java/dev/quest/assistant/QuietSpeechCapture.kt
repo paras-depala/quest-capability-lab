@@ -112,8 +112,15 @@ internal class QuietSpeechCapture(private val context:Context,
     /** Capture stays live while the current clip is decoded. Only two pending clips may
      * exist and a change of owner or operation invalidates the whole capture. */
     private val shortPreview=stremioPicker&&(continuous||onHold!=null)
-    private val acceptEarly:((QuietTranscript?,Int)->Boolean)?=if(continuous||shortPreview)
-        ({v,n->QuietDecoder.retain(v,n,pausedPlayer,stremioPicker,!continuous)}) else null
+    private val ordinary=!interruptOnly&&!approval&&!backgroundCommands&&practiceInput==null&&levelTest==null
+    private val acceptEarly:((QuietTranscript?,Int)->Boolean)?=when{
+        !ordinary->null
+        continuous||shortPreview->({v,n->QuietDecoder.retain(v,n,pausedPlayer,stremioPicker,!continuous,mediaNearby)})
+        // Panel and other barge-in captures do not inherit continuous media
+        // recovery. A scoped settings question must still meet the prompt threshold.
+        else->({v,_->QuestControl.spoken(v,mediaNearby||onHold!=null)!=null||
+            QuestControl.settingsPrompt(v,mediaNearby||onHold!=null)})
+    }
 
     private fun firstPass(clip:ShortArray,early:QuietDecoder.Preview,stale:()->Boolean,
                           fallback:()->Unit):QuietTranscript? {
@@ -207,7 +214,6 @@ internal class QuietSpeechCapture(private val context:Context,
         if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             postFailure("Microphone permission has not been granted.");return
         }
-        val ordinary=!interruptOnly&&!approval&&!backgroundCommands&&practiceInput==null
         val speechGate=onSpeech?.let{SpeechMuteGate()}
         fun signal(value:Boolean?){
             if(value!=null&&onSpeech!=null)ui.post{if(!cancelled.get())onSpeech.invoke(value)}
@@ -411,7 +417,7 @@ internal class QuietSpeechCapture(private val context:Context,
             }else if(preview.pending())preview.await() else {
                 decodeStart=android.os.SystemClock.elapsedRealtime()
                 QuietDecoder.decode(pcm?:return,approval||interruptOnly||backgroundCommands,
-                    approval&&!interruptOnly,ordinary,cancelled::get){retry=true}
+                    approval&&!interruptOnly,ordinary,cancelled::get,acceptEarly){retry=true}
             }
             if(cancelled.get())return
             val end=android.os.SystemClock.elapsedRealtime()

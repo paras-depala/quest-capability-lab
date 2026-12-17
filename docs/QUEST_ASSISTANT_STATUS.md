@@ -2,6 +2,14 @@
 
 Updated 2026-12-17. Latest installed candidate **v0.12.87 (109)** at `44f9b01`. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Voice routing and Wi-Fi to Sound on v0.12.88, 2026-12-17
+
+**Wearer test on v0.12.87.** Android opened Wi-Fi and the background microphone stayed active. Four turns were dropped by the recognition score gate. No Android Sound or Notifications launch was observed after Wi-Fi. The wearer saw a correct transcription rejected. These events do not identify which words were in each turn. Voice Mode ended. No raw speech or chat was retained as diagnostic evidence.
+
+**Candidate in testing.** Complete local Quest commands now use the same decision in the panel, background and first decode, including low scores. Speech presence, Stop, echo, approvals, access and active-session checks remain. Flexible settings and volume wording use the local parser. Indirect settings navigation can offer one fixed system page to the existing ChatGPT plan. Only the current prompt is supplied. The local receipt describes a launch request. No additional permissions, dependencies, billing or changes to the 45% Stremio control rule.
+
+**Offline evidence.** Replay 176/176, host tests 95/95, local Kotlin checks for headset commands, settings and current-turn tool validation. Next run the signed build, verify the installed digest and run `route-checks --wifi-sound --reserve 5`. The fixed debug check sends a typed request and requires independent Wi-Fi heading evidence before the background Sound request. Keep the microphone off. Live wearer speech after the change remains unverified.
+
 ## Quest controls verification on v0.12.87, 2026-12-17
 
 **v0.12.87 (109) installed.** [CI run 50145062962](https://github.com/paras-depala/quest-capability-lab/actions/runs/50145062962) for `44f9b01a562bb66944a9e2d89cc0c1d5161d7169` passed 325 Android unit tests with 0 lint errors and 133 warnings. Reports `17157934196`, APK `17157729518`. Verified the signing certificate, previous APK and the new in-place installation. Installed SHA-256 `d6f261922cf18a70191219599ebaf590debc11afeec2af5b4233dab5f9eeb3d6` matched. Accessibility was retained. This version changes only the five Android Settings launches to reuse matching activities without clearing history. Host validation now includes a seven-request `revisit` group that records each visit separately.

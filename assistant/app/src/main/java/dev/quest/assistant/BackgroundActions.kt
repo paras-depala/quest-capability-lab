@@ -37,6 +37,12 @@ internal class BackgroundActions(context:Context,private val text:String,private
                 val words=MediaRules.normalized(text)
                 val launch=Regex("""^(?:please )?(?:open|launch|start) (.+)$""").matchEntire(words)?.groupValues?.get(1)
                 val value=when(action.name){
+                    QuestSettingsTool.NAME -> {
+                        val page=QuestSettingsTool.target(action.value)
+                        if(page!=null&&action.value in QuestSettingsTool.pages(text)&&valid())
+                            MediaNavigation.openQuestPage(page)?.let{ActionResult("unconfirmed",it)}?:unavailable
+                        else unavailable
+                    }
                     "find_installed_apps" -> if(launch!=null&&MediaRules.normalized(action.value) in launch)
                         apps.find(action.value,targets) else unavailable
                     "launch_installed_app" -> targets.get(action.value)?.takeIf{launch!=null&&valid()}?.let(apps::launch)?:unavailable

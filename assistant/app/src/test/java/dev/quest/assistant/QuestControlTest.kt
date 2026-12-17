@@ -67,9 +67,64 @@ class QuestControlTest {
             assertTrue(ContinuousVoice.accept(clip,true,false,""))
             assertEquals(VoiceTurn.Prompt(phrase),VoiceTurnRouter.route(clip,false,false,false))
             assertTrue(VoiceTurnRouter.route(clip,false,true,true) is VoiceTurn.Ignored)
-            assertTrue(VoiceTurnRouter.route(clip.copy(confidence=.59f),false,false,true) is VoiceTurn.Ignored)
+            for(score in listOf(0f,.01f,.49f,.59f,.79f,1f)){
+                val weak=clip.copy(confidence=score)
+                assertEquals(QuestCommand.parse(phrase),QuestControl.spoken(weak,true))
+                assertEquals(VoiceTurn.Prompt(phrase),VoiceTurnRouter.route(weak,false,false,true,media=true))
+                assertTrue(ContinuousVoice.accept(weak,true,false,""))
+                assertFalse(ContinuousVoice.accept(weak,true,false,phrase))
+            }
             assertFalse(ContinuousVoice.accept(clip,true,false,phrase))
             assertFalse(ContinuousVoice.accept(clip.copy(noSpeech=.4f),true,false,""))
+        }
+    }
+
+    @Test fun silenceAndInvalidMetricsStillBlockHeadsetRequests(){
+        val quiet=QuietTranscript("Volume down",0f,.45f)
+        val playing=quiet.copy(noSpeech=.35f)
+        assertNotNull(QuestControl.spoken(quiet))
+        assertNull(QuestControl.spoken(quiet,true))
+        assertNotNull(QuestControl.spoken(playing,true))
+        assertTrue(ContinuousVoice.accept(quiet,false,false,""))
+        assertFalse(ContinuousVoice.accept(quiet,true,false,""))
+        assertTrue(VoiceTurnRouter.route(quiet,false,false,true,media=true) is VoiceTurn.Ignored)
+        assertFalse(QuietDecoder.retain(quiet,32000,false,false,true))
+        assertTrue(QuietDecoder.retain(playing,32000,false,false,true))
+        assertFalse(QuietDecoder.retain(quiet,32000,false,false,false,media=true))
+        assertNull(QuestControl.spoken(null))
+        for(bad in listOf(-.01f,1.01f,Float.NaN,Float.NEGATIVE_INFINITY,Float.POSITIVE_INFINITY)){
+            assertNull(QuestControl.spoken(playing.copy(confidence=bad)))
+            assertNull(QuestControl.spoken(playing.copy(noSpeech=bad)))
+        }
+        for(ineligible in listOf(quiet.copy(confidence=.98f,noSpeech=.451f),
+            quiet.copy(confidence=.98f,recoveredTrack=PlayerCommand(PlayerOp.SHOW)))){
+            assertNull(QuestControl.spoken(ineligible))
+            assertFalse(ContinuousVoice.accept(ineligible,false,false,""))
+            assertTrue(VoiceTurnRouter.route(ineligible,false,false,true) is VoiceTurn.Ignored)
+        }
+    }
+
+    @Test fun briefCommandsNeverTurnIntoOtherActionsOrRetries(){
+        val clip=QuietTranscript("Unmute",.1f,.1f)
+        assertFalse(clip.usableForPrompt())
+        assertFalse(clip.usableForControl())
+        assertTrue(ContinuousVoice.briefAllowed(clip,false))
+        assertTrue(ContinuousVoice.briefAllowed(clip,true,true))
+        assertFalse(ContinuousVoice.briefAllowed(clip.copy(noSpeech=.36f),false))
+        assertTrue(VoiceTurnRouter.route(clip,true,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(clip,false,false,true,interruptOnly=true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(clip,false,true,true) is VoiceTurn.Ignored)
+        for(paused in listOf(false,true))for(brief in listOf(false,true)){
+            assertNull(ContinuousVoice.retryMode(clip,true,32000,paused,brief,true))
+            assertNull(ContinuousVoice.retryMode(clip,false,32000,paused,brief,true))
+        }
+        for(phrase in listOf("Approve","Deny","Stop","Stop listening","Mute Rosie","Pause","Open audio tracks",
+            "Search YouTube for volume down","Don't mute the sound","Explain how to mute the sound","What is 2 plus 2")){
+            val other=clip.copy(text=phrase)
+            assertNull(QuestControl.spoken(other))
+            assertTrue(VoiceTurnRouter.route(other,false,false,true) is VoiceTurn.Ignored)
+            assertFalse(ContinuousVoice.accept(other,true,false,""))
+            assertFalse(ContinuousVoice.briefAllowed(other,false,true))
         }
     }
 

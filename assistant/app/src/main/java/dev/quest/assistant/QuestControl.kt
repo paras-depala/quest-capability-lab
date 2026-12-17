@@ -2,6 +2,23 @@ package dev.quest.assistant
 
 /** A change is never inferred from a reply, a navigation result or a model-provided value. */
 internal object QuestControl {
+    // Accept only the entire local grammar. The decoded score is diagnostic
+    // here and never grants access to a prompt, a player action or an approval.
+    fun spoken(value: QuietTranscript?, media: Boolean = false): QuestCommand? {
+        if (value == null || value.recoveredTrack != null || value.confidence !in 0f..1f ||
+            value.noSpeech !in 0f..(if (media) .35f else .45f)) return null
+        val command = QuestCommand.parse(value.text) ?: return null
+        if (AbortWords.command(value.text) != null || ApprovalWords.decisionPhrase(value.text)) return null
+        return command
+    }
+
+    // Ambiguous wording still needs a usable ChatGPT prompt. It can only offer a
+    // single preselected settings page, never any of the general device tools.
+    fun settingsPrompt(value: QuietTranscript?, media: Boolean): Boolean =
+        value != null && value.recoveredTrack == null && value.usableForPrompt() &&
+            value.confidence <= 1f && value.noSpeech in 0f..(if (media) .35f else .45f) &&
+            QuestSettingsTool.pages(value.text).isNotEmpty()
+
     fun readOnly(command: QuestCommand): Boolean = when (command) {
         is QuestCommand.Info, is QuestCommand.Help -> true
         is QuestCommand.Brightness -> command.change == LevelChange.Read

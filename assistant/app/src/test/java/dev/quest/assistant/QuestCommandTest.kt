@@ -59,6 +59,15 @@ class QuestCommandTest {
         expect(Brightness(LevelChange.Set(15, true)), "Brighten my screen to fifteen percent")
     }
 
+    @Test fun backIsRelativeUnlessAnAbsoluteLevelIsGiven() {
+        expect(Volume(LevelChange.Adjust(null, true)), "Turn it back up", "Put the volume back up",
+            "Could you turn my audio back up, please?", "Turn back up the sound")
+        expect(Volume(LevelChange.Adjust(null, false)), "Turn it back down", "Put my volume back down")
+        expect(Volume(LevelChange.Adjust(10, false)), "Turn it back down by ten per cent")
+        expect(Volume(LevelChange.Set(40, true)), "Turn it back up to forty percent")
+        expect(Brightness(LevelChange.Adjust(null, true)), "Turn screen brightness back up")
+    }
+
     @Test fun supportedDestinations() {
         expect(Open.SETTINGS, "Open Quest settings.", "Open quick settings", "Show my headset settings")
         expect(Open.WIFI, "Open Wi-Fi.", "Turn on wifi", "Turn wi fi off", "Disable Wi-Fi")
@@ -76,6 +85,47 @@ class QuestCommandTest {
         expect(Open.DOWNLOADS, "Show my downloads.")
         expect(Open.MEDIA, "Open media files.")
         expect(Open.ASSISTANT, "Bring Rosie back.", "Return to Rosie", "Open Quest Assistant")
+    }
+
+    @Test fun naturalRequestsForSettings() {
+        expect(Open.SOUND, "Open sounds settings", "Take me to the audio controls",
+            "Where can I adjust the volume?", "Can I get to my sound settings please?",
+            "Sounds settings", "Show me where I can change my sound", "Go to audio settings",
+            "Sound setting", "I need to change my audio settings", "Pull up the sound options",
+            "Open settings for sound", "I'd like the sound settings", "I’d like to open my sound settings.",
+            "Rosie, please, open the settings for my audio!", "Where are my volume controls?")
+        expect(Open.WIFI, "Go back to Wi-Fi", "Open my Wi‑Fi options", "Settings for the network")
+        expect(Open.NOTIFICATIONS, "Show notifications settings", "Can I see my notification preferences?")
+        expect(Open.BLUETOOTH, "Where can I manage Bluetooth?", "I'd like the Bluetooth settings")
+        expect(Open.APPS, "Get me to the settings for applications")
+        expect(Open.HANDS, "Where's the hand tracking settings page?")
+        expect(Open.SETTINGS, "Take me back to quick controls")
+        expect(Open.STORAGE, "I'd like to see my storage settings")
+        expect(Open.DISPLAY, "Show me where to adjust my brightness")
+        expect(Open.ACCESSIBILITY, "I want to see the accessibility options")
+        expect(Open.BATTERY, "Show me my power settings")
+    }
+
+    @Test fun moveBetweenTwoKnownSettingsPages() {
+        expect(Open.SOUND, "Open sound settings from Wi-Fi", "Get me out of Wi-Fi and into sound settings",
+            "Switch from Wi-Fi to sound", "Go from my network settings to the audio controls")
+        expect(Open.WIFI, "Switch from sound settings to Wi-Fi")
+        expect(Help.SEPARATE, "Open sounds settings and turn it back up", "Volume down then go to Wi-Fi",
+            "Switch from Wi-Fi to sound and back to Wi-Fi")
+        reject("Switch from English to audio", "Switch from Wi-Fi to Stremio",
+            "Get me out of YouTube and into sound settings", "Open sound settings from a video",
+            "Turn it back up if it gets quiet")
+    }
+
+    @Test fun keepInstructionsQuestionsAndPlayerAudioOutOfSettings() {
+        reject("How do I open sound settings?", "Tell me how to get to the sound settings",
+            "Explain the audio settings", "Do not change my audio settings", "Don't turn it back up",
+            "I don't want the sound settings", "I said 'Open sounds settings'", "‘Turn it back up’",
+            "Search for sound settings", "Look up how to change sound settings", "Open the audio track",
+            "Show me audio tracks", "Where can I change my audio language?", "Switch to audio",
+            "Audio", "Open audio", "I'd like the switches for permissions", "Open approval settings",
+            "Can I get to my settings?", "Open settings for YouTube", "Allow all app permissions",
+            "Change my sound settings to maximum", "I need to change my audio settings to Japanese")
     }
 
     @Test fun explainOnly() {

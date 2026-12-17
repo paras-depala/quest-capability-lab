@@ -201,6 +201,8 @@ class Routes(controls.Controls):
         role, key = self.focus()
         # System pages are return targets only after our matching Send. A shared
         # settings or file manager activity does not prove which tab is selected.
+        if destination is not None and (role, key) != destination:
+            raise Blocked("destination-focus")
         if role == "shell" or (returning and role in SYSTEM_PANELS and (role, key) == destination):
             self.restoring = (role, key)
             try:
@@ -232,9 +234,58 @@ class Routes(controls.Controls):
             raise Blocked("destination-changed")
         return observed_page(role, filtered)
 
+    def wifi_to_sound(self, version, digest, original, report, result):
+        report["stage"] = "wifi-page"
+        wifi = self.focus()
+        if wifi[0] != "settings":
+            raise Blocked("wifi-focus")
+        # Require a stable Wi-Fi content heading twice, not a visible sidebar
+        # item. Recheck the installed build before signalling the armed job.
+        if self.check_page(wifi) != "wifi":
+            raise Blocked("wifi-unconfirmed")
+        self.verify_candidate(version, digest)
+        if self.focus() != wifi or self.check_page(wifi) != "wifi":
+            raise Blocked("wifi-changed")
+        result["wifi_verified"] = True
+        report["stage"] = "wifi-marker"
+        if self.idle_level() != original:
+            raise Blocked("level-changed")
+        if self.focus() != wifi:
+            raise Blocked("wifi-changed")
+        # The app expires after 25 s. Leave a margin and never retry a write.
+        if self.sent_at is None or time.monotonic() - self.sent_at >= 23:
+            raise Blocked("wifi-expired")
+        self.call("shell", "run-as", controls.device.ASSISTANT, "touch", "cache/quest-wifi-sound.ready",
+                  stage="wifi-marker")
+        result["marker_sent"] = True
+        self.sent_at = time.monotonic()
+        report["stage"] = "sound-activity"
+        for _ in range(12):
+            time.sleep(0.4)
+            sound = self.focus()
+            if sound[0] == "sound":
+                break
+            if sound != wifi:
+                raise Blocked("sound-focus")
+        else:
+            raise Blocked("sound-unconfirmed")
+        time.sleep(0.4)
+        if self.idle_level() != original:
+            raise Blocked("level-changed")
+        if self.focus() != sound:
+            raise Blocked("sound-changed")
+        result["sound_verified"] = True
+        report["stage"] = "sound-receipt"
+        result["returned_from_shell"] = self.bind_panel(True, sound)
+        self.require_reply({self.reply})
+        result["accepted"] = True
+        result["verified"] = True
+
     def run_routes(self, version, digest, report, route=None, group=None, include_files=False,
-                   reserve=0, verify_pages=False):
-        names = selection(route, group, include_files)
+                   reserve=0, verify_pages=False, wifi_sound=False):
+        if wifi_sound and (route is not None or group is not None):
+            raise Blocked("multiple-selections")
+        names = ("wifi-sound",) if wifi_sound else selection(route, group, include_files)
         report["routes"] = {}
         visits = {}
         for name in names:
@@ -254,12 +305,15 @@ class Routes(controls.Controls):
             original = self.idle_level()
             self.bind_panel(False)
             report["stage"] = "composer"
-            phrase, self.reply = ROUTES[name]
+            phrase, self.reply = ("/check-wifi-sound", ROUTES["sound"][1]) if wifi_sound else ROUTES[name]
             self.ask(phrase, original)
             result["sent"] = True
             report["stage"] = "observe"
             # Allow the OS to hand off focus. No global Back, system taps or second dispatch.
             time.sleep(0.8)
+            if wifi_sound:
+                self.wifi_to_sound(version, digest, original, report, result)
+                continue
             first = self.focus()
             if self.idle_level() != original:
                 raise Blocked("level-changed")
@@ -302,6 +356,8 @@ def main():
     pick = parser.add_mutually_exclusive_group()
     pick.add_argument("--route", choices=tuple(ROUTES))
     pick.add_argument("--group", choices=tuple(GROUPS))
+    pick.add_argument("--wifi-sound", action="store_true",
+                      help="Verify the fixed Wi-Fi to Sound handoff on a supported debug build.")
     parser.add_argument("--include-files", action="store_true", help="Allow opening Files, Downloads or Media.")
     parser.add_argument("--reserve", type=int, default=0, help="Stop before the next route at this battery percentage.")
     parser.add_argument("--verify-pages", action="store_true",
@@ -316,7 +372,8 @@ def main():
         if not re.fullmatch(r"\d+\.\d+\.\d+", args.version) or not re.fullmatch(r"[a-fA-F0-9]{64}", args.sha256):
             raise Blocked("candidate-identity")
         Routes(args.adb, args.serial).run_routes(args.version, args.sha256, report,
-                                                 args.route, args.group, args.include_files, args.reserve, args.verify_pages)
+                                                 args.route, args.group, args.include_files, args.reserve, args.verify_pages,
+                                                 args.wifi_sound)
     except Blocked as error:
         report["failure_stage"] = str(error)
     except (Exception, KeyboardInterrupt):

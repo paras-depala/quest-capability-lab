@@ -470,10 +470,12 @@ class PanelActivity : Activity() {
         clearVision()
         if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);speech.shutdown()
         if(isFinishing&&!enteringRoom&&!BackgroundVoiceService.panelRemoved())session.endOperationalSession()
+        QuestRouteCheck.stop()
         super.onDestroy()
     }
     override fun onWindowFocusChanged(hasFocus:Boolean){
         super.onWindowFocusChanged(hasFocus)
+        if(hasFocus)QuestRouteCheck.stop()
         if(hasFocus&&::voiceNav.isInitialized){
             voiceNav.claim()
             runPanelAction()
@@ -810,11 +812,21 @@ class PanelActivity : Activity() {
             return
         }
         if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
+        if(text==QuestRouteCheck.REQUEST){
+            if(spokenDraft==null&&foreground&&hasWindowFocus()&&!session.voiceModeActive){
+                composer.setText("")
+                QuestRouteCheck.start(this){
+                    !requireReview&&!bridge.hasPendingApproval()&&submitDialog==null&&!voiceApprovals.isActive()
+                }
+            }
+            return
+        }
         QuestCommand.parse(text)?.let{command->
             requestQuest(command,text,fromComposer=true)
             return
         }
-        val step=session.playerAnswer(text)?:MediaConversation.parse(text)
+        val settings=QuestSettingsTool.pages(text).isNotEmpty()
+        val step=if(settings)null else session.playerAnswer(text)?:MediaConversation.parse(text)
         if(step is MediaConversation.Resize&&(requireReview||!session.mediaPreauthorized)){
             session.report("Window resizing needs session device control and routine actions enabled.")
             return
@@ -829,8 +841,10 @@ class PanelActivity : Activity() {
             }
             return
         }
-        session.movieChoice(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
-        MediaRules.parse(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
+        if(!settings){
+            session.movieChoice(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
+            MediaRules.parse(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
+        }
         if(!session.canChat()){
             session.report("To send, use the setup button above: "+session.connectionStep()+". Your draft is still here.")
             return
