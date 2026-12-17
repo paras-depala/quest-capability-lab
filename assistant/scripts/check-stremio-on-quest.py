@@ -16,6 +16,7 @@ REPORT = "files/stremio-playback-check.json"
 JOBS = ("preflight", "panel-readiness", "session-media-setup", "exact",
         "earliest-unwatched", "next", "next-season", "movie")
 COMPOSER = {"class": "android.widget.EditText", "content-desc": "Message"}
+COMPOSER_HINTS = ("Message the selected avatar", "Message Rosie", "Message Work")
 NUMBER_FIELDS = (
     "episode_season", "episode_number", "maximum_rankable_streams_seen",
     "maximum_watch_episode_rows_seen", "maximum_explicit_watch_states_seen", "watch_scrolls_attempted",
@@ -247,7 +248,8 @@ class Quest:
         if self.permissions_visible(nodes):
             raise Blocked("session-permissions-required")
         field = self.control(nodes, **COMPOSER)
-        if field.get("text") not in ("", "Message the selected avatar"):
+        text = field.get("text")
+        if text != "" and (text not in COMPOSER_HINTS or field.get("showing-hint") == "false"):
             raise Blocked("composer-has-draft")
         self.control(nodes, text="Send", clickable="true")
         return field
@@ -268,11 +270,20 @@ class Quest:
     def configure_media_session(self):
         self.launch_panel()
         def setup_screen(nodes):
-            if not self.permissions_visible(nodes):
-                self.ready_composer(nodes)
-            return nodes
+            if self.permissions_visible(nodes):
+                return nodes, False
+            # New panels expose the session state directly. Starting Rosie
+            # would activate the microphone, outside this media-only job.
+            ready = any(node.get("content-desc") == "Media actions ready" for node in nodes)
+            if not ready and any("Start Rosie" in (node.get("text"), node.get("content-desc"))
+                                 for node in nodes):
+                raise Blocked("session-media-actions-not-enabled")
+            self.ready_composer(nodes)
+            return nodes, ready
 
-        nodes = self.wait_for_panel(setup_screen)
+        nodes, ready = self.wait_for_panel(setup_screen)
+        if ready:
+            return
         if not self.permissions_visible(nodes):
             self.tap_control(self.control(nodes, text="Permissions", clickable="true"))
 

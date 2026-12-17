@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <instrumentation android:name="dev.quest.assistant.SpeechMuteCheck"
         android:targetPackage="dev.quest.assistant" android:label="Idle media mute check" />
+    <instrumentation android:name="dev.quest.assistant.PanelLayoutCheck"
+        android:targetPackage="dev.quest.assistant" android:label="Rosie panel layout check" />
 </manifest>

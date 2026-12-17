@@ -176,6 +176,79 @@ class StremioDeviceReportTest(unittest.TestCase):
             with self.assertRaisesRegex(check.Blocked, "assistant-hierarchy"):
                 quest.panel_nodes()
 
+    @staticmethod
+    def composer(text):
+        row = ET.Element("node", {"enabled": "true", "content-desc": "Media actions ready"})
+        field = ET.SubElement(row, "node", {**check.COMPOSER, "enabled": "true", "text": text})
+        send = ET.SubElement(row, "node", {"enabled": "true", "clickable": "true", "text": "Send"})
+        return row, field, send
+
+    def test_media_ready_panel_needs_no_taps(self):
+        quest = check.Quest("adb", "quest")
+        start = ET.Element("node", {"enabled": "true", "clickable": "true", "text": "Start Rosie"})
+        for hint in ("", "Message Rosie", "Message Work"):
+            row, field, send = self.composer(hint)
+            nodes = [start, row, field, send]
+            with self.subTest(hint=hint), mock.patch.object(quest, "launch_panel"), \
+                    mock.patch.object(quest, "panel_nodes", return_value=nodes), \
+                    mock.patch.object(quest, "tap_control") as tap:
+                self.assertIs(field, quest.ready_composer(nodes))
+                quest.configure_media_session()
+                tap.assert_not_called()
+
+    @mock.patch.object(check.time, "sleep")
+    def test_missing_media_marker_never_starts_voice_or_opens_permissions(self, _sleep):
+        quest = check.Quest("adb", "quest")
+        legacy = ET.Element("node", {"enabled": "true", "clickable": "true", "text": "Permissions"})
+        for key in ("text", "content-desc"):
+            start = ET.Element("node", {"enabled": "true", "clickable": "true", key: "Start Rosie"})
+            row, field, send = self.composer("Message Rosie")
+            row.set("content-desc", "")
+            nodes = [start, legacy, row, field, send]
+            with self.subTest(key=key), mock.patch.object(quest, "launch_panel"), \
+                    mock.patch.object(quest, "panel_nodes", return_value=nodes), \
+                    mock.patch.object(quest, "tap_control") as tap:
+                with self.assertRaisesRegex(check.Blocked, "session-media-actions-not-enabled"):
+                    quest.configure_media_session()
+                tap.assert_not_called()
+
+    @mock.patch.object(check.time, "sleep")
+    def test_ready_marker_still_requires_empty_composer_and_send(self, _sleep):
+        quest = check.Quest("adb", "quest")
+        row, field, send = self.composer("private draft")
+        with mock.patch.object(quest, "launch_panel"), \
+                mock.patch.object(quest, "panel_nodes", return_value=[row, field, send]), \
+                mock.patch.object(quest, "tap_control") as tap:
+            with self.assertRaisesRegex(check.Blocked, "composer-has-draft"):
+                quest.configure_media_session()
+            field.set("text", "Message Work")
+            field.set("showing-hint", "false")
+            with self.assertRaisesRegex(check.Blocked, "composer-has-draft"):
+                quest.configure_media_session()
+            field.set("text", "")
+            send.set("enabled", "false")
+            with self.assertRaisesRegex(check.Blocked, "assistant-control-not-unique"):
+                quest.configure_media_session()
+            tap.assert_not_called()
+
+    def test_legacy_panel_still_uses_permissions_dialog(self):
+        quest = check.Quest("adb", "quest")
+        _, field, send = self.composer("Message the selected avatar")
+        button = {"enabled": "true", "clickable": "true"}
+        permissions = ET.Element("node", {**button, "text": "Permissions"})
+        panel = [permissions, field, send]
+        title = ET.Element("node", {"resource-id": "android:id/alertTitle", "text": "Permissions"})
+        submit = ET.Element("node", {**button, "resource-id": "android:id/button1", "text": "Continue"})
+        checkboxes = [ET.Element("node", {**button, "class": "android.widget.CheckBox",
+                                         "content-desc": label, "checked": "true"})
+                      for label in ("Native tools", "Installed apps")]
+        dialog = [title, *checkboxes, submit]
+        with mock.patch.object(quest, "launch_panel"), \
+                mock.patch.object(quest, "panel_nodes", side_effect=[panel] + [dialog] * 5 + [panel]), \
+                mock.patch.object(quest, "tap_control") as tap:
+            quest.configure_media_session()
+            self.assertEqual(tap.call_args_list, [mock.call(permissions), mock.call(submit)])
+
     def test_named_approval_rejects_another_episode_in_the_same_dialog(self):
         quest = check.Quest("adb", "quest")
         expected = "Play Example season 1 episode 1 in Stremio?"

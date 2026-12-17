@@ -2,6 +2,14 @@
 
 Updated 2026-12-17. Latest installed candidate **v0.12.81 (103)** at `279711a`. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Conversation panel and session defaults, 2026-12-17
+
+Candidate **v0.12.82 (104)** pending signed build and headset verification. The user has opted out of hands-on tests. Do not enable the microphone, start a session or ask for interaction. Run the named `rosie-panel` layout check only when Assistant is idle. It renders a detached panel with synthetic state at three sizes, never the actual chat.
+
+The home screen opens directly to the conversation. Typed requests get ordinary device, app and media tools by default. **Start Rosie** enables local voice, background listening, room and restricted app control for the session. ChatGPT usage, Android permissions, separate device pairing, screen capture and remote approvals stay independent. Stop listening turns off the microphone. Menu → End session revokes the expanded session. Custom access can restrict this session. Account changes clear expanded grants. The + button opens vision, room, voice preview and export. Menu holds account, model, voice setup, diagnostics and browser links. No runtime dependency changes, voice model changes or additional billing.
+
+Local checks passed 133/133 synthetic Stremio cases and 44 Python tests, including current and legacy composer discovery. Host checks must never click Start Rosie. The device needs a matching signed APK, layout report, and a launch check for the new panel and idle microphone. Live speech remains outside this test.
+
 ## Playback mute, echo handling and shorter speech recovery, 2026-12-17
 
 **Testing boundary.** The wearer will explicitly volunteer before doing any more testing. Do not request headset interaction. Use unattended synthetic and mock checks. Do not enable the microphone or grant OS permissions. Keep the existing voice, plan integration and 45% local control threshold.

@@ -46,9 +46,11 @@ class PanelActivity : Activity() {
     private var replyTicket=0L
     private var replyInPlayback=0L
     private lateinit var shellControl:PrivilegedAppControl
-    private lateinit var shellButton:Button
-    private lateinit var visionButton:Button
-    private lateinit var mediaButton:Button
+    private lateinit var home:RosiePanel
+    private var bridgeStatus="Off"
+    private var hadDeviceControl=false
+    private var pendingPanelAction:(()->Unit)?=null
+    private var requireReview=false
     private var visionTicket=-1L
     private var visionDialog:AlertDialog?=null
     private val visionRequestCode=71
@@ -56,20 +58,12 @@ class PanelActivity : Activity() {
     private var shellDialog:AlertDialog?=null
     private var submitDialog:AlertDialog?=null
     private var enteringRoom=false
-    private lateinit var nativeButton:Button
-    private lateinit var bridgeButton:Button
-    private lateinit var accountLine:TextView
-    private lateinit var statusLine:TextView
-    private lateinit var voiceLine:TextView
     private var voiceState="Off"
     private var voiceMeter=""
     private var voiceDetail=""
     private var pendingBackgroundVoice=false
     private var voicePermissionPromptOpen=false
-    private lateinit var titleLine:TextView
     private lateinit var messages:LinearLayout
-    private lateinit var connectionButton:Button
-    private var sidebar:LinearLayout?=null
     private var navDialog:AlertDialog?=null
     private var navList:LinearLayout?=null
     private var navSearch=""
@@ -79,12 +73,6 @@ class PanelActivity : Activity() {
     private var lastSubmittedPrompt=""
     private lateinit var scroll:ScrollView
     private lateinit var composer:EditText
-    private lateinit var sendButton:Button
-    private lateinit var stopButton:Button
-    private lateinit var talkButton:Button
-    private lateinit var chatButton:Button
-    private lateinit var workButton:Button
-    private lateinit var force:CheckBox
     private var voicePractice:PracticeSession?=null
     private val speech by lazy { OfflineSpeech(this) }
     private var foreground=false
@@ -97,13 +85,10 @@ class PanelActivity : Activity() {
     private var pendingAcceptanceResults=false
     private val watcher:()->Unit={render()}
 
-    private val bg=Color.rgb(24,24,24)
-    private val surface=Color.rgb(43,43,43)
-    private val soft=Color.rgb(183,183,183)
-    private val blue=Color.rgb(45,100,160)
-    private val orange=Color.rgb(156,80,28)
-    private val side=Color.rgb(17,17,17)
-    private val accent=Color.rgb(234,234,234)
+    private val surface=Color.rgb(40,40,64)
+    private val soft=Color.rgb(196,195,219)
+    private val side=Color.rgb(21,21,38)
+    private val accent=Color.rgb(195,182,255)
     private fun dp(value:Int)=(value*resources.displayMetrics.density).toInt()
     private fun shape(color:Int,radius:Int=12)=GradientDrawable().apply{setColor(color);cornerRadius=dp(radius).toFloat()}
     private fun label(value:String,size:Float=15f,color:Int=Color.WHITE)=TextView(this).apply{
@@ -130,19 +115,99 @@ class PanelActivity : Activity() {
         setPadding(dp(12),dp(6),dp(8),dp(6))
         maxLines=2
     }
+    private fun details(){
+        val model=session.models.firstOrNull{it.id==session.selectedModel}?.title.orEmpty()
+        val audio=VoiceIndicator.line(session.voiceModeActive,voiceState,voiceMeter,
+            BackgroundVoiceService.enabled(),BackgroundVoiceService.panelDetail())
+        val detail=listOf(session.activeTitle(),listOf(model,session.effort).filter{it.isNotBlank()}.joinToString(" · "),
+            session.status,session.connectionError,audio,voiceDetail,
+            "Start Rosie enables hands-free requests without a wake word, even in other apps. Nearby speech can trigger actions. Rosie mutes headset media while you speak over supported players. Say Stop listening to turn off the mic.",
+            "Speech recognition runs locally. Your requests and recent context can go to ChatGPT. Room access and app control last for this session. Closing an app can discard unsaved work.")
+            .filter{it.isNotBlank()}.distinct().joinToString("\n\n")
+        owned(AlertDialog.Builder(this).setTitle("Session details").setMessage(detail).setNegativeButton("Close",null).create())
+    }
+    private fun previewVoice(){
+        if(!session.busy&&voicePractice==null&&!voiceApprovals.isActive()){
+            voiceNav.suspendAudio()
+            speak(RosieEnglish.PREVIEW,explicit=true)
+        }
+    }
+    private fun endSession(){
+        pendingBackgroundVoice=false
+        stopEverything()
+        shellControl.disconnect()
+        voiceDetail="";voiceState="Off";voiceMeter="";requireReview=false
+        session.endRosieSession()
+    }
+    private fun panelMenu(tools:Boolean=false){
+        val content=column()
+        val dialog=AlertDialog.Builder(this).setTitle(if(tools)"Tools" else "Menu")
+            .setView(ScrollView(this).apply{addView(content)}).setNegativeButton("Close",null).create()
+        fun section(name:String){
+            content.addView(label(name,14f,accent).apply{setPadding(dp(8),dp(14),0,dp(8))})
+        }
+        fun item(name:String,icon:RosieIcon,enabled:Boolean=true,action:()->Unit){
+            val b=navButton(name){
+                // A calibration, export or approval must start from the focused panel.
+                pendingPanelAction=action
+                dialog.dismiss()
+                home.post{runPanelAction()}
+            }
+            b.isEnabled=enabled;b.alpha=if(enabled)1f else .50f
+            b.backgroundTintList=null
+            b.background=android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x38ffffff),shape(surface,14),null)
+            b.compoundDrawablePadding=dp(12)
+            b.setCompoundDrawablesWithIntrinsicBounds(RosieGlyph(icon,accent,dp(21)),null,null,null)
+            content.addView(b,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(4)})
+        }
+        if(tools){
+            val vision=when{
+                VisionCapture.frame()!=null -> "Review image"
+                VisionCapture.capturing() -> "Cancel capture"
+                else -> "Vision"
+            }
+            item(vision,RosieIcon.EYE,!session.busy){openVision()}
+            item("Enter room",RosieIcon.ROOM,!session.busy){enterRoom()}
+            item("Hear Rosie",RosieIcon.WAVE,!session.busy){previewVoice()}
+            section("Latest reply")
+            item("Save reply",RosieIcon.EXPORT,session.lastReply.isNotBlank()){saveAnswer()}
+            item("Save reply to Downloads",RosieIcon.EXPORT,session.lastReply.isNotBlank()){saveToDownloads()}
+            content.addView(CheckBox(this).apply{
+                text="Ask before sending";isChecked=requireReview;isEnabled=!session.busy
+                setOnCheckedChangeListener{_,value->requireReview=value;render()}
+            })
+        }else{
+            item("Account and model",RosieIcon.ACCOUNT){accounts()}
+            item("Avatar settings",RosieIcon.GEAR,!session.busy){settings()}
+            item("Voice setup",RosieIcon.MIC,!session.busy){calibrateVoice()}
+            item("Mic test",RosieIcon.WAVE,!session.busy){calibrateVoice(levels=true)}
+            item("Session details",RosieIcon.CHAT){details()}
+            if(session.roomAllowed||session.shellToolsAllowed||session.voiceModeActive||session.customAccess)
+                item("End session",RosieIcon.STOP){endSession()}
+            section("Connections")
+            item("Media navigation",RosieIcon.PLAY,!session.busy){showMediaSetup()}
+            item("Device control",RosieIcon.GEAR,!session.busy){showShellControl()}
+            item("Quest bridge · "+bridgeStatus,RosieIcon.WAVE){bridge.showSetup()}
+            item("Custom access",RosieIcon.MENU,!session.busy){sessionSettings()}
+            item(HeadsetAcceptance.TITLE,RosieIcon.CHECK){showAcceptance()}
+            section("ChatGPT in browser")
+            item("Open ChatGPT ↗",RosieIcon.CHAT){official()}
+            item("GPTs ↗",RosieIcon.STARS){openBrowser(Uri.parse("https://chatgpt.com/gpts"))}
+            item("Images ↗",RosieIcon.EYE){openBrowser(Uri.parse("https://chatgpt.com/images"))}
+            item("Codex ↗",RosieIcon.WORK){openBrowser(Uri.parse("https://chatgpt.com/codex"))}
+        }
+        owned(dialog)
+    }
+    private fun runPanelAction(){
+        if(!foreground||isFinishing||!hasWindowFocus())return
+        val task=pendingPanelAction ?: return
+        pendingPanelAction=null
+        task()
+    }
     private fun buildNavigation():LinearLayout{
         val layout=column().apply{setBackgroundColor(side);setPadding(dp(10),dp(10),dp(10),dp(10))}
-        layout.addView(label("QUEST ASSISTANT",13f,soft).apply{typeface=Typeface.DEFAULT_BOLD})
-        layout.addView(navButton("+  New local chat"){session.newConversation();navDialog?.dismiss()})
-        layout.addView(navButton("Open official ChatGPT ↗"){official()})
-        layout.addView(navButton(HeadsetAcceptance.TITLE){navDialog?.dismiss();showAcceptance()})
-        layout.addView(label("CHATGPT ACCOUNT  ·  BROWSER",11f,soft))
-        layout.addView(navButton("Projects, recents, maps & sites ↗"){official()})
-        layout.addView(navButton("GPTs ↗"){openBrowser(Uri.parse("https://chatgpt.com/gpts"))})
-        layout.addView(navButton("Images ↗"){openBrowser(Uri.parse("https://chatgpt.com/images"))})
-        layout.addView(navButton("Codex ↗"){openBrowser(Uri.parse("https://chatgpt.com/codex"))})
-        layout.addView(label("Official features open in the system browser. They are not synced to local avatar chats.",11f,soft))
-        layout.addView(label("LOCAL RECENTS",12f,soft).apply{typeface=Typeface.DEFAULT_BOLD})
+        layout.addView(navButton("+  New chat"){session.newConversation();navDialog?.dismiss()})
         val search=EditText(this).apply{
             contentDescription="Search chats";hint="Search local chats";setSingleLine(true);textSize=14f;setTextColor(Color.WHITE);setHintTextColor(soft)
             setBackground(shape(surface));setPadding(dp(10),dp(6),dp(10),dp(6))
@@ -158,9 +223,9 @@ class PanelActivity : Activity() {
         return layout
     }
     private fun navigationDialog(){
-        if(sidebar!=null)return
+        if(navDialog?.isShowing==true)return
         val panel=buildNavigation()
-        val d=AlertDialog.Builder(this).setTitle("Navigation").setView(ScrollView(this).apply{addView(panel)})
+        val d=AlertDialog.Builder(this).setTitle("Chat history").setView(ScrollView(this).apply{addView(panel)})
             .setNegativeButton("Close",null).create()
         navDialog=d
         d.setOnDismissListener{navDialog=null;navList=null;navSearch="";renderedNav=""}
@@ -197,7 +262,7 @@ class PanelActivity : Activity() {
             }
             b.isEnabled=!session.busy
             b.setOnLongClickListener{conversationMenu(item.id,item.title);true}
-            if(item.id==session.activeThreadId())b.backgroundTintList=android.content.res.ColorStateList.valueOf(Color.rgb(61,61,61))
+            if(item.id==session.activeThreadId())b.backgroundTintList=android.content.res.ColorStateList.valueOf(Color.rgb(71,62,120))
             list.addView(b)
         }
         list.addView(label("Long press a local chat to rename or delete.",11f,soft))
@@ -220,9 +285,12 @@ class PanelActivity : Activity() {
         if(shared==0)messages.removeAllViews()
         else if(messages.childCount>shared)messages.removeViews(shared,messages.childCount-shared)
         if(data.isEmpty()){
-            messages.addView(label("How can I help?",28f).apply{gravity=Gravity.CENTER;setPadding(dp(12),dp(65),dp(12),dp(12));typeface=Typeface.DEFAULT_BOLD})
-            messages.addView(label("Start a local avatar conversation, or open official ChatGPT for your account history and tools.",15f,soft).apply{gravity=Gravity.CENTER})
-        }else for(index in shared until data.size){
+            home.empty()
+            scroll.post{scroll.scrollTo(0,0)}
+            return
+        }
+        messages.gravity=Gravity.TOP
+        for(index in shared until data.size){
             val message=data[index]
             val user=message.role=="user"
             val container=LinearLayout(this).apply{
@@ -230,12 +298,13 @@ class PanelActivity : Activity() {
                 gravity=if(user)Gravity.END else Gravity.START
                 setPadding(dp(8),dp(8),dp(8),dp(8))
             }
-            container.addView(label(message.name,12f,soft).apply{typeface=Typeface.DEFAULT_BOLD})
+            val speaker=if(!user&&message.name=="Chat")"Rosie" else message.name
+            container.addView(label(speaker,14f,if(user)soft else accent).apply{typeface=Typeface.DEFAULT_BOLD})
             val bubble=label(message.content,17f).apply{
                 setTextIsSelectable(true)
                 setPadding(dp(14),dp(10),dp(14),dp(10))
                 setLineSpacing(dp(3).toFloat(),1f)
-                if(user)background=shape(surface,18)
+                if(user)background=shape(Color.rgb(60,54,101),20)
             }
             val bubbleWidth=if(user)ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
             container.addView(bubble,LinearLayout.LayoutParams(bubbleWidth,-2))
@@ -246,26 +315,9 @@ class PanelActivity : Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState);session.init(this);observedReply=session.replySerial
         if(intent.action==SHOW_ACCEPTANCE_RESULTS)pendingAcceptanceResults=HeadsetAcceptance.consumeResultsDisplay()
-        val shell=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBackgroundColor(bg)}
-        if(resources.configuration.screenWidthDp>=720){
-            val nav=buildNavigation();sidebar=nav
-            shell.addView(ScrollView(this).apply{setBackgroundColor(side);addView(nav)},LinearLayout.LayoutParams(dp(232),-1))
-        }
-        val root=column().apply{setBackgroundColor(bg);setPadding(dp(18),dp(10),dp(18),dp(10))}
-        shell.addView(root,LinearLayout.LayoutParams(0,-1,1f))
-        val top=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
-        if(sidebar==null)top.addView(action("Menu"){navigationDialog()})
-        titleLine=label("Quest Assistant",21f).apply{typeface=Typeface.DEFAULT_BOLD;maxLines=2}
-        top.addView(titleLine,LinearLayout.LayoutParams(0,-2,1f))
-        top.addView(action("Room"){enterRoom()})
-        top.addView(action("Settings"){settings()})
-        top.addView(action("Permissions"){if(!session.busy)sessionSettings(false)})
-        root.addView(top)
-        val accountRow=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
-        accountLine=label("",13f,soft);accountRow.addView(accountLine,LinearLayout.LayoutParams(0,-2,1f))
-        connectionButton=action("Connect account"){accounts()}.apply{contentDescription="Account"}
-        accountRow.addView(connectionButton)
-        root.addView(accountRow)
+        session.ensurePanelDefaults()
+        home=RosiePanel(this)
+        scroll=home.scroll;messages=home.messages;composer=home.composer
         voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},
             {voicePractice!=null||(::voiceApprovals.isInitialized&&voiceApprovals.isActive())},
             {message->voiceDetail=message;updateVoiceLine()},::handleVoiceCommand,
@@ -286,47 +338,21 @@ class PanelActivity : Activity() {
         shellControl=PrivilegedAppControl(this,{foreground&&session.shellToolsAllowed},{message->session.report(message);refreshShellStatus()})
         headsetActions=HeadsetActions(this){voiceNav.register(it)}
         localActions=LocalActionController(this,headsetActions,voiceApprovals,shellControl)
-        bridgeButton=action("Quest bridge: Off"){bridge.showSetup()}.apply{contentDescription="Quest bridge"}
-        bridge=QuestBridge(this,{status->bridgeButton.text="Quest bridge: "+status},headsetActions,voiceApprovals,
+        bridge=QuestBridge(this,{status->bridgeStatus=status},headsetActions,voiceApprovals,
             {!session.busy&&submitDialog==null&&sessionDialog?.isShowing!=true&&!replySpeaking},{voiceNav.register(it)})
-        nativeButton=action("Native AI tools: Off"){if(!session.busy)sessionSettings(false)}.apply{contentDescription="Native tools"}
-        row(root,nativeButton,bridgeButton)
-        shellButton=action("Device control: Connect"){showShellControl()}.apply{contentDescription="Device control"}
-        visionButton=action("Vision: capture"){openVision()}.apply{contentDescription="Vision"}
-        mediaButton=action("Media navigation"){showMediaSetup()}.apply{contentDescription="Media navigation"}
-        val checksButton=action("Checks"){showAcceptance()}.apply{contentDescription=HeadsetAcceptance.TITLE}
-        row(root,shellButton,visionButton,mediaButton,checksButton)
-        chatButton=action("Chat avatar"){session.selectMode("Chat")}
-        workButton=action("Work specialist"){session.selectMode("Work")}
-        row(root,chatButton,workButton,action("Official ChatGPT ↗"){official()})
-        statusLine=label("",13f,soft);root.addView(statusLine)
-        voiceLine=label("Voice Mode: Off",13f,soft).apply{maxLines=4};root.addView(voiceLine)
-        scroll=ScrollView(this).apply{isFillViewport=true}
-        messages=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(8),dp(4),dp(8),dp(8))}
-        scroll.addView(messages,ViewGroup.LayoutParams(-1,-2))
-        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val box=column().apply{background=shape(surface,22);setPadding(dp(10),dp(8),dp(10),dp(8))}
-        composer=EditText(this).apply{
-            contentDescription="Message";hint="Message the selected avatar";minLines=2;maxLines=5
-            setTextColor(Color.WHITE);setHintTextColor(soft);setBackgroundColor(Color.TRANSPARENT)
-            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            setPadding(dp(10),dp(8),dp(10),dp(8))
-        }
-        box.addView(composer,LinearLayout.LayoutParams(-1,-2))
-        force=CheckBox(this).apply{text="Require approval for this request";setTextColor(soft);textSize=12f}
-        box.addView(force)
-        talkButton=action("Start listening"){toggleVoiceMode()}.apply{contentDescription="Start listening"}
-        sendButton=action("Send"){requestSend()}.apply{backgroundTintList=android.content.res.ColorStateList.valueOf(accent);setTextColor(Color.BLACK)}
-        stopButton=action("Stop"){stopEverything()}
-        row(box,talkButton,action("Voice setup"){calibrateVoice()},action("Mic test"){calibrateVoice(levels=true)},stopButton,sendButton)
-        root.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
-        row(root,action("Hear Rosie"){
-            if(!session.busy&&voicePractice==null&&!voiceApprovals.isActive()){
-                voiceNav.suspendAudio()
-                speak(RosieEnglish.PREVIEW,explicit=true)
-            }
-        },action("Save reply"){saveAnswer()},action("Save reply to Downloads"){saveToDownloads()},action("+ New chat"){session.newConversation()})
-        setContentView(shell)
+        home.history.setOnClickListener{navigationDialog()}
+        home.menu.setOnClickListener{panelMenu()}
+        home.tools.setOnClickListener{panelMenu(tools=true)}
+        home.newChat.setOnClickListener{session.newConversation()}
+        home.chat.setOnClickListener{session.selectMode("Chat")}
+        home.work.setOnClickListener{session.selectMode("Work")}
+        home.talk.setOnClickListener{toggleVoiceMode()}
+        home.send.setOnClickListener{requestSend()}
+        home.stop.setOnClickListener{stopEverything()}
+        home.account.setOnClickListener{accounts()}
+        home.caption.setOnClickListener{details()}
+        home.status.setOnClickListener{details()}
+        setContentView(home)
         render()
     }
     private fun refreshShellStatus(){
@@ -380,7 +406,7 @@ class PanelActivity : Activity() {
     }
     private fun openWirelessPairing(){
         if(session.busy)return
-        if(!session.shellToolsAllowed){shellDialog?.dismiss();sessionSettings(false);return}
+        if(!session.shellToolsAllowed){shellDialog?.dismiss();sessionSettings();return}
         try{
             stopListening()
             shellDialog?.dismiss()
@@ -407,9 +433,9 @@ class PanelActivity : Activity() {
         content.addView(action("Shizuku setup guide"){openBrowser(Uri.parse("https://shizuku.rikka.app/guide/setup/"))})
         val d=AlertDialog.Builder(this).setTitle("Device control").setView(ScrollView(this).apply{addView(content)})
             .setNegativeButton("Close",null).create()
-        content.addView(action("Session permissions"){d.dismiss();sessionSettings(false)})
+        content.addView(action("Custom access"){d.dismiss();sessionSettings()})
         content.addView(action("Connect to Shizuku"){
-            if(!session.shellToolsAllowed){d.dismiss();sessionSettings(false)}
+            if(!session.shellToolsAllowed){d.dismiss();sessionSettings()}
             else {shellControl.connect();refreshShellStatus()}
         })
         content.addView(action("Disconnect Shizuku"){shellControl.disconnect();session.report("Shizuku disconnected.");refreshShellStatus()})
@@ -428,14 +454,15 @@ class PanelActivity : Activity() {
     override fun onResume(){
         super.onResume();BackgroundVoiceService.panelResumed();foreground=true;if(::localActions.isInitialized)localActions.onResume();session.subscribe(watcher);voiceNav.resume()
         if(::shellControl.isInitialized)shellControl.onResume()
-        if(session.policy==null)sessionSettings(true)
-        else maybeStartBackgroundVoice()
+        session.ensurePanelDefaults()
+        maybeStartBackgroundVoice()
         refreshShellStatus()
         onMediaSetupFocusReturned()
     }
     override fun onPause(){
         voicePractice?.close()
         visionDialog?.dismiss()
+        pendingPanelAction=null
         foreground=false;speech.discardOpening();if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech(handoff=BackgroundVoiceService.enabled());super.onPause()
     }
     override fun onDestroy(){
@@ -448,6 +475,7 @@ class PanelActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if(hasFocus&&::voiceNav.isInitialized){
             voiceNav.claim()
+            runPanelAction()
             maybeStartBackgroundVoice()
             onMediaSetupFocusReturned()
             maybeShowAcceptanceResults()
@@ -474,35 +502,28 @@ class PanelActivity : Activity() {
         }
     }
     private fun render(){
-        if(!::titleLine.isInitialized)return
-        titleLine.text=session.activeTitle()
-        nativeButton.text=if(session.nativeToolsAllowed)"Native AI tools: "+(if(session.nativeConfirmEach)"Ask" else "Session allowed") else "Native AI tools: Off"
-        nativeButton.isEnabled=!session.busy
-        shellButton.text=if(!session.shellToolsAllowed)"Device control: permission off" else if(LocalWirelessAdb.ready(session.nativePermissionEpoch))"Wireless ADB: Ready" else if(LocalWirelessAdb.paired(session.nativePermissionEpoch))"Wireless ADB: paired — connect" else if(shellControl.ready())"Shizuku: Ready" else "Device control: Connect"
+        if(!::home.isInitialized)return
+        if(!session.shellToolsAllowed&&hadDeviceControl)shellControl.disconnect()
+        hadDeviceControl=session.shellToolsAllowed
         refreshShellStatus()
-        shellButton.isEnabled=!session.busy
-        visionButton.text=when{
-            VisionCapture.frame()!=null->"Vision: review image"
-            VisionCapture.capturing()->"Vision: capturing — cancel"
-            else->"Vision: capture"
+        home.showMode(session.mode)
+        home.mediaReady(session.mediaPreauthorized&&!requireReview)
+        home.account.visibility=if(!session.canChat()&&!session.busy)View.VISIBLE else View.GONE
+        home.account.text=if(session.account==null)"Connect ChatGPT" else session.connectionStep()
+        val info=when{
+            session.connectionError.isNotBlank() -> session.connectionError
+            session.status.startsWith("Ready. Send")||session.status.startsWith("Account restored.")||
+                session.status=="Connect your ChatGPT account to begin." -> ""
+            session.status.startsWith("Discovering models") -> "Connecting to ChatGPT…"
+            session.status.startsWith("Native agent is reasoning") -> "Thinking…"
+            else -> session.status
         }
-        visionButton.isEnabled=!session.busy
-        mediaButton.text=if(MediaNavigation.available())"Media: ready" else "Media: setup"
-        mediaButton.isEnabled=!session.busy
-        val profile=session.account
-        val model=session.models.firstOrNull{it.id==session.selectedModel}?.title ?: "No model selected"
-        accountLine.text=(profile?.label ?: "Not connected")+" · "+model+" · "+session.effort+"\n"+session.connectionStep()
-        connectionButton.text=if(session.canChat())"Account / model" else session.connectionStep()
-        statusLine.text=session.status+(if(session.connectionError.isNotBlank()&&!session.status.contains(session.connectionError))"\n"+session.connectionError else "")
-        chatButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(session.mode=="Chat")blue else surface)
-        workButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(session.mode=="Work")orange else surface)
-        chatButton.setTextColor(Color.WHITE);workButton.setTextColor(Color.WHITE)
+        home.status.text=info
+        home.status.visibility=if(info.isBlank())View.GONE else View.VISIBLE
+        home.newChat.isEnabled=!session.busy
         composer.isEnabled=!session.busy
-        sendButton.isEnabled=!session.busy
-        talkButton.isEnabled=true
-        refreshListeningButton()
-        stopButton.isEnabled=session.busy||session.waitingForAcceptanceMedia||session.voiceModeActive||
-            replySpeaking||voiceApprovals.isActive()
+        home.send.isEnabled=!session.busy
+        home.send.alpha=if(session.busy).45f else 1f
         updateVoiceLine()
         refreshAcceptanceDialog?.invoke()
         if(session.waitingForAcceptanceMedia&&MediaNavigation.available())window.decorView.post{onMediaSetupFocusReturned()}
@@ -539,7 +560,7 @@ class PanelActivity : Activity() {
     }
 
     private fun enterRoom(){
-        if(session.policy==null){sessionSettings(true);return}
+        if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
         try{
             enteringRoom=true
             startActivity(Intent(this,RoomActivity::class.java).apply{action=Intent.ACTION_MAIN;addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)})
@@ -553,7 +574,7 @@ class PanelActivity : Activity() {
     }
     private fun openVision(){
         if(!foreground||session.busy)return
-        if(session.policy==null){sessionSettings(true);return}
+        if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
         if(bridge.hasPendingApproval()){session.report("Resolve the pending MCP approval first.");return}
         if(VisionCapture.capturing()){
             clearVision();session.report("Screen capture cancelled.");return
@@ -656,9 +677,9 @@ class PanelActivity : Activity() {
     }
     private fun mediaTarget(app:MediaApp,stremio2DOnly:Boolean=false):Pair<InstalledApps,AppTarget>?{
         if(!foreground||session.busy||submitDialog!=null||bridge.hasPendingApproval())return null
-        if(session.policy==null){sessionSettings(true);return null}
+        if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return null}
         if(!session.nativeToolsAllowed||!session.installedAppsAllowed){
-            session.report("Enable native tools and installed-app tools in Permissions first.");sessionSettings(false);return null
+            session.report("Enable native tools and app access in Custom access first.");sessionSettings();return null
         }
         val apps=InstalledApps(this)
         val launcher=apps.mediaLauncher(app,stremio2DOnly)
@@ -700,7 +721,7 @@ class PanelActivity : Activity() {
         val allowed={foreground&&!session.busy&&session.nativeToolsAllowed&&session.installedAppsAllowed&&session.nativePermissionEpoch==epoch}
         var spokenDecision=false
         val submit={if(allowed())action(spokenDecision)}
-        if(session.mediaPreauthorized&&!force.isChecked)submit()
+        if(session.mediaPreauthorized&&!requireReview)submit()
         else{
             val title=if(reviewFirst)"Confirm the recognised media request" else "Approve media navigation?"
             val decisionStatus=label("Use the buttons to decide.",16f).apply{
@@ -724,9 +745,9 @@ class PanelActivity : Activity() {
             if(showAcceptance())composer.setText("")
             return
         }
-        if(session.policy==null){sessionSettings(true);return}
+        if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
         val step=session.playerAnswer(text)?:MediaConversation.parse(text)
-        if(step!=null&&!force.isChecked&&session.mediaPreauthorized){
+        if(step!=null&&!requireReview&&session.mediaPreauthorized){
             stopReplySpeech()
             voiceNav.suspendAudio()
             val spoken=spokenDraft==text
@@ -743,22 +764,22 @@ class PanelActivity : Activity() {
         val submit={
             voiceNav.suspendAudio();stopReplySpeech()
             val epoch=session.nativePermissionEpoch
-            val confirm=SubmissionPolicy.requiresNativeApproval(session.nativeConfirmEach,force.isChecked)
+            val confirm=SubmissionPolicy.requiresNativeApproval(session.nativeConfirmEach,requireReview)
             val elevated=session.shellToolsAllowed&&shellControl.ready()
-            val preauthorized=session.allActionsPreauthorized&&!force.isChecked
+            val preauthorized=session.allActionsPreauthorized&&!requireReview
             val exec=if(session.nativeToolsAllowed)localActions.bind(confirm,session.installedAppsAllowed,elevated,preauthorized){
                 session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
             }else null
             if(session.nativeToolsAllowed&&exec==null)session.report("Native tools require the active, permitted assistant panel.")
             else{
                 lastSubmittedPrompt=text
-                if(!session.send(text,exec,elevated,force.isChecked,spokenRequest=spokenDraft==text,onOpening={part->
+                if(!session.send(text,exec,elevated,requireReview,spokenRequest=spokenDraft==text,onOpening={part->
                     if(foreground&&session.nativePermissionEpoch==epoch&&!voiceApprovals.isActive()&&
                         voicePractice==null&&(session.speakReplies||session.voiceModeActive))speech.prepareOpening(part)
                 }))lastSubmittedPrompt=""
             }
         }
-        if(SubmissionPolicy.requiresApproval(session.policy,force.isChecked)){
+        if(SubmissionPolicy.requiresApproval(session.policy,requireReview)){
             val d=AlertDialog.Builder(this).setTitle("Approve AI request?")
                 .setMessage("Send this message and recent local conversation context to OpenAI using the selected plan connection?"+(if(session.nativeToolsAllowed)" The model may propose allowlisted local device actions." else "")+" No purchase or paid API fallback is available.")
                 .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
@@ -837,9 +858,9 @@ class PanelActivity : Activity() {
         content.addView(label("Reaction cooldown (milliseconds, 0–180000)"))
         val cooldown=EditText(this).apply{contentDescription="Cooldown";inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(session.cooldownMs.toString())}
         content.addView(cooldown)
-        content.addView(label("Native AI tools are configured in Session permissions. No payment, screen capture, arbitrary UI input, unrestricted app control or background sensor recording."))
+        content.addView(label("Native AI tools are configured in Custom access. No payment, screen capture, arbitrary UI input, unrestricted app control or background sensor recording."))
         val d=AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply{addView(content)}).setNegativeButton("Cancel",null)
-            .setPositiveButton("Save",null).setNeutralButton("Session permissions"){_,_->sessionSettings(false)}.create()
+            .setPositiveButton("Save",null).setNeutralButton("Custom access"){_,_->sessionSettings()}.create()
         d.setOnShowListener{d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
             val n=cooldown.text.toString().toLongOrNull()
             if(n==null||n !in 0L..180_000L){cooldown.error="Enter 0–180000";return@setOnClickListener}
@@ -847,28 +868,27 @@ class PanelActivity : Activity() {
         }}
         owned(d)
     }
-    private fun sessionSettings(initial:Boolean){
+    private fun sessionSettings(){
         if(sessionDialog?.isShowing==true)return
         val content=column()
         fun check(title:String,selected:Boolean,name:String)=CheckBox(this).apply{text=title;contentDescription=name;isChecked=selected;content.addView(this)}
-        content.addView(label("Voice during playback · this session only",18f))
-        val background=check("Keep listening in other apps until I say Stop listening",BackgroundVoiceService.enabled(),"Background voice")
-        content.addView(label("Turn this on each session for Stremio and YouTube, even with Allow all. This also enables local Voice Mode. While you speak over Stremio 2D or YouTube, Rosie temporarily mutes all media on the headset. Use a volume key if you force-stop her while muted. No wake word. Closing the panel keeps voice on. Screen off pauses listening. Say Stop listening or use the notification to end it.",13f,soft))
-        content.addView(label("Speech is recognized locally. Conversation and recent context can go to your approved ChatGPT plan. Nearby voices may trigger actions. Use earphones for media. With session media actions enabled, Rosie uses available Skip ad buttons in YouTube videos she starts.",13f,soft))
-        val master=check("Allow all capabilities and actions for this session (no repeated approvals)",false,"Allow all capabilities")
-        content.addView(label("Pre-authorizes all supported native actions for this session, including force-stop of eligible apps (may lose unsaved work). No repeated AI request or device-action approvals. Payments, unrestricted root/shell, protected OS prompts and remote MCP approvals are excluded. Wireless ADB or optional Shizuku still needs an authorized connection. Nearby speech may trigger requests in Voice Mode.",13f,soft))
-        content.addView(label("Remembered preferences",18f))
-        val voice=check("Enable local Voice Mode and spoken approvals (sends spoken prompts after silence)",session.voiceNavigationAllowed,"Voice Mode")
-        val speak=check("Read replies aloud when not in Voice Mode",session.speakReplies,"Read replies aloud")
-        val remember=check("Save encrypted local conversation history",session.retainHistory,"Save chat history")
-        val native=check("Enable basic native tools (battery, avatar, local messages, fixed websites)",session.nativeToolsAllowed,"Native tools")
-        val apps=check("Installed-app discovery and launching (targeted app names may be sent to AI)",session.installedAppsAllowed,"Installed apps")
-        val confirmRequests=check("Ask again before sending an explicit AI request",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
-        content.addView(label("Fresh consent — this session only",18f))
-        val room=check("Room geometry access",session.roomAllowed,"Room access")
-        val shell=check("Device control: force-stop eligible installed apps",session.shellToolsAllowed,"Shell tools")
-        val skipAction=check("Skip confirmations for media and ordinary device actions this session",!session.nativeConfirmEach,"Skip action confirmation")
-        content.addView(label("Voice Mode uses the local English speech model. Nearby speech can be interpreted as a prompt. Say Stop to interrupt a task or Stop listening to end Voice Mode. Voice decisions are not speaker authentication. Without Allow all, force-stop requires individual approval. Allow all and skip-action consent are never remembered.",13f,soft))
+        content.addView(label("Voice",18f))
+        val voice=check("Voice Mode",session.voiceModeActive,"Voice Mode")
+        val background=check("Keep listening in other apps",BackgroundVoiceService.enabled(),"Background voice")
+        val speak=check("Read replies aloud with the mic off",session.speakReplies,"Read replies aloud")
+        content.addView(label("Nearby speech can trigger requests without a wake word. Say Stop listening to end it. Supported players mute while you speak.",13f,soft))
+        content.addView(label("This session",18f))
+        val master=check("Allow all supported actions without asking",false,"Allow all capabilities")
+        val native=check("Device tools",session.nativeToolsAllowed,"Native tools")
+        val apps=check("Find and open apps",session.installedAppsAllowed,"Installed apps")
+        val room=check("Room geometry",session.roomAllowed,"Room access")
+        val shell=check("Close eligible apps",session.shellToolsAllowed,"Shell tools")
+        val skipAction=check("Skip routine action confirmations",!session.nativeConfirmEach,"Skip action confirmation")
+        val confirmRequests=check("Confirm ChatGPT requests",session.confirmExplicitRequests&&!session.allActionsPreauthorized,"Confirm AI requests")
+        content.addView(label("Closing an app can discard unsaved work. System prompts and remote requests still require approval. Payments are unavailable.",13f,soft))
+        content.addView(label("Privacy",18f))
+        val remember=check("Save encrypted history on this headset",session.retainHistory,"Save chat history")
+        content.addView(label("Speech recognition runs locally. Prompts, relevant app names and recent context can go to ChatGPT.",13f,soft))
         val capabilities=listOf(voice,native,apps,room,shell,skipAction)
         var saved=BooleanArray(capabilities.size)
         var savedConfirm=true
@@ -893,25 +913,25 @@ class PanelActivity : Activity() {
         confirmRequests.setOnCheckedChangeListener{_,checked->
             if(!updatingMaster&&checked&&master.isChecked){updatingMaster=true;master.isChecked=false;updatingMaster=false}
         }
-        if(!initial&&session.allActionsPreauthorized){
+        if(session.allActionsPreauthorized){
             updatingMaster=true;master.isChecked=true;updatingMaster=false
             saved=BooleanArray(capabilities.size){capabilities[it]!==skipAction&&capabilities[it].isChecked}
             savedConfirm=session.confirmExplicitRequests
         }
-        val builder=AlertDialog.Builder(this).setTitle("Permissions").setView(ScrollView(this).apply{addView(content)})
-            .setCancelable(!initial).setPositiveButton("Continue"){_,_->
+        val builder=AlertDialog.Builder(this).setTitle("Custom access").setView(ScrollView(this).apply{addView(content)})
+            .setPositiveButton("Apply"){_,_->
                 pendingBackgroundVoice=voice.isChecked&&background.isChecked&&!BackgroundVoiceService.enabled()
                 if(!voice.isChecked||!background.isChecked)BackgroundVoiceService.disable(this)
                 session.configure(if(confirmRequests.isChecked)"always" else "optional",
                     voice.isChecked,room.isChecked,speak.isChecked,remember.isChecked,native.isChecked,!skipAction.isChecked,
                     apps.isChecked,voice.isChecked,false,shell.isChecked,voice.isChecked,master.isChecked)
-                if(master.isChecked||skipAction.isChecked)force.isChecked=false
+                if(master.isChecked||skipAction.isChecked){requireReview=false;home.mediaReady(session.mediaPreauthorized)}
                 if(!session.shellToolsAllowed){shellControl.disconnect();LocalWirelessAdb.disconnect()}
                 voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
                 if(voice.isChecked)enableVoiceAfterPermissions()
                 else{voiceNav.suspendAudio();if(!speak.isChecked)stopReplySpeech()}
             }
-        if(!initial)builder.setNegativeButton("Cancel",null)
+        builder.setNegativeButton("Cancel",null)
         val d=builder.create()
         sessionDialog=d;owned(d)
     }
@@ -1074,18 +1094,23 @@ class PanelActivity : Activity() {
         return true
     }
     private fun updateVoiceLine(){
-        if(!::voiceLine.isInitialized)return
-        val text=VoiceIndicator.line(session.voiceModeActive,voiceState,voiceMeter,
-            BackgroundVoiceService.enabled(),BackgroundVoiceService.panelDetail())
-        voiceLine.text=text+(if(voiceDetail.isNotBlank())"\n"+voiceDetail.take(240) else "")
-        refreshListeningButton()
-    }
-    private fun refreshListeningButton(){
-        if(!::talkButton.isInitialized)return
+        if(!::home.isInitialized||!::voiceApprovals.isInitialized)return
         val active=session.voiceModeActive&&!voiceNav.needsRestart()
-        val title=if(active)"Stop listening" else "Start listening"
-        talkButton.text=title;talkButton.contentDescription=title
-        talkButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(active)orange else blue)
+        val bg=BackgroundVoiceService.enabled()
+        val detail=VoiceIndicator.line(active,voiceState,"",bg,BackgroundVoiceService.panelDetail())
+            .removePrefix("Voice Mode: ").removePrefix("Background voice: ")
+            .replace("Background voice enabled","Across apps")
+        // Preserve feedback about misses. Keep the live meter in Details, out of the reading area.
+        val feedback=when{
+            replySpeaking -> "Speaking"
+            voiceDetail.isNotBlank()&&active -> voiceDetail.take(150)
+            else -> detail
+        }
+        home.voice(active,feedback,!session.customAccess)
+        home.talk.isEnabled=active||(!session.busy&&!voicePermissionPromptOpen)
+        home.talk.alpha=if(home.talk.isEnabled)1f else .55f
+        home.stop.visibility=if(session.busy||session.waitingForAcceptanceMedia||replySpeaking||
+            voiceApprovals.isActive()||voicePractice!=null||VisionCapture.capturing())View.VISIBLE else View.GONE
     }
     private fun calibrateVoice(levels:Boolean=false){
         if(voicePractice!=null||!foreground||!hasWindowFocus()||interrupting()||voiceApprovals.isActive())return
@@ -1093,7 +1118,7 @@ class PanelActivity : Activity() {
             !interrupting()&&!voiceApprovals.isActive()&&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED
         if(!permitted()){
-            session.report("Start listening before voice setup.")
+            session.report("Choose Start Rosie before voice setup.")
             return
         }
         voiceNav.suspendAudio()
@@ -1115,11 +1140,13 @@ class PanelActivity : Activity() {
         updateVoiceLine()
     }
     private fun toggleVoiceMode(){
-        if(!foreground)return
+        if(!foreground||!hasWindowFocus())return
         if(session.voiceModeActive&&!voiceNav.needsRestart()){
             stopListening();return
         }
-        session.setVoiceMode(true);voiceDetail="";voiceState="Starting local Voice Mode…";updateVoiceLine()
+        if(voicePermissionPromptOpen||bridge.hasPendingApproval()||!session.startRosieSession())return
+        pendingBackgroundVoice=!session.customAccess&&!BackgroundVoiceService.enabled()
+        voiceDetail="";voiceState="Opening microphone…";render()
         enableVoiceAfterPermissions()
     }
     private fun enableVoiceAfterPermissions(){
@@ -1141,9 +1168,12 @@ class PanelActivity : Activity() {
         super.onRequestPermissionsResult(code,permissions,results)
         if(code==23){
             voicePermissionPromptOpen=false
+            if(!session.voiceModeActive){pendingBackgroundVoice=false;updateVoiceLine();return}
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
                 pendingBackgroundVoice=false
-                session.setVoiceMode(false);voiceDetail="Microphone permission denied.";updateVoiceLine()
+                if(session.customAccess)session.setVoiceMode(false) else session.endRosieSession()
+                session.report("Microphone access is off. You can still type.")
+                updateVoiceLine()
             }else if(foreground&&session.voiceModeActive){
                 voiceNav.enable()
                 maybeStartBackgroundVoice()
@@ -1151,6 +1181,7 @@ class PanelActivity : Activity() {
         }
     }
     private fun maybeStartBackgroundVoice(){
+        if(!session.voiceModeActive||!session.microphoneAllowed){pendingBackgroundVoice=false;return}
         if(!pendingBackgroundVoice||voicePermissionPromptOpen||!foreground||!hasWindowFocus()||isFinishing||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return
         pendingBackgroundVoice=false
@@ -1193,7 +1224,7 @@ class PanelActivity : Activity() {
         }
         if(c.verb=="stop"){stopEverything();return true}
         if(modal)return false
-        if(session.policy==null){session.report("Complete permissions first.");return true}
+        if(session.policy==null){session.report("Open the Assistant panel first.");return true}
         if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Stop.");return true}
         when(c.verb){
             "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(::requestMediaLaunch);return true}
@@ -1215,15 +1246,26 @@ class PanelActivity : Activity() {
             "clear"->{composer.setText("");return true}
             "read"->{if(session.lastReply.isNotBlank())speak(session.lastReply,true);return true}
             "click"->when(VoiceUiWords.key(c.target)){
-                "menu","navigation"->{if(sidebar==null)navigationDialog()else session.report("Navigation is visible.");return true}
+                "menu"->{panelMenu();return true}
+                "tools"->{panelMenu(tools=true);return true}
+                "navigation","history","chat history"->{navigationDialog();return true}
+                "vision","capture"->{openVision();return true}
+                "mic test"->{calibrateVoice(levels=true);return true}
+                "voice setup"->{calibrateVoice();return true}
+                "hear rosie"->{previewVoice();return true}
+                "save reply"->{saveAnswer();return true}
+                "save reply to downloads"->{saveToDownloads();return true}
+                "quest bridge"->{bridge.showSetup();return true}
+                "official chatgpt","open official chatgpt"->{official();return true}
+                "gpts","images","codex"->{openBrowser(Uri.parse("https://chatgpt.com/"+VoiceUiWords.key(c.target)));return true}
                 "settings","avatar settings"->{if(!session.busy)settings();return true}
-                "permissions","session permissions"->{if(!session.busy)sessionSettings(false);return true}
+                "permissions","session permissions","custom access","native tools"->{if(!session.busy)sessionSettings();return true}
                 "media","media navigation","media setup"->{if(!session.busy)showMediaSetup();return true}
                 "checks","acceptance checks"->{showAcceptance();return true}
                 "new chat","new conversation"->{session.newConversation();return true}
                 "chat","chat avatar"->{session.selectMode("Chat");localVoiceResult("Chat selected.");return true}
                 "work","work avatar"->{session.selectMode("Work");localVoiceResult("Work selected.");return true}
-                "account","account model"->{accounts();return true}
+                "account","account model","account and model"->{accounts();return true}
                 "room","enter room"->{if(!session.busy)enterRoom();return true}
                 "shizuku","shizuku connection","shell app control","device control","wireless adb"->{if(!session.busy)showShellControl();return true}
                 "close assistant"->{if(!session.busy)finishAndRemoveTask();return true}
