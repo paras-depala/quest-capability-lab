@@ -1,12 +1,14 @@
 # Quest Assistant development checkpoint
 
-Updated 2026-12-17. Latest installed candidate **v0.12.93 (115)** at `57673b8`. The completion contract in this directory defines acceptance criteria.
+Updated 2026-12-17. Latest installed candidate **v0.12.94 (116)** at `29c18ef`. The completion contract in this directory defines acceptance criteria.
 
 ## Rosie speech speed, v0.12.94 (116), 2026-12-17
 
-**Candidate.** Target 190 words per minute with the same offline speaker. The original continuous 12-word reference measured 168.24 WPM. The app previously divided it into three playback clips. Hear Rosie now keeps the calibration phrase together and logs its completed frame count. The selected model speed applies to the window, room and background service. Ordinary quick-start and streaming behavior remain in place.
+**INSTALLED.** Target 190 words per minute with the same offline speaker. The original continuous 12-word reference measured 168.24 WPM. The app previously divided it into three playback clips. Hear Rosie now keeps the calibration phrase together and logs its completed frame count. The selected model speed applies to the window, room and background service. Ordinary quick-start and streaming behavior remain in place.
 
-**Next step.** Verify the signed build on the idle headset using Hear Rosie. Keep the microphone off and compare the output duration to the fixed reference.
+**Installation.** [Build 50183128078](https://github.com/paras-depala/quest-capability-lab/actions/runs/50183128078) at `29c18ef24b19505022d7b78ef5dbea38c86eb9ba` passed 354 Android tests, lint with 0 errors and 144 warnings, packaging and signing. APK `17176076797`, reports `17176587326`. Local replay 180/180 and host tests 112/112. Before install, the PC preview measured 91,079 frames at 24 kHz, or 189.7 WPM at speed 1.188. Individual sentences vary. Updated the idle Quest in place from v0.12.93 with the matching signer. Installed SHA-256 `624d45f3a9cc5c3240f33b69d95cee5a78dfab12fd6b88dd02a03956ff88d97b` matched.
+
+**Next step.** The wearer will test this version. Left the app closed without running any headset playback or voice checks on v0.12.94.
 
 ## Immersive decoder timing, v0.12.93 (115), 2026-12-17
 
