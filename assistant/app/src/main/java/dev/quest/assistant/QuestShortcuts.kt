@@ -40,9 +40,11 @@ internal object QuestShortcuts {
             ?: androidSettings(context, Settings.ACTION_SETTINGS)
         fun page(action: String, label: String): Pair<Intent, String>? {
             val intent = if (QuestControl.needsAndroidSettings(target)) {
-                // Keep the system page in its own task so returning to Rosie restores her panel.
+                // NEW_TASK alone can restore a different page over the requested root.
+                // Reuse the requested screen without clearing intervening Settings history.
                 trusted(context, Intent(action).setPackage(ANDROID), ANDROID)
-                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP)
             } else androidSettings(context, action)
             if (intent != null) return intent to "Requested $label settings."
             return settings()?.let { it to "Requested Quest settings. Look for $label." }

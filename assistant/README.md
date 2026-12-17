@@ -27,14 +27,17 @@ Choose **Menu → Headset controls** for buttons, type a request or say it after
 
 Ask for one change at a time. **Custom access** restrictions apply. Volume, battery, storage and network status work without a developer connection.
 
-The optional developer checks share `--adb`, `--serial`, `--version` and `--sha256`. Run the shortcuts from the Assistant panel when the composer is empty. Tests use normal typed requests with the mic off and leave the panel open. An existing draft, a changed window or other playback stops the test.
+The optional developer checks share `--adb`, `--serial`, `--version` and `--sha256`. Begin in the Assistant panel with an empty message box, keyboard hidden and mic off. Run the menu job first. The other checks use normal typed requests. An existing draft, unexpected window or other playback stops the test. Jobs leave the panel open for inspection.
 
 | Script in `assistant/scripts` | Scope |
 | --- | --- |
+| `check-quest-menu.py --job menu-checks` | Open Menu, move keyboard focus to Headset controls and then Volume. Verify the exact new readout and unchanged level. |
 | `check-quest-controls.py --job control-checks` | Battery, volume and a one-step reduction with conditional restoration. |
 | `check-quest-controls.py --job audio-checks` | One step lower by percentage and back, then mute and unmute. Requires idle built-in speakers and an unchanged saved speaker level. Check the restoration result even if a reply failed. |
 | `check-quest-status.py --job status-checks` | Ten readouts and guidance replies, including comparison with Android's independently observed state. |
-| `check-quest-routes.py --job route-checks --group all --reserve 5` | Request shortcuts until the group finishes or battery reaches the specified percentage. Add `--include-files` to include Files, Downloads and Media. Only an exact new reply counts as acceptance. The job never taps or reads the system page. |
+| `check-quest-routes.py --job route-checks --group all --reserve 5 --verify-pages` | Test the shortcuts, stopping at the battery reserve. Add `--include-files` for Files, Downloads and Media. Use `--group direct` for Sound, Accessibility, Battery Saver, Apps and Notifications only. |
+
+The route job requires an exact new reply for acceptance. It verifies a destination through the focused system activity or, with `--verify-pages`, navigation labels filtered on the headset. For Files only the selected tab can match. The job never taps a system page. A missing heading leaves the destination unconfirmed. A different recognized heading fails the batch after the other checks run. These checks are for the English Quest UI. No volume or network setting changes during this job.
 
 For an offline run use `python assistant/scripts/replay-stremio.py "headset command"` and `python -m unittest discover -s assistant/tests`. These test supplied transcripts, dispatch rules and failure handling. They cannot establish speech recognition accuracy or the visible system page.
 

@@ -14,6 +14,10 @@ ASSISTANT = "dev.quest.assistant/.PanelActivity"
 SHELL = "com.oculus.vrshell/com.oculus.vrshell.MainActivity"
 RELAY = "com.oculus.vrshell/.intents.AndroidIntentsRelayActivity"
 OTHER = "private/.Settings"
+SETTINGS = "com.oculus.panelapp.settings/com.oculus.panelapp.settings.SettingsActivity"
+FILES = "com.oculus.systemutilities/.FileManagerActivity"
+SOUND_PAGE = "com.android.settings/.Settings$SoundSettingsActivity"
+SPA = "com.android.settings/com.android.settings.spa.SpaActivity"
 SOUND = """- STREAM_MUSIC:
    Muted: false
    Min: 0
@@ -42,6 +46,8 @@ class Simulated(routes.Routes):
         self.commands = []
         self.launches = 0
         self.charge = 20
+        self.is_system = True
+        self.filtered = ""
         self.after_type = self.after_send = lambda: None
 
     def _read_panel_nodes(self):
@@ -61,6 +67,8 @@ class Simulated(routes.Routes):
         if args[0] != "shell":
             raise AssertionError("Unexpected device operation")
         cmd = args[1:]
+        if cmd[0].startswith("uiautomator dump --windows") and self.component in (SETTINGS, FILES, SPA):
+            return self.filtered
         if cmd == ("dumpsys", "package", device.ASSISTANT):
             return "  versionName=0.12.86\n"
         if cmd == ("pm", "path", device.ASSISTANT):
@@ -71,6 +79,8 @@ class Simulated(routes.Routes):
             return f"level: {self.charge}\n"
         if cmd == ("am", "get-current-user"):
             return str(self.user)
+        if cmd[:5] == ("cmd", "package", "list", "packages", "-s"):
+            return "package:" + cmd[-1] if self.is_system else ""
         if cmd[:3] == ("cmd", "package", "list"):
             return "package:com.oculus.vrshell uid:10069\n"
         if cmd[:3] == ("cmd", "appops", "get"):
@@ -84,7 +94,7 @@ class Simulated(routes.Routes):
         if cmd == ("dumpsys", "input"):
             return f"  1: name='{self.key} {ASSISTANT}', displayId=0, inputConfig=DEFAULT,\n"
         if cmd[:2] == ("am", "start"):
-            if cmd[-2:] != ("-n", ASSISTANT) or self.component not in (SHELL, RELAY):
+            if cmd[-2:] != ("-n", ASSISTANT) or self.component not in (SHELL, RELAY, SETTINGS, FILES, SOUND_PAGE, SPA):
                 raise AssertionError("Unsafe return")
             self.launches += 1
             self.component, self.key = ASSISTANT, "bacaba"
@@ -127,6 +137,91 @@ class RouteTests(unittest.TestCase):
                       display("com.oculus.vrshell/.Other"), display("private/" + SHELL.split("/")[1]),
                       display(SHELL) + display(ASSISTANT), display(ASSISTANT).replace("Id=0", "Id=1")]:
             self.assertEqual(("other", None), routes.focus_kind(state))
+
+    def test_real_panel_roles_are_scoped_and_do_not_imply_a_specific_page(self):
+        for component, role, subpage in [(SETTINGS, "settings", "wifi"), (FILES, "files", "downloads")]:
+            for route in (role, subpage):
+                self.q = Simulated()
+                self.q.destination = component
+                self.check(route=route, include_files=True)
+                row = self.report["routes"][route]
+                self.assertTrue(row["accepted"])
+                self.assertEqual(role, row["system_app"])
+                self.assertEqual(route == role, row["verified"])
+                self.assertEqual(1, self.q.launches)
+
+    def test_system_role_cannot_start_or_restore_a_mismatched_route(self):
+        self.q.component = SETTINGS
+        with self.assertRaisesRegex(routes.Blocked, "unsafe-start-focus"):
+            self.check(route="settings")
+        self.assertEqual([], self.q.commands)
+        self.q.component = ASSISTANT
+        self.q.destination = FILES
+        with self.assertRaisesRegex(routes.Blocked, "destination-focus"):
+            self.check(route="wifi")
+        self.assertEqual(0, self.q.launches)
+
+    def test_title_evidence_excludes_sidebar_and_multiple_headings(self):
+        top = 'node index="0\nbounds="[0,0][1280,800]"\n'
+        link = 'node index="2\ntext="Wi-Fi"\nbounds="[78,253][117,272]"\n'
+        heading = 'node index="0\ntext="Display &amp; brightness"\nbounds="[370,41][1240,69]"\n'
+        self.assertIsNone(routes.observed_page("settings", top + link))
+        self.assertEqual("display", routes.observed_page("settings", top + link + heading))
+        self.assertIsNone(routes.observed_page("settings", top + heading * 2))
+        self.assertIsNone(routes.observed_page("settings", "<node " + top + heading))
+        hands = 'node index="1\ntext="Hand and body tracking"\nbounds="[395,100][562,119]"\n'
+        self.assertEqual("hands", routes.observed_page("settings", top + hands))
+        self.q.destination = SETTINGS
+        self.q.filtered = top + link + heading
+        self.check(route="sound", verify_pages=True)
+        self.assertEqual("wrong-page", self.report["failure_stage"])
+        self.assertTrue(self.report["routes"]["sound"]["accepted"])
+        self.assertFalse(self.report["routes"]["sound"]["verified"])
+
+    def test_selected_parent_and_child_required_for_files(self):
+        outer = 'node index="0\ncontent-desc="Media"\nselected="true"\nclickable="true"\nbounds="[40,240][279,295]"\n'
+        child = 'node index="0\ntext="Media"\nselected="true"\nbounds="[93,257][141,279]"\n'
+        for sample in [child, outer, outer + child.replace("Media", "Downloads"),
+                       outer + child.replace("257", "200"), outer + child.replace("true", "false")]:
+            self.assertIsNone(routes.observed_page("files", sample))
+        self.q.destination = FILES
+        self.q.filtered = outer + child
+        self.check(route="media", include_files=True, verify_pages=True)
+        self.assertTrue(self.report["routes"]["media"]["verified"])
+
+    def test_only_specific_trusted_android_destinations_count(self):
+        self.q.destination = SOUND_PAGE
+        self.check(route="sound")
+        self.assertTrue(self.report["routes"]["sound"]["verified"])
+        self.q = Simulated()
+        self.q.destination = SOUND_PAGE
+        with self.assertRaisesRegex(routes.Blocked, "destination-focus"):
+            self.check(route="battery")
+        self.assertEqual(0, self.q.launches)
+        for text, verified in [("All apps", True), ("", False)]:
+            self.q = Simulated()
+            self.q.destination = SPA
+            self.q.filtered = 'node index="0\ntext="' + text + '"\nbounds="[30,133][189,194]"\n'
+            self.check(route="apps", verify_pages=True)
+            self.assertEqual(verified, self.report["routes"]["apps"]["verified"])
+
+    def test_unverified_package_and_changing_destination_are_blocked(self):
+        self.q.destination = SETTINGS
+        self.q.is_system = False
+        with self.assertRaisesRegex(routes.Blocked, "unverified-system-owner"):
+            self.check(route="settings")
+        self.assertEqual(0, self.q.launches)
+        self.q = Simulated()
+        self.q.destination = SETTINGS
+        original = self.q.idle_level
+        def changed():
+            if self.q.component == SETTINGS:
+                self.q.key = "dabc"
+            return original()
+        self.q.idle_level = changed
+        with self.assertRaisesRegex(routes.Blocked, "destination-focus"):
+            self.check(route="settings")
+        self.assertEqual(0, self.q.launches)
 
     def test_core_distinguishes_accepted_from_visible_and_redacts(self):
         self.check()

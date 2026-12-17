@@ -1,4 +1,4 @@
-"""Request fixed Quest shortcuts through Rosie. Never tap or inspect the destination UI."""
+"""Request fixed shortcuts through Rosie. Never send input to a destination UI."""
 import argparse
 import importlib.util
 import json
@@ -33,12 +33,89 @@ ROUTES = {
     "media": ("Open media files", "Requested media files."),
 }
 FILES = ("files", "downloads", "media")
+SYSTEM_PANELS = {
+    "settings": ("com.oculus.panelapp.settings", ".SettingsActivity"),
+    "files": ("com.oculus.systemutilities", ".FileManagerActivity"),
+    "app-list": ("com.android.settings", ".spa.SpaActivity"),
+    "sound": ("com.android.settings", ".Settings$SoundSettingsActivity"),
+    "accessibility": ("com.android.settings", ".Settings$AccessibilitySettingsActivity"),
+    "battery": ("com.android.settings", ".Settings$BatterySaverSettingsActivity"),
+    "apps": ("com.android.settings", ".Settings$ManageApplicationsActivity"),
+    "notifications": ("com.android.settings", ".Settings$ConfigureNotificationSettingsActivity"),
+}
 GROUPS = {
     "core": ("assistant", "settings"),
+    "direct": ("sound", "accessibility", "battery", "apps", "notifications"),
     "settings": tuple(r for r in ROUTES if r != "assistant" and r not in FILES),
     "files": FILES,
     "all": tuple(ROUTES),
 }
+
+
+# Optional additional evidence. Only these fixed navigation labels and structural
+# fields can pass the device-side pipeline. No UI dump, network name, file list or
+# application inventory is transferred. Nothing from request text enters the pipeline.
+HEADINGS = {
+    "wi-fi": "wifi", "bluetooth": "bluetooth", "display &amp; brightness": "display",
+    "storage": "storage", "accessibility": "accessibility", "battery saver": "battery",
+    "sound": "sound", "notifications": "notifications", "apps": "apps",
+    "applications": "apps", "hand tracking": "hands", "hand and body tracking": "hands",
+}
+TABS = {"downloads": "downloads", "media": "media", "recents": "recents"}
+BOUNDS = re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+
+
+def label_filter(role):
+    package = SYSTEM_PANELS[role][0]
+    labels = "all apps" if role == "app-list" else "|".join(TABS if role == "files" else HEADINGS)
+    selected = """ | grep -F 'selected="true"'""" if role == "files" else ""
+    return (r"""uiautomator dump --windows --compressed /proc/self/fd/1 2>/dev/null | tr '<' '\n'"""
+            f""" | grep -F 'package="{package}"'""" + selected +
+            r""" | grep -iEo 'node index="[0-9]+|(text|content-desc)="(""" + labels +
+            r""")"|(selected|clickable)="true"|bounds="\[[0-9,-]+\]\[[0-9,-]+\]"'""")
+
+
+def observed_page(role, filtered):
+    if len(filtered) > 128_000 or "<" in filtered:
+        return None
+    rows = []
+    for node in filtered.split('node index="')[1:]:
+        bounds = BOUNDS.findall(node)
+        if len(bounds) != 1:
+            continue
+        labels = set(re.findall(r'(?:text|content-desc)="([^"]+)"', node.lower()))
+        label = next(iter(labels)) if len(labels) == 1 else None
+        rows.append((tuple(map(int, bounds[0])), label, 'clickable="true"' in node, 'selected="true"' in node))
+    if role == "app-list":
+        # Android's generic SpaActivity also hosts unrelated panels. Its "All apps"
+        # header appears above the scrollable list on the left of the toolbar.
+        matches = ["apps" for (x, y, r, b), text, click, _ in rows
+                   if text == "all apps" and not click and 0 <= x < 80 and 0 <= y < b < 225 and r > x]
+    elif role == "files":
+        # Require the selected tab and its selected child label, not a filename.
+        matches = []
+        for (x, y, r, b), name, clickable, selected in rows:
+            if name not in TABS or not clickable or not selected:
+                continue
+            if any(text == name and sel and not click and x < a < c < r and y < t < d < b
+                   for (a, t, c, d), text, click, sel in rows):
+                matches.append(TABS[name])
+    else:
+        # The Quest's left navigation also lists pages that are not active.
+        # Only the wide, non-clickable heading above the content pane is evidence.
+        sizes = [(r, b) for (x, y, r, b), *_ in rows if x == y == 0 and r > 0 and b > 0]
+        if not sizes:
+            return None
+        width, height = max(sizes, key=lambda size: size[0] * size[1])
+        matches = [HEADINGS[name] for (x, y, r, b), name, click, _ in rows
+                   if name in HEADINGS and not click and .2 * width < x < .48 * width
+                   and .86 * width < r <= width and 0 < y < b < .12 * height]
+        if not matches:
+            # The hands deep link puts the tracking control first, with no page title.
+            matches = ["hands" for (x, y, r, b), name, click, _ in rows
+                       if name == "hand and body tracking" and not click and
+                       .2 * width < x < .48 * width and .10 * height <= y < b < .20 * height]
+    return matches[0] if len(matches) == 1 else None
 
 
 def selection(route, group, include_files):
@@ -78,6 +155,9 @@ def focus_kind(state):
         return "assistant", key
     if package == "com.oculus.vrshell" and component in (".MainActivity", ".intents.AndroidIntentsRelayActivity"):
         return "shell", key
+    for role, owner in SYSTEM_PANELS.items():
+        if (package, component) == owner:
+            return role, key
     return "other", None
 
 
@@ -86,7 +166,13 @@ class Routes(controls.Controls):
     window = None
 
     def focus(self):
-        return focus_kind(self.shell("dumpsys", "window", "displays"))
+        role, key = focus_kind(self.shell("dumpsys", "window", "displays"))
+        if role in SYSTEM_PANELS:
+            package = SYSTEM_PANELS[role][0]
+            system = self.shell("cmd", "package", "list", "packages", "-s", "--user", "0", package)
+            if "package:" + package not in system.splitlines():
+                raise Blocked("unverified-system-owner")
+        return role, key
 
     def panel_focus(self):
         role, key = self.focus()
@@ -99,7 +185,7 @@ class Routes(controls.Controls):
                 raise Blocked("focus-changed")
         if command[:3] == ("shell", "am", "start"):
             if (command[-2:] != ("-n", controls.device.PANEL) or not self.restoring or
-                    self.focus() != ("shell", self.restoring)):
+                    self.focus() != self.restoring):
                 raise Blocked("return-focus-changed")
         return super().call(*command, **kwargs)
 
@@ -108,10 +194,12 @@ class Routes(controls.Controls):
             raise Blocked("primary-user-required")
         return super().idle_level()
 
-    def bind_panel(self, returning):
+    def bind_panel(self, returning, destination=None):
         role, key = self.focus()
-        if role == "shell":
-            self.restoring = key
+        # System pages are return targets only after our matching Send. A shared
+        # settings or file manager activity does not prove which tab is selected.
+        if role == "shell" or (returning and role in SYSTEM_PANELS and (role, key) == destination):
+            self.restoring = (role, key)
             try:
                 self.launch_panel()
             finally:
@@ -121,7 +209,7 @@ class Routes(controls.Controls):
             self.window = key
         else:
             raise Blocked("destination-focus" if returning else "unsafe-start-focus")
-        return role == "shell"
+        return role != "assistant"
 
     def open_panel(self):
         nodes = self.panel()
@@ -130,7 +218,19 @@ class Routes(controls.Controls):
             raise Blocked("stale-receipt")
         return self.ready_composer(nodes)
 
-    def run_routes(self, version, digest, report, route=None, group=None, include_files=False, reserve=0):
+    def check_page(self, destination):
+        role, _ = destination
+        if role in GROUPS["direct"]:
+            return role
+        # Read only the allowlisted labels. A missing or unsupported tree leaves
+        # the deeper page unverified. Do not expose the dump or issue a second request.
+        filtered = self.call("shell", label_filter(role), stage="page-metadata", allow_failure=True)
+        if self.focus() != destination:
+            raise Blocked("destination-changed")
+        return observed_page(role, filtered)
+
+    def run_routes(self, version, digest, report, route=None, group=None, include_files=False,
+                   reserve=0, verify_pages=False):
         names = selection(route, group, include_files)
         report["routes"] = {}
         for name in names:
@@ -154,16 +254,37 @@ class Routes(controls.Controls):
             report["stage"] = "observe"
             # Allow the OS to hand off focus. No global Back, system taps or second dispatch.
             time.sleep(0.8)
+            first = self.focus()
             if self.idle_level() != original:
                 raise Blocked("level-changed")
-            result["returned_from_shell"] = self.bind_panel(True)
+            allowed = {"files"} if name in FILES else {"settings"} if name in GROUPS["settings"] else set()
+            if name in GROUPS["direct"]:
+                allowed.add(name)
+            if name == "apps":
+                allowed.add("app-list")
+            second = self.focus()
+            destination = second if second[0] in allowed and first == second else None
+            page = None
+            if destination:
+                role = destination[0]
+                result["system_app"] = role if role in ("settings", "files") else "android-settings"
+                if role == name:
+                    page = name
+                elif verify_pages:
+                    page = self.check_page(destination)
+                    result["observed_page"] = page or "unconfirmed"
+            result["returned_from_shell"] = self.bind_panel(True, destination)
             self.require_reply({self.reply})
             result["accepted"] = True
-            result["verified"] = name == "assistant" and not result["returned_from_shell"]
+            result["verified"] = ((name == "assistant" and first == second == ("assistant", self.window)
+                                   and not result["returned_from_shell"]) or
+                                  (destination is not None and page == name and result["returned_from_shell"]))
             if reserve:
                 print(name, "verified" if result["verified"] else "accepted", file=sys.stderr, flush=True)
         report["stage"] = "complete"
         report["result"] = "VERIFIED" if all(row["verified"] for row in report["routes"].values()) else "ACCEPTED"
+        if any(row.get("observed_page") not in (None, "unconfirmed", key) for key, row in report["routes"].items()):
+            report.update(result="FAIL", failure_stage="wrong-page")
 
 
 def main():
@@ -176,6 +297,8 @@ def main():
     pick.add_argument("--group", choices=tuple(GROUPS))
     parser.add_argument("--include-files", action="store_true", help="Allow opening Files, Downloads or Media.")
     parser.add_argument("--reserve", type=int, default=0, help="Stop before the next route at this battery percentage.")
+    parser.add_argument("--verify-pages", action="store_true",
+                        help="Check fixed navigation labels filtered on the device.")
     args = parser.parse_args()
     if not 0 <= args.reserve <= 100:
         parser.error("reserve must be between 0 and 100")
@@ -186,7 +309,7 @@ def main():
         if not re.fullmatch(r"\d+\.\d+\.\d+", args.version) or not re.fullmatch(r"[a-fA-F0-9]{64}", args.sha256):
             raise Blocked("candidate-identity")
         Routes(args.adb, args.serial).run_routes(args.version, args.sha256, report,
-                                                 args.route, args.group, args.include_files, args.reserve)
+                                                 args.route, args.group, args.include_files, args.reserve, args.verify_pages)
     except Blocked as error:
         report["failure_stage"] = str(error)
     except (Exception, KeyboardInterrupt):
