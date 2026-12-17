@@ -26,7 +26,7 @@ internal object QuestRouteCheck {
         val power = panel.getSystemService(PowerManager::class.java)
         fun permitted() = !panel.isFinishing && !panel.isDestroyed && power?.isInteractive == true &&
             !session.busy && !session.voiceModeActive && !BackgroundVoiceService.enabled() &&
-            session.mediaPreauthorized && session.installedAppsAllowed && !session.nativeConfirmEach &&
+            session.mediaPreauthorized && session.installedAppsAllowed &&
             session.nativePermissionEpoch == epoch && session.activeThreadId() == thread &&
             session.operationToken() == operation && !ContinuousChecks.active() && scope()
 

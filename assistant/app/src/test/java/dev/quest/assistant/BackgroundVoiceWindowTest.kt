@@ -46,6 +46,22 @@ class BackgroundVoiceWindowTest {
         assertNull(command("Resume", score = .60f))
     }
 
+    @Test fun continuousPlaybackCommandsNeedNoIntermediateDecision() {
+        val active = BackgroundVoiceWindow(1_000L, continuous = true)
+        fun hear(text: String, busy: Boolean = false) =
+            active.accept(QuietTranscript(text, .95f, .15f), 2_000L, interruptOnly = busy)
+
+        assertEquals(Command.PAUSE, hear("Pause"))
+        assertEquals(Command.RESUME, hear("Resume playback"))
+        assertEquals(Command.NEXT_EPISODE, hear("Play the next episode"))
+        assertNull(hear("I approve this action"))
+        assertNull(hear("Deny"))
+        assertNull(hear("Play the next episode", busy = true))
+        assertEquals(Command.STOP, hear("Stop everything", busy = true))
+        assertEquals(Command.SLEEP, hear("Go to sleep"))
+        assertNull(hear("Pause"))
+    }
+
     @Test fun awakeWindowAndConsentHaveIndependentHardDeadlines() {
         assertEquals(Command.WAKE, command("Hey Assistant", now = 30_000))
         assertEquals(Command.STATUS, command("Status", now = 74_999))

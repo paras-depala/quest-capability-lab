@@ -15,7 +15,7 @@ internal object RoomPanelCheck {
     private val session get() = AssistantSession
 
     private fun idle() = !session.busy && !session.voiceModeActive && !BackgroundVoiceService.enabled() &&
-        !session.requireReview && session.policy == "optional" && session.movement == "Stationary"
+        session.policy == "optional" && session.movement == "Stationary"
 
     fun arm(panel: PanelActivity): Boolean {
         if (panel.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0 ||

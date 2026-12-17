@@ -46,7 +46,10 @@ internal object VoiceTurnRouter {
         }
         val control=VoiceUiWords.natural(text,modal)
         if(control!=null){
-            if(!value.usableForControl())return VoiceTurn.Ignored("Control recognition uncertain; please repeat.")
+            val unsafeLaunch = control.verb=="open media" &&
+                (value.confidence !in 0f..1f || value.noSpeech !in 0f..1f || media && value.noSpeech>.35f)
+            if(!value.usableForControl() || unsafeLaunch)
+                return VoiceTurn.Ignored("Control recognition uncertain; please repeat.")
             return VoiceTurn.Control(control)
         }
         if(modal)return VoiceTurn.Ignored("A menu is open. Say a control label, or say Assistant help.")
@@ -54,10 +57,6 @@ internal object VoiceTurnRouter {
         if(MediaRules.playbackCommand(text)!=null){
             return if(value.usableForControl()) VoiceTurn.Control(UiSpeech("playback help"))
                 else VoiceTurn.Ignored("Playback command recognition uncertain; please repeat.")
-        }
-        MediaApp.entries.firstOrNull{key=="open "+it.title.lowercase(java.util.Locale.ROOT)}?.let { app ->
-            return if(value.usableForControl()) VoiceTurn.Control(UiSpeech("open media",app.name))
-                else VoiceTurn.Ignored("App command recognition uncertain; please repeat.")
         }
         val explicit=MediaConversation.parse(text)
         if(explicit is MediaConversation.Resize){

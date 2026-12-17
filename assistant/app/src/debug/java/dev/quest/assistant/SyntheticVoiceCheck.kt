@@ -144,7 +144,7 @@ class SyntheticVoiceCheck : Instrumentation() {
         stage = "plan_access"
         val owner = main {
             check(current() && session.canChat() && session.accessPreferences.voiceReplies)
-            check(!SubmissionPolicy.requiresApproval(session.policy, session.requireReview))
+            check(session.policy == "optional")
             check(SubmissionPolicy.canSend(session.policy, session.account?.enabled == true,
                 session.creditsVerified, session.selectedModel != null, session.busy, phrase))
             Triple(requireNotNull(session.account).id, requireNotNull(session.selectedModel), session.effort)

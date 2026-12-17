@@ -103,7 +103,7 @@ class BackgroundVoiceService : Service() {
 
         internal fun runCheckTurn(text:String):Boolean{
             val service=running?:return false
-            if(!service.canListen()||service.pendingApproval!=null||AssistantSession.busy||
+            if(!service.canListen()||AssistantSession.busy||
                 !AssistantSession.mediaPreauthorized)return false
             // A validated synthetic follow-up interrupts the previous spoken receipt
             // just as an accepted barge-in does. Do not combine this with mic evidence.
@@ -114,7 +114,7 @@ class BackgroundVoiceService : Service() {
             val control=MediaConversation.control(text)
             if(control!=null){
                 val target=MediaNavigation.playbackTarget()?.takeIf{it.app==MediaApp.YOUTUBE}?:return false
-                service.runPlaybackAction(control,target,false)
+                service.runPlaybackAction(control,target)
                 return true
             }
             val step=MediaConversation.parse(text)
@@ -190,8 +190,6 @@ class BackgroundVoiceService : Service() {
     }
     private fun mediaPlaying()=roomMedia?.invoke() ?: ContinuousVoice.playing(this)
     private fun trace(event:String)=android.util.Log.i("QuestContinuous",event)
-    private var captureApproval: PlaybackApproval? = null
-    private var pendingApproval: PlaybackApproval? = null
     private var nextCapture = 0L
     private var observedReply = 0L
     private val speech by lazy { OfflineSpeech(this) }
@@ -283,21 +281,14 @@ class BackgroundVoiceService : Service() {
                 " outcome="+if(session.operationToken()!=routedOp)"superseded" else session.checkEvidence.name)
             routedOp=-1L
         }
-        pendingApproval?.let { approval ->
-            if (!validApproval(approval, now)) {
-                pendingApproval = null
-                speak("Playback approval ended. Ask again while the player is active.")
-            }
-        }
         if (session.replySerial != observedReply) {
             observedReply = session.replySerial
             if (session.shouldSpeakReplies && session.claimSpokenReply(observedReply)) speak(session.spokenReply)
         }
-        val approval = pendingApproval?.takeIf { it.ready(now) && !speaking && !session.busy }
         // Open the echo-controlled input immediately on Resume so the next
         // utterance can start while Android is still verifying the player.
-        val resuming=session.resuming(now)&&pendingApproval==null&&!speaking
-        val interruptOnly = session.busy&&!resuming || pendingApproval != null && approval == null
+        val resuming=session.resuming(now)&&!speaking
+        val interruptOnly = session.busy&&!resuming
         // A buffering gap must not tear down the decoder mid-request. Keep
         // the stricter media filter until the player changes or Pause verifies.
         if(speechMute.active)speechMute.check(now,MediaNavigation.playbackTarget(),
@@ -306,21 +297,20 @@ class BackgroundVoiceService : Service() {
         // cancellation and player binding until the speaker finishes.
         val nearby = !speaking && (mediaWindow.nearby(now,resuming||speechMute.active||mediaPlaying(),
             {session.pausedTarget(now)}, {MediaNavigation.playbackTarget()})||focus!=null)
-        if (captureForInterrupt != interruptOnly || captureApproval !== approval || captureSpeech!=speaking ||
+        if (captureForInterrupt != interruptOnly || captureSpeech!=speaking ||
             mediaAtCapture!=nearby && !interruptOnly) stopCapture()
         if (capture == null && now >= nextCapture) {
             captureForInterrupt = interruptOnly
             mediaAtCapture=nearby
             captureSpeech=speaking
             val barge=speaking&&!interruptOnly
-            val continuous=!speaking&&!interruptOnly&&approval==null
+            val continuous=!speaking&&!interruptOnly
             val paused=if(continuous&&!nearby)session.pausedTarget(now) else null
             val epoch=session.nativePermissionEpoch
             val op=session.operationToken()
             val thread=session.activeThreadId()
             val players=if((continuous||barge)&&session.mediaPreauthorized)
                 ContinuousVoice.TurnPlayers(MediaNavigation.playbackTarget()) else null
-            captureApproval = approval
             capture = QuietSpeechCapture(applicationContext,
                 ready = {
                     if (canListen()) {
@@ -330,11 +320,7 @@ class BackgroundVoiceService : Service() {
                         gapStart=0L
                         failures=0
                         trace("ready media="+nearby+" interrupt="+interruptOnly+" speaking="+speaking+" paused="+(paused!=null))
-                        if (approval == null) showListening()
-                        else {
-                            show("Listening for Approve or Deny")
-                            HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_ARMED)
-                        }
+                        showListening()
                     }
                 },
                 result = { value ->
@@ -350,7 +336,7 @@ class BackgroundVoiceService : Service() {
                         val current=if(players!=null&&!abort&&value!=null)MediaNavigation.playbackTarget() else null
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         val local=if(armedTarget?.packageName=="com.stremio.twod")ContinuousVoice.localPlayer(value) else null
-                        if(abort)acceptTurn(value,approval,interruptOnly)
+                        if(abort)acceptTurn(value,interruptOnly)
                         else if(players?.stale(value,current){session.playerAnswer(it)!=null}==true){
                             trace("ignored kind=stale_owner")
                         }
@@ -390,11 +376,11 @@ class BackgroundVoiceService : Service() {
                                 trace("command=RESUME")
                                 ContinuousChecks.stop()
                                 stopCapture()
-                                runPlaybackAction(PlaybackControl.RESUME,current,false)
+                                runPlaybackAction(PlaybackControl.RESUME,current)
                             }else trace("ignored media=false kind=resume_scope")
                         }else if(!echo&&(!barge||cut&&(value?.usableForControl()==true||
                             QuestControl.spoken(value,media=true)!=null||QuestControl.settingsPrompt(value,media=true)))){
-                            acceptTurn(value,approval,interruptOnly,if(cut)mediaPlaying() else null)
+                            acceptTurn(value,interruptOnly,if(cut)mediaPlaying() else null)
                         }else trace(if(echo)"ignored kind=echo" else "ignored kind=barge_gate")
                     }else trace("ignored kind=stale_owner")
                     // A rejected interruption resumes only its own track. Accepted
@@ -417,7 +403,6 @@ class BackgroundVoiceService : Service() {
                         trace("mic_unavailable")
                     }
                 },
-                approval = approval != null,
                 interruptOnly = interruptOnly,
                 playback = speaking,
                 backgroundCommands = false,
@@ -439,7 +424,7 @@ class BackgroundVoiceService : Service() {
         if (speaking) show("Speaking · say Stop everything")
         else if (session.busy) show("Task running · say Stop everything")
         else if(decoding>0)show("Transcribing locally")
-        else if(micReady&&pendingApproval==null)showListening()
+        else if(micReady)showListening()
         else if(!micReady&&now>=nextCapture)show(VoiceIndicator.OPENING)
     }
 
@@ -459,11 +444,11 @@ class BackgroundVoiceService : Service() {
         if(session.checkEvidence==MediaEvidence.RESUMED&&MediaNavigation.playbackTarget()==target){
             ContinuousChecks.stop()
             stopCapture()
-            runPlaybackAction(PlaybackControl.PAUSE,target,false)
+            runPlaybackAction(PlaybackControl.PAUSE,target)
         }else trace("ignored kind=resume_unverified")
     }
 
-    private fun acceptTurn(value: QuietTranscript?, approval: PlaybackApproval?, interruptOnly: Boolean,
+    private fun acceptTurn(value: QuietTranscript?, interruptOnly: Boolean,
                            mediaWhileHeld: Boolean? = null) {
         val now = SystemClock.elapsedRealtime()
         val interrupt = window.accept(value, now, true)
@@ -471,45 +456,28 @@ class BackgroundVoiceService : Service() {
             handle(interrupt)
             return
         }
-        if (approval != null && pendingApproval === approval && approval.ready(now) && validApproval(approval, now)) {
-            when (ApprovalWords.local(value)) {
-                VoiceDecision.APPROVE -> {
-                    HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_GRANTED)
-                    pendingApproval = null
-                    runPlaybackAction(approval.control, approval.target, true)
-                }
-                VoiceDecision.DENY -> {
-                    HeadsetAcceptance.note(HeadsetAcceptance.Signal.APPROVAL_DENIED)
-                    pendingApproval = null
-                    speak("Playback request denied.")
-                }
-                VoiceDecision.REPEAT -> askApproval(approval)
-                else -> Unit
-            }
-        } else if (pendingApproval == null && approval == null) {
-            val busy=session.busy||(speaking&&mediaWhileHeld==null)||interruptOnly
-            val headset=value!=null&&QuestCommand.parse(value.text)!=null
-            val command=if(headset)null else window.accept(value,now,busy)
-            if(command!=null){
+        val busy=session.busy||(speaking&&mediaWhileHeld==null)||interruptOnly
+        val headset=value!=null&&QuestCommand.parse(value.text)!=null
+        val command=if(headset)null else window.accept(value,now,busy)
+        if(command!=null){
+            if(mediaWhileHeld!=null)stopSpeech()
+            trace("command="+command.name)
+            handle(command)
+        }else if(!busy&&window.awake(now)&&value!=null){
+            val nearby=mediaWhileHeld ?: (mediaAtCapture||mediaPlaying())
+            val follow=session.playerAnswer(value.text)!=null||session.awaitingPlaybackDetail(value.text)
+            val rejection=ContinuousVoice.rejection(value,nearby,follow,if(now<echoUntil)lastSpoken else "",
+                    session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")
+            if(rejection==null){
                 if(mediaWhileHeld!=null)stopSpeech()
-                trace("command="+command.name)
-                handle(command)
-            }else if(!busy&&window.awake(now)&&value!=null){
-                val nearby=mediaWhileHeld ?: (mediaAtCapture||mediaPlaying())
-                val follow=session.playerAnswer(value.text)!=null||session.awaitingPlaybackDetail(value.text)
-                val rejection=ContinuousVoice.rejection(value,nearby,follow,if(now<echoUntil)lastSpoken else "",
-                        session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")
-                if(rejection==null){
-                    if(mediaWhileHeld!=null)stopSpeech()
-                    roomHeard?.invoke(value.text)
-                    val local=QuestControl.spoken(value,nearby)
-                    if(local!=null){
-                        ContinuousChecks.stop()
-                        trace("headset_command kind="+(if(local is QuestCommand.Open)local.name else local.javaClass.simpleName))
-                        session.runQuestCommand(local,scope=::canListen)
-                    }else if(!headset)route(ContinuousVoice.clean(value.text),value.usableForControl())
-                }else trace("ignored media="+nearby+" kind="+ContinuousVoice.kind(value)+" reason="+rejection.name)
-            }
+                roomHeard?.invoke(value.text)
+                val local=QuestControl.spoken(value,nearby)
+                if(local!=null){
+                    ContinuousChecks.stop()
+                    trace("headset_command kind="+(if(local is QuestCommand.Open)local.name else local.javaClass.simpleName))
+                    session.runQuestCommand(local,scope=::canListen)
+                }else if(!headset)route(ContinuousVoice.clean(value.text),value.usableForControl())
+            }else trace("ignored media="+nearby+" kind="+ContinuousVoice.kind(value)+" reason="+rejection.name)
         }
     }
 
@@ -519,6 +487,16 @@ class BackgroundVoiceService : Service() {
         // The typed local path above owns headset commands. Synthetic media
         // jobs and conversational fallback may never promote one.
         if(QuestCommand.parse(text)!=null)return
+        MediaLaunch.parse(text)?.let { launch ->
+            if(synthetic||!confident)return
+            val room=roomControl
+            // A bound room dispatches through the focused activity. Never
+            // replay a rejected room command through a different owner.
+            if(room!=null)room(launch.command())
+            else if(session.appsPreauthorized)session.reportLocalReply(InstalledApps(this).openMedia(launch).detail)
+            else session.reportLocalReply("App access is off in Custom access.")
+            return
+        }
         if(!synthetic&&confident){
             val control=roomControl
             if(control!=null&&VoiceUiWords.natural(text,false)?.let(control)==true)return
@@ -538,9 +516,6 @@ class BackgroundVoiceService : Service() {
             return
         }
         if(synthetic)return
-        if(SubmissionPolicy.requiresApproval(session.policy,session.requireReview)){
-            speak("Open the panel to approve sending a chat request.");return
-        }
         val executor=if((confident||settings)&&session.appsPreauthorized)BackgroundActions(this,text,::canListen) else null
         trace("chat tools="+(executor!=null))
         if(!session.send(text,executor,spokenRequest=true))speak("Check the chat connection.")
@@ -564,7 +539,6 @@ class BackgroundVoiceService : Service() {
             }
             BackgroundVoiceWindow.Command.STOP -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.STOP)
-                pendingApproval = null
                 stopSpeech()
                 val prior = session.replySerial
                 session.cancel(stopReplyOnly=true)
@@ -595,7 +569,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun playback(control: PlaybackControl?) {
-        if (!session.mediaAllowed || !session.nativeToolsAllowed || !session.installedAppsAllowed || !MediaNavigation.available()) {
+        if (!session.mediaPreauthorized || !MediaNavigation.available()) {
             speak("Enable playback controls.")
             return
         }
@@ -605,37 +579,13 @@ class BackgroundVoiceService : Service() {
                 else "Focus the player.")
             return
         }
-        if (session.mediaPreauthorized) {
-            runPlaybackAction(control, target, false)
-        } else if (session.voiceApprovalAllowed) {
-            val approval = PlaybackApproval(control, target, session.nativePermissionEpoch,
-                session.operationToken(), SystemClock.elapsedRealtime())
-            pendingApproval = approval
-            askApproval(approval)
-        } else speak("Enable spoken approvals in Permissions or use the player's controls.")
+        runPlaybackAction(control, target)
     }
 
-    private fun runPlaybackAction(control: PlaybackControl?, target: PlaybackTarget, approved: Boolean) {
-        if (control == null) session.startStremioNext(target, approved, ::canListen)
-        else session.controlPlayback(control, target, approved, ::canListen)
-    }
-
-    private fun validApproval(approval: PlaybackApproval, now: Long) =
-        canListen() && !session.busy && session.voiceApprovalAllowed && session.mediaAllowed && session.nativeToolsAllowed &&
-            session.installedAppsAllowed && approval.valid(now, MediaNavigation.playbackTarget(),
-                session.nativePermissionEpoch, session.operationToken())
-
-    private fun askApproval(approval: PlaybackApproval) {
-        approval.waitForPrompt()
-        val action = approval.control?.let { it.title + " playback in " + approval.target.app.title }
-            ?: "Play the next episode in Stremio"
-        val prompt = action + "? Say I approve this action, or say Deny."
-        speak(prompt) { spoken ->
-            if (pendingApproval === approval) {
-                if (spoken) approval.promptSpoken(SystemClock.elapsedRealtime())
-                else pendingApproval = null
-            }
-        }
+    private fun runPlaybackAction(control: PlaybackControl?, target: PlaybackTarget) {
+        if (!canListen() || session.busy || !session.mediaPreauthorized) return
+        if (control == null) session.startStremioNext(target, ::canListen)
+        else session.controlPlayback(control, target, ::canListen)
     }
 
     private fun select(mode: String) {
@@ -652,7 +602,6 @@ class BackgroundVoiceService : Service() {
         decoding=0
         capture?.stop()
         capture = null
-        captureApproval = null
     }
 
     private fun stopSpeech() {
@@ -664,11 +613,8 @@ class BackgroundVoiceService : Service() {
         speech.stop()
     }
 
-    private fun speak(text: String, onComplete: (Boolean) -> Unit = {}) {
-        if (!canListen() || !session.shouldSpeakReplies) {
-            onComplete(false)
-            return
-        }
+    private fun speak(text: String) {
+        if (!canListen() || !session.shouldSpeakReplies) return
         stopSpeech()
         stopCapture()
         speaking = true
@@ -676,19 +622,13 @@ class BackgroundVoiceService : Service() {
         duck()
         trace("speaking")
         val ticket = speechTicket
-        val id = "background-voice-$ticket"
-        fun done(spoken: Boolean) {
-            if (ticket != speechTicket) return
-            stopSpeech()
-            onComplete(spoken)
-        }
         speech.say(text.take(3800)) { ok ->
             if (ticket == speechTicket) {
-                done(ok && canListen())
+                stopSpeech()
                 if (!ok) show("Offline speech playback unavailable · open the panel for results")
             }
         }
-        ui.postDelayed({ done(false) }, 45_000)
+        ui.postDelayed({ if (ticket == speechTicket) stopSpeech() }, 45_000)
     }
 
     private fun notifications() = getSystemService(NotificationManager::class.java)
@@ -720,7 +660,6 @@ class BackgroundVoiceService : Service() {
 
     private fun releaseAudio() {
         mediaWindow.clear()
-        pendingApproval = null
         stopCapture()
         if (speaking) stopSpeech()
         // Teardown removes the periodic checks. Finish any bounded release retries here.

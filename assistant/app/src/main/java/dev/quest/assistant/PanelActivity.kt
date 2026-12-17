@@ -51,9 +51,6 @@ class PanelActivity : Activity() {
     private var bridgeStatus="Off"
     private var hadDeviceControl=false
     private var pendingPanelAction:(()->Unit)?=null
-    private var requireReview:Boolean
-        get()=session.requireReview
-        set(value){session.requireReview=value}
     private var visionTicket=-1L
     private var visionDialog:AlertDialog?=null
     private val visionRequestCode=71
@@ -139,7 +136,7 @@ class PanelActivity : Activity() {
         pendingBackgroundVoice=false
         stopEverything()
         shellControl.disconnect()
-        voiceDetail="";voiceState="Off";voiceMeter="";requireReview=false
+        voiceDetail="";voiceState="Off";voiceMeter=""
         session.endRosieSession()
     }
     private fun panelMenu(tools:Boolean=false){
@@ -176,10 +173,6 @@ class PanelActivity : Activity() {
             section("Latest reply")
             item("Save reply",RosieIcon.EXPORT,session.lastReply.isNotBlank()){saveAnswer()}
             item("Save reply to Downloads",RosieIcon.EXPORT,session.lastReply.isNotBlank()){saveToDownloads()}
-            content.addView(CheckBox(this).apply{
-                text="Ask before sending";isChecked=requireReview;isEnabled=!session.busy
-                setOnCheckedChangeListener{_,value->requireReview=value;render()}
-            })
         }else{
             item("Headset controls",RosieIcon.GEAR,!session.busy){headsetMenu()}
             item("Account and model",RosieIcon.ACCOUNT){accounts()}
@@ -365,7 +358,7 @@ class PanelActivity : Activity() {
         if(!::shellControl.isInitialized)return
         shellStatusView?.text=shellControl.status()+
             if(!session.shellToolsAllowed)"\nSession device-control permission is OFF." else
-                if(session.allActionsPreauthorized)"\nSession actions pre-authorized." else "\nIndividual force-stop approval required."
+                if(session.allActionsPreauthorized)"\nForce-stop pre-authorized for this session." else "\nIndividual force-stop approval required."
     }
     // Open an OS-owned developer settings screen only. Do not toggle settings,
     // launch a private pairing activity, or grant debugging permission.
@@ -518,7 +511,7 @@ class PanelActivity : Activity() {
         hadDeviceControl=session.shellToolsAllowed
         refreshShellStatus()
         home.showMode(session.mode)
-        home.mediaReady(session.mediaPreauthorized&&!requireReview)
+        home.mediaReady(session.mediaPreauthorized)
         home.account.visibility=if(!session.canChat()&&!session.busy)View.VISIBLE else View.GONE
         home.account.text=if(session.account==null)"Connect ChatGPT" else session.connectionStep()
         val info=when{
@@ -707,13 +700,25 @@ class PanelActivity : Activity() {
         session.report(detail)
         if(session.voiceModeActive&&session.shouldSpeakReplies)speak(detail)
     }
-    private fun requestMediaLaunch(app:MediaApp){
-        val (apps,target)=mediaTarget(app)?:return
-        approveMedia("Open "+app.title+"?"){session.reportLocalReply(apps.launch(target).detail)}
+    private fun requestMediaLaunch(app:MediaApp,stremio2DOnly:Boolean,typed:String?=null){
+        if(!hasWindowFocus()||voiceApprovals.isActive())return
+        val (apps,target)=mediaTarget(app,stremio2DOnly)?:return
+        if(!session.appsPreauthorized)return
+        if(typed!=null&&composer.text.toString().trim()!=typed)return
+        voiceNav.suspendAudio();stopReplySpeech()
+        val result=apps.launch(target)
+        if(result.successful&&typed!=null&&composer.text.toString().trim()==typed){
+            composer.setText("");spokenDraft=null;lastSubmittedPrompt=""
+        }
+        session.reportLocalReply(result.detail)
     }
     private fun requestMedia(text:String,request:MediaRequest,reviewFirst:Boolean=false,spoken:Boolean=false){
+        if(request.confirmAppName || reviewFirst && spoken){
+            session.reportLocalReply("Please repeat the app name and what to play.")
+            return
+        }
         val (apps,target)=mediaTarget(request.app,request.stremio2DOnly)?:return
-        if(!session.mediaAllowed){session.report("Enable media actions in Custom access.");sessionSettings();return}
+        if(!session.mediaPreauthorized){session.report("Enable media actions in Custom access.");sessionSettings();return}
         if(!MediaNavigation.available()){showMediaSetup();return}
         val submit={spokenDecision:Boolean->
             voiceNav.suspendAudio();stopReplySpeech()
@@ -731,27 +736,26 @@ class PanelActivity : Activity() {
             }
             null -> "Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"?"
         }
-        approveMedia(summary,reviewFirst||request.confirmAppName,submit)
-    }
-    private fun approveMedia(summary:String,reviewFirst:Boolean=false,action:(Boolean)->Unit){
+        if(!reviewFirst){submit(false);return}
+        // Only the explicit diagnostics button previews a fixed sample episode.
         val epoch=session.nativePermissionEpoch
-        val allowed={foreground&&!session.busy&&session.installedAppsAllowed&&session.nativePermissionEpoch==epoch}
+        val thread=session.activeThreadId()
+        val allowed={foreground&&!session.busy&&session.mediaPreauthorized&&session.nativePermissionEpoch==epoch&&
+            session.activeThreadId()==thread&&!bridge.hasPendingApproval()&&(!spoken||session.voiceModeActive)}
         var spokenDecision=false
-        val submit={if(allowed())action(spokenDecision)}
-        if(session.appsPreauthorized&&!reviewFirst)submit()
-        else{
-            val title=if(reviewFirst)"Confirm the recognised media request" else "Approve media navigation?"
-            val decisionStatus=label("Use the buttons to decide.",16f).apply{
-                setPadding(dp(22),dp(8),dp(22),dp(8))
-            }
-            val d=AlertDialog.Builder(this).setTitle(title).setView(decisionStatus)
-                .setMessage(summary+" The action is limited to the selected app and its supported media controls.")
-                .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
-            submitDialog=d
-            d.setOnDismissListener{voiceApprovals.stopFor(d);if(submitDialog===d)submitDialog=null}
-            voiceApprovals.show(d,summary,allowed,{d.dismiss()},speakFirst=true,
-                markSpoken={spokenDecision=true},display={decisionStatus.text=it})
+        val decisionStatus=label("Use the buttons to decide.",16f).apply{
+            setPadding(dp(22),dp(8),dp(22),dp(8))
         }
+        val dialog=AlertDialog.Builder(this).setTitle("Run the sample episode check?").setView(decisionStatus)
+            .setMessage(summary)
+            .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->
+                voiceApprovals.stopFor(submitDialog)
+                if(allowed())submit(spokenDecision)
+            }.create()
+        submitDialog=dialog
+        dialog.setOnDismissListener{voiceApprovals.stopFor(dialog);if(submitDialog===dialog)submitDialog=null}
+        voiceApprovals.show(dialog,summary,allowed,{dialog.dismiss()},speakFirst=true,
+            markSpoken={spokenDecision=true},display={decisionStatus.text=it})
     }
     private fun headsetMenu(){
         if(!session.nativeToolsAllowed){session.report("Device tools are off in Custom access.");return}
@@ -790,30 +794,11 @@ class PanelActivity : Activity() {
         val spoken=fromComposer&&spokenDraft==text
         val valid={foreground&&session.policy!=null&&session.nativePermissionEpoch==epoch&&
             session.activeThreadId()==thread&&!bridge.hasPendingApproval()&&(!spoken||session.voiceModeActive)}
-        fun run(reviewed:Boolean){
-            if(!valid()||session.busy||!hasWindowFocus())return
-            if(fromComposer&&composer.text.toString().trim()!=text)return
-            stopReplySpeech();voiceNav.suspendAudio()
-            if(fromComposer){composer.setText("");spokenDraft=null;lastSubmittedPrompt=""}
-            session.runQuestCommand(command,this,reviewed){valid()&&hasWindowFocus()}
-        }
-        if(!requireReview&&(!session.nativeConfirmEach||QuestControl.readOnly(command))){
-            run(false)
-            return
-        }
-        val dialog=AlertDialog.Builder(this).setTitle("Allow this headset request?")
-            .setMessage(text).setNegativeButton("Deny",null)
-            .setPositiveButton("Approve"){_,_->
-                voiceApprovals.stopFor(submitDialog)
-                pendingPanelAction={run(true)}
-            }.create()
-        submitDialog=dialog
-        dialog.setOnDismissListener{
-            voiceApprovals.stopFor(dialog)
-            if(submitDialog===dialog)submitDialog=null
-            home.post{runPanelAction()}
-        }
-        voiceApprovals.show(dialog,text,{valid()&&!session.busy},{dialog.dismiss()},speakFirst=true)
+        if(!valid()||!hasWindowFocus())return
+        if(fromComposer&&composer.text.toString().trim()!=text)return
+        stopReplySpeech();voiceNav.suspendAudio()
+        if(fromComposer){composer.setText("");spokenDraft=null;lastSubmittedPrompt=""}
+        session.runQuestCommand(command,this){valid()&&hasWindowFocus()}
     }
 
     private fun requestSend(){
@@ -837,7 +822,7 @@ class PanelActivity : Activity() {
             if(spokenDraft==null&&foreground&&hasWindowFocus()&&!session.voiceModeActive){
                 composer.setText("")
                 QuestRouteCheck.start(this){
-                    !requireReview&&!bridge.hasPendingApproval()&&submitDialog==null&&!voiceApprovals.isActive()
+                    !bridge.hasPendingApproval()&&submitDialog==null&&!voiceApprovals.isActive()
                 }
             }
             return
@@ -846,10 +831,14 @@ class PanelActivity : Activity() {
             requestQuest(command,text,fromComposer=true)
             return
         }
+        MediaLaunch.parse(text)?.let{launch->
+            requestMediaLaunch(launch.app,launch.stremio2DOnly,text)
+            return
+        }
         val settings=QuestSettingsTool.pages(text).isNotEmpty()
         val step=if(settings)null else session.playerAnswer(text)?:MediaConversation.parse(text)
         if(step is MediaConversation.Resize&&!session.canFollow(step)){
-            session.report("Window resizing needs session device control and routine actions enabled.")
+            session.report("Check device and app access in Custom access before resizing.")
             return
         }
         if(step!=null&&session.canFollow(step)){
@@ -870,32 +859,23 @@ class PanelActivity : Activity() {
             session.report("To send, use the setup button above: "+session.connectionStep()+". Your draft is still here.")
             return
         }
-        val submit={
-            voiceNav.suspendAudio();stopReplySpeech()
-            val epoch=session.nativePermissionEpoch
-            val confirm=SubmissionPolicy.requiresNativeApproval(session.nativeConfirmEach,requireReview)
-            val elevated=session.shellToolsAllowed&&shellControl.ready()
-            val preauthorized=session.allActionsPreauthorized&&!requireReview
-            val exec=if(session.nativeToolsAllowed)localActions.bind(confirm,session.installedAppsAllowed,elevated,preauthorized){
-                session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
-            }else null
-            if(session.nativeToolsAllowed&&exec==null)session.report("Native tools require the active, permitted assistant panel.")
-            else{
-                lastSubmittedPrompt=text
-                if(!session.send(text,exec,elevated,requireReview,spokenRequest=spokenDraft==text,onOpening={part->
-                    if(foreground&&session.nativePermissionEpoch==epoch&&!voiceApprovals.isActive()&&
-                        voicePractice==null&&session.shouldSpeakReplies)speech.prepareOpening(part)
-                }))lastSubmittedPrompt=""
-            }
+        voiceNav.suspendAudio();stopReplySpeech()
+        val epoch=session.nativePermissionEpoch
+        val elevated=session.shellToolsAllowed&&shellControl.ready()
+        val exec=if(session.nativeToolsAllowed)localActions.bind(
+            false,session.installedAppsAllowed,elevated,session.allActionsPreauthorized
+        ){
+            session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
+        }else null
+        if(session.nativeToolsAllowed&&exec==null){
+            session.report("Native tools require the active, permitted assistant panel.")
+            return
         }
-        if(SubmissionPolicy.requiresApproval(session.policy,requireReview)){
-            val d=AlertDialog.Builder(this).setTitle("Approve AI request?")
-                .setMessage("Send this message and recent local conversation context to OpenAI using the selected plan connection?"+(if(session.nativeToolsAllowed)" The model may propose allowlisted local device actions." else "")+" No purchase or paid API fallback is available.")
-                .setNegativeButton("Deny",null).setPositiveButton("Approve"){_,_->voiceApprovals.stopFor(submitDialog);submit()}.create()
-            submitDialog=d
-            d.setOnDismissListener{voiceApprovals.stopFor(d);if(submitDialog===d)submitDialog=null}
-            voiceApprovals.show(d,"Send your current message and recent local context to OpenAI.",{foreground&&session.canChat()&&!session.busy},{d.dismiss();if(submitDialog===d)submitDialog=null;session.cancel()})
-        }else submit()
+        lastSubmittedPrompt=text
+        if(!session.send(text,exec,elevated,spokenRequest=spokenDraft==text,onOpening={part->
+            if(foreground&&session.nativePermissionEpoch==epoch&&!voiceApprovals.isActive()&&
+                voicePractice==null&&session.shouldSpeakReplies)speech.prepareOpening(part)
+        }))lastSubmittedPrompt=""
     }
     private fun accounts(){
         val content=column()
@@ -999,8 +979,6 @@ class PanelActivity : Activity() {
         val media=check("Navigate media apps and control playback",access.media,"Media actions")
         val room=check("Room geometry",access.room,"Room access")
         val shell=check("Change brightness, resize windows and close eligible apps",access.shellTools,"Shell tools")
-        val skipAction=check("Skip routine action confirmations",!access.confirmNative,"Skip action confirmation")
-        val confirmRequests=check("Confirm ChatGPT requests",access.confirmRequests,"Confirm AI requests")
         val close=check("Allow force-stop without asking this session",session.allActionsPreauthorized,"Allow force-stop")
         content.addView(label("Force-stop can discard unsaved work. System prompts and remote actions still require approval. Purchases and payments are unavailable.",13f,soft))
         content.addView(label("Privacy",18f))
@@ -1013,16 +991,15 @@ class PanelActivity : Activity() {
             apps.isEnabled=native.isChecked
             media.isEnabled=native.isChecked&&apps.isChecked
             shell.isEnabled=media.isEnabled
-            close.isEnabled=shell.isEnabled&&shell.isChecked&&skipAction.isChecked&&!confirmRequests.isChecked
+            close.isEnabled=shell.isEnabled&&shell.isChecked
             if(!close.isEnabled)close.isChecked=false
         }
-        listOf(voice,reply,native,apps,shell,skipAction,confirmRequests).forEach{
+        listOf(voice,reply,native,apps,shell).forEach{
             it.setOnCheckedChangeListener{_,_->dependencies()}
         }
         dependencies()
         all.setOnClickListener{
-            listOf(voice,background,reply,speak,approvals,native,apps,media,room,shell,skipAction).forEach{it.isChecked=true}
-            confirmRequests.isChecked=false
+            listOf(voice,background,reply,speak,approvals,native,apps,media,room,shell).forEach{it.isChecked=true}
         }
         val builder=AlertDialog.Builder(this).setTitle("Custom access").setView(ScrollView(this).apply{addView(content)})
             .setPositiveButton("Apply"){_,_->
@@ -1031,7 +1008,7 @@ class PanelActivity : Activity() {
                     voice=voice.isChecked,background=background.isChecked,voiceReplies=reply.isChecked,
                     speak=speak.isChecked,voiceApproval=approvals.isChecked,nativeTools=native.isChecked,
                     appTools=apps.isChecked,media=media.isChecked,room=room.isChecked,shellTools=shell.isChecked,
-                    confirmNative=!skipAction.isChecked,confirmRequests=confirmRequests.isChecked,remember=remember.isChecked)
+                    remember=remember.isChecked)
                 pendingBackgroundVoice=session.voiceModeActive&&next.voice&&next.background&&
                     !access.background&&!BackgroundVoiceService.enabled()
                 voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
@@ -1339,7 +1316,7 @@ class PanelActivity : Activity() {
         if(session.policy==null){session.report("Open the Assistant panel first.");return true}
         if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Stop.");return true}
         when(c.verb){
-            "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(::requestMediaLaunch);return true}
+            "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let{requestMediaLaunch(it,c.value=="2d")};return true}
             "local status"->{
                 localVoiceResult(if(session.nativeToolsAllowed)QuestStatus.read(this,QuestCommand.Info.BATTERY)+" "+session.mode+" selected."
                     else "Device tools are off in Custom access.")

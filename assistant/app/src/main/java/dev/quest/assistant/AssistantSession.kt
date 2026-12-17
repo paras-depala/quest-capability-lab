@@ -47,8 +47,6 @@ internal object AssistantSession {
     @Volatile var reaction="Wave"; private set
     @Volatile var cooldownMs=1000L; private set
     var policy: String?=null; private set
-    // Survives opening a second surface within this session.
-    var requireReview=false
     var microphoneAllowed=false; private set
     @Volatile var roomAllowed=false; private set
     var accessPreferences=RosieAccess(); private set
@@ -60,15 +58,12 @@ internal object AssistantSession {
     @Volatile var creditsVerified=false; private set
     @Volatile var nativeToolsAllowed=false; private set
     var installedAppsAllowed=false; private set
-    val appsPreauthorized:Boolean get()=SubmissionPolicy.mediaPreauthorized(
-        policy!=null,nativeToolsAllowed,installedAppsAllowed,nativeConfirmEach||requireReview)
+    val appsPreauthorized:Boolean get()=policy!=null&&nativeToolsAllowed&&installedAppsAllowed
     val mediaAllowed:Boolean get()=policy!=null&&installedAppsAllowed&&accessPreferences.mediaAllowed
     val mediaPreauthorized:Boolean get()=mediaAllowed&&appsPreauthorized
     fun canFollow(step:MediaConversation.Step):Boolean=if(step is MediaConversation.Resize)appsPreauthorized else mediaPreauthorized
-    var nativeConfirmEach=true; private set
     var allActionsPreauthorized=false; private set
     val customAccess:Boolean get()=accessPreferences!=RosieAccess()
-    val confirmExplicitRequests:Boolean get()=accessPreferences.confirmRequests
     val voiceApprovalAllowed:Boolean get()=voiceModeActive&&accessPreferences.voiceApproval&&shouldSpeakReplies
     var voiceModeActive=false; private set
     @Volatile var shellToolsAllowed=false; private set
@@ -292,7 +287,6 @@ internal object AssistantSession {
         if(retainWireless)LocalWirelessAdb.rebindEpoch(previousEpoch,nativePermissionEpoch)
         else LocalWirelessAdb.disconnect()
         allActionsPreauthorized=access.maySkipCloseApproval(allowClose)
-        nativeConfirmEach=access.confirmNative
         shellToolsAllowed=access.shellAllowed
         changed()
         if(discoverModels&&account?.enabled==true&&models.isEmpty()&&!busy)refreshModels()
@@ -326,11 +320,13 @@ internal object AssistantSession {
         }catch(_:Exception){/* In-memory confirmation is always revoked. */}
     }
     private fun restoreOrdinaryPreferences(){
+        // Retire only the old per-request prompts. Leave all capability opt-outs intact.
+        if(prefs.contains("ordinary_confirm_native")||prefs.contains("ordinary_confirm_requests"))
+            prefs.edit().remove("ordinary_confirm_native").remove("ordinary_confirm_requests").apply()
         accessPreferences=RosieAccess.restore(prefs.all)
         microphoneAllowed=false
         nativeToolsAllowed=accessPreferences.nativeTools
         installedAppsAllowed=accessPreferences.appsAllowed
-        nativeConfirmEach=true
         allActionsPreauthorized=false
     }
     fun setVoiceMode(active:Boolean){
@@ -356,7 +352,7 @@ internal object AssistantSession {
         VisionCapture.clear()
         app.stopService(android.content.Intent(app,VisionCaptureService::class.java))
         LocalWirelessAdb.disconnect()
-        policy=null;requireReview=false;roomAllowed=false;installedAppsAllowed=false;nativeConfirmEach=true;allActionsPreauthorized=false
+        policy=null;roomAllowed=false;installedAppsAllowed=false;allActionsPreauthorized=false
         voiceModeActive=false;shellToolsAllowed=false;nativePermissionEpoch++
         restoreOrdinaryPreferences();changed()
     }
@@ -376,7 +372,7 @@ internal object AssistantSession {
         nativePermissionEpoch++
         VisionCapture.clear()
         LocalWirelessAdb.disconnect()
-        if(resetUsage){allActionsPreauthorized=false;nativeConfirmEach=true;policy=if(confirmExplicitRequests)"always" else "optional";resetUsageConfirmation()}
+        if(resetUsage){allActionsPreauthorized=false;resetUsageConfirmation()}
         try{
             val saved=accountRecord()
             if(account?.enabled==true){
@@ -395,7 +391,7 @@ internal object AssistantSession {
     }
     private fun beginAccountChange(){
         stopOperationalWork()
-        applyRosieAccess(accessPreferences.ended(accountChange=true))
+        applyRosieAccess(accessPreferences.ended())
     }
     fun signIn(reuse:String?, launch:(Uri)->Unit) {
         if(busy)return
@@ -660,9 +656,8 @@ internal object AssistantSession {
             now<it.until&&mediaPreauthorized
     }?.target
 
-    fun controlPlayback(control:PlaybackControl,target:PlaybackTarget,individuallyApproved:Boolean,voiceScope:()->Boolean){
-        val approved={mediaPreauthorized||individuallyApproved&&voiceApprovalAllowed}
-        runPlayback(control,target,{approved()&&voiceScope()})
+    fun controlPlayback(control:PlaybackControl,target:PlaybackTarget,voiceScope:()->Boolean){
+        runPlayback(control,target,{mediaPreauthorized&&voiceScope()})
     }
     private fun streamFor(target:PlaybackTarget)=recentStream?.takeIf{
         it.player==MediaNavigation.parentPlayer(target)&&it.epoch==nativePermissionEpoch&&it.thread==activeThread&&it.revision==StremioImport.revision
@@ -704,7 +699,7 @@ internal object AssistantSession {
             reportLocalReply("Bring the Stremio 2D player or its track menu to the front first.")
             return
         }
-        if(command.op==PlayerOp.RESUME){controlPlayback(PlaybackControl.RESUME,target,false,scope);return}
+        if(command.op==PlayerOp.RESUME){controlPlayback(PlaybackControl.RESUME,target,scope);return}
         val last=streamFor(target)
         val current=playerQuestion?.takeIf{it.op==operation&&it.target==target&&it.epoch==nativePermissionEpoch&&
             it.thread==activeThread&&it.serial==replySerial&&SystemClock.elapsedRealtime()<it.until}
@@ -838,13 +833,10 @@ internal object AssistantSession {
     }
 
     // Local panel, voice service and the fixed debug navigation check only.
-    fun runQuestCommand(command:QuestCommand,panel:android.app.Activity?=null,reviewed:Boolean=false,scope:()->Boolean){
+    fun runQuestCommand(command:QuestCommand,panel:android.app.Activity?=null,scope:()->Boolean){
         if(busy||policy==null||!scope())return
         if(command is QuestCommand.Help){reportLocalReply(QuestControl.help(command));return}
         if(!nativeToolsAllowed){reportLocalReply("Device tools are off in Custom access.");return}
-        if(!reviewed&&(requireReview||nativeConfirmEach&&!QuestControl.readOnly(command))){
-            reportLocalReply("Open the Assistant panel to confirm a device change.");return
-        }
         val epoch=nativePermissionEpoch
         val thread=activeThread
         val permitted={policy!=null&&nativeToolsAllowed&&nativePermissionEpoch==epoch&&thread==activeThread&&scope()}
@@ -990,10 +982,10 @@ internal object AssistantSession {
         when(step){
             is MediaConversation.Resize->resizePanel(step.request,allowed)
             is PlayerCommand->runPlayer(step,current,allowed)
-            MediaConversation.Next->if(current!=null)startStremioNext(current,false,allowed) else reportLocalReply("Focus Stremio first.")
+            MediaConversation.Next->if(current!=null)startStremioNext(current,allowed) else reportLocalReply("Focus Stremio first.")
             is MediaConversation.Control->{
                 if(current==null)reportLocalReply("Bring the player to the front first.")
-                else controlPlayback(step.value,current,false,allowed)
+                else controlPlayback(step.value,current,allowed)
             }
             is MediaConversation.Search->{
                 if(step.contextual&&current?.app!=MediaApp.YOUTUBE&&!(current==null&&recentYouTube())){
@@ -1072,7 +1064,7 @@ internal object AssistantSession {
         }
     }
 
-    fun startStremioNext(target:PlaybackTarget,individuallyApproved:Boolean,voiceScope:()->Boolean){
+    fun startStremioNext(target:PlaybackTarget,voiceScope:()->Boolean){
         val cursor=lastStremioEpisode
         if(cursor==null){
             reportLocalReply("Start a specific Stremio episode first so I know which episode comes next.")
@@ -1084,9 +1076,9 @@ internal object AssistantSession {
             return
         }
         val request=MediaRequest(MediaApp.STREMIO,"",play=true,topic=false,episode=EpisodeSelection.Next)
-        val permitted={(mediaPreauthorized||individuallyApproved&&voiceApprovalAllowed)&&voiceScope()}
+        val permitted={mediaPreauthorized&&voiceScope()}
         val started=startMediaRequest("Play the next episode",request,launcher,null,permitted,
-            {MediaNavigation.playbackTarget()==target},true,individuallyApproved){ActionResult("unavailable","The requested Stremio episode link was unavailable.")}
+            {MediaNavigation.playbackTarget()==target},true,false){ActionResult("unavailable","The requested Stremio episode link was unavailable.")}
         if(!started)reportLocalReply("Stremio focus or playback permissions changed. Ask again with Stremio active.")
     }
 
@@ -1407,7 +1399,7 @@ internal object AssistantSession {
         return send(prompt,BackgroundActions(app,prompt,scope),contextCheck=true)
     }
 
-    fun send(text:String,nativeExecutor:NativeExecutor?=null,shellReady:Boolean=false,forceApproval:Boolean=false,vision:ByteArray?=null,spokenRequest:Boolean=false,contextCheck:Boolean=false,onOpening:((String)->Unit)?=null):Boolean {
+    fun send(text:String,nativeExecutor:NativeExecutor?=null,shellReady:Boolean=false,vision:ByteArray?=null,spokenRequest:Boolean=false,contextCheck:Boolean=false,onOpening:((String)->Unit)?=null):Boolean {
         val prompt=text.trim()
         if(busy||prompt.isBlank()||prompt.length>24_000)return false
         if(policy==null){notice("Open the Assistant panel to start a session.");return false}
@@ -1435,7 +1427,7 @@ internal object AssistantSession {
             customAccess->"In Custom access, enable Device tools, Find and open apps, and Close eligible apps."
             else->"Choose Start Rosie in the Assistant panel to enable device control."
         }
-        val preauthorized=allActionsPreauthorized&&!forceApproval
+        val preauthorized=allActionsPreauthorized
         val backend=if(useShell)if(LocalWirelessAdb.ready(nativePermissionEpoch))"wireless ADB" else "Shizuku" else "none"
         val directClose=if(vision==null)DirectClose.target(prompt) else null
         val settingsPages=if(useApps&&directClose==null&&!contextCheck&&instant==null)
@@ -1445,7 +1437,7 @@ internal object AssistantSession {
         playbackQuestion=null
         val requestEpoch=nativePermissionEpoch
         val requestThread=activeThread
-        val candidate=if(useApps&&settingsPages.isEmpty()&&mediaPreauthorized&&!forceApproval&&clarification==null)
+        val candidate=if(useApps&&settingsPages.isEmpty()&&mediaPreauthorized&&clarification==null)
             MediaConversation.proposal(prompt) else null
         val player=candidate?.let{MediaNavigation.playbackTarget()}
         val choice=candidate?.takeIf{player!=null&&when(it.second){

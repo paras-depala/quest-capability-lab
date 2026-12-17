@@ -35,6 +35,11 @@ internal object VoiceUiWords{
     fun natural(s:String,modal:Boolean):UiSpeech?{
         AbortWords.command(s)?.let{return it}
         if(opensAcceptanceChecks(s))return UiSpeech("click",HeadsetAcceptance.TITLE)
+        // Resolve addressed launches before "Assistant open X" becomes a UI click.
+        MediaLaunch.parse(s)?.let {
+            if(modal)return null
+            return it.command()
+        }
         parse(s)?.let{return it}
         val k=key(s)
         if(modal&&k in setOf("discover stremio actions","export stremio actions"))return UiSpeech("click",k)

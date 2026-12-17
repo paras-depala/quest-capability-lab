@@ -12,15 +12,13 @@ internal data class RosieAccess(
     val media: Boolean = true,
     val room: Boolean = true,
     val shellTools: Boolean = true,
-    val confirmNative: Boolean = false,
-    val confirmRequests: Boolean = false,
     val remember: Boolean = true
 ) {
     val backgroundAllowed get() = voice && background
     val appsAllowed get() = nativeTools && appTools
     val mediaAllowed get() = appsAllowed && media
     val shellAllowed get() = appsAllowed && shellTools
-    val approval get() = if (confirmRequests) "always" else "optional"
+    val approval get() = "optional"
 
     // Stop listening is a pause. Only an explicit start may resume the recorder.
     fun panelDefaults(policy: String?, busy: Boolean) =
@@ -30,16 +28,12 @@ internal data class RosieAccess(
 
     fun whileEditing(listening: Boolean) = copy(voice = listening && voice)
 
-    fun ended(accountChange: Boolean = false) = copy(
-        voice = false, room = false, shellTools = false,
-        confirmNative = accountChange || confirmNative
-    )
+    fun ended() = copy(voice = false, room = false, shellTools = false)
 
     fun shouldSpeak(listening: Boolean) = if (listening) voiceReplies else speak
 
     // A force-stop can discard edits. Its optional pre-approval is never saved.
-    fun maySkipCloseApproval(explicit: Boolean) =
-        explicit && shellAllowed && !confirmNative && !confirmRequests
+    fun maySkipCloseApproval(explicit: Boolean) = explicit && shellAllowed
 
     fun preferences() = mapOf(
         "ordinary_mic" to voice,
@@ -52,8 +46,6 @@ internal data class RosieAccess(
         "ordinary_media" to media,
         "ordinary_room" to room,
         "ordinary_shell" to shellTools,
-        "ordinary_confirm_native" to confirmNative,
-        "ordinary_confirm_requests" to confirmRequests,
         "ordinary_history" to remember
     )
 
@@ -62,8 +54,9 @@ internal data class RosieAccess(
             // Prior versions also wrote ordinary_voice_navigation=false on Stop.
             // ordinary_mic carries the actual custom choice. ordinary_speak only
             // controlled replies with the mic off. Neither changes the other.
-            fun enabled(key: String, default: Boolean = true) =
-                if (key in saved) saved[key] == true else default
+            // The retired confirmation switches selected a prompt style, not
+            // a capability. Restore only the individual capability choices.
+            fun enabled(key: String) = key !in saved || saved[key] == true
             return RosieAccess(
                 voice = enabled("ordinary_mic"),
                 background = enabled("ordinary_background"),
@@ -75,8 +68,6 @@ internal data class RosieAccess(
                 media = enabled("ordinary_media"),
                 room = enabled("ordinary_room"),
                 shellTools = enabled("ordinary_shell"),
-                confirmNative = enabled("ordinary_confirm_native", false),
-                confirmRequests = enabled("ordinary_confirm_requests", false),
                 remember = enabled("ordinary_history")
             )
         }

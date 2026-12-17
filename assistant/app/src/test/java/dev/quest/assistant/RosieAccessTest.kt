@@ -16,7 +16,6 @@ class RosieAccessTest {
             assertTrue(started.voice && started.background && started.voiceApproval)
             assertTrue(started.shouldSpeak(listening = true))
             assertFalse(SubmissionPolicy.requiresApproval(started.approval, false))
-            assertFalse(SubmissionPolicy.requiresNativeApproval(started.confirmNative, false))
             assertFalse(started.maySkipCloseApproval(explicit = false))
             assertTrue(started.maySkipCloseApproval(explicit = true))
         }
@@ -33,14 +32,28 @@ class RosieAccessTest {
         assertFalse(restarted.shouldSpeak(false))
         assertFalse(restarted.nativeTools || restarted.appsAllowed || restarted.mediaAllowed || restarted.shellAllowed)
         assertFalse(restarted.remember)
-        assertTrue(SubmissionPolicy.requiresApproval(restarted.approval, false))
+        assertFalse(SubmissionPolicy.requiresApproval(restarted.approval, false))
         assertFalse(restarted.maySkipCloseApproval(true))
         assertNull(RosieAccess.restore(old + ("ordinary_mic" to false)).start(false))
     }
 
+    @Test fun legacyConfirmationSwitchesCannotBlockRoutineRequestsOrGrantForceStop() {
+        val legacy = mapOf("ordinary_confirm_requests" to true, "ordinary_confirm_native" to true)
+        val migrated = RosieAccess.restore(legacy)
+        assertTrue(migrated.preferences().keys.intersect(legacy.keys).isEmpty())
+        for (access in listOf(migrated, RosieAccess.restore(migrated.preferences()))) {
+            for (scope in listOf(requireNotNull(access.panelDefaults(null, false)), requireNotNull(access.start(false)))) {
+                assertTrue(scope.appsAllowed && scope.mediaAllowed && scope.shellAllowed)
+                assertTrue(SubmissionPolicy.canSend(scope.approval, true, true, true, false, "Hello"))
+                assertFalse(SubmissionPolicy.requiresApproval(scope.approval, false))
+                assertFalse(scope.maySkipCloseApproval(false))
+            }
+        }
+    }
+
     @Test fun savedChoicesAreIndependentOfTemporarySessionGrants() {
         val custom = defaults.copy(background = false, voiceReplies = false, voiceApproval = false,
-            room = false, shellTools = false, media = false, confirmNative = true)
+            room = false, shellTools = false, media = false)
         val restored = RosieAccess.restore(custom.preferences())
         assertEquals(custom, restored)
         val started = requireNotNull(restored.start(false))
@@ -48,7 +61,6 @@ class RosieAccessTest {
         assertFalse(started.background || started.shouldSpeak(true) || started.voiceApproval)
         assertTrue(started.shouldSpeak(false))
         assertFalse(started.room || started.shellAllowed || started.mediaAllowed)
-        assertTrue(SubmissionPolicy.requiresNativeApproval(started.confirmNative, false))
         assertFalse(started.maySkipCloseApproval(true))
         assertFalse(defaults.copy(appTools = false).mediaAllowed)
         assertFalse(defaults.copy(appTools = false).shellAllowed)
@@ -74,15 +86,14 @@ class RosieAccessTest {
     }
 
     @Test fun accountChangeAndEndRevokeSensitiveAccessAndPreserveRestrictions() {
-        val restricted = defaults.copy(appTools = false, confirmRequests = true)
-        for (change in listOf(false, true)) {
-            val ended = restricted.ended(accountChange = change)
-            assertFalse(ended.voice || ended.room || ended.shellAllowed || ended.appsAllowed)
+        for (access in listOf(defaults, defaults.copy(appTools = false))) {
+            val ended = access.ended()
+            assertFalse(ended.voice || ended.room || ended.shellAllowed)
+            assertEquals(access.appsAllowed, ended.appsAllowed)
             assertFalse(ended.maySkipCloseApproval(true))
-            assertTrue(SubmissionPolicy.requiresApproval(ended.approval, false))
-            assertNull(restricted.panelDefaults(ended.approval, busy = false))
+            assertFalse(SubmissionPolicy.requiresApproval(ended.approval, false))
+            assertNull(access.panelDefaults(ended.approval, busy = false))
         }
-        assertTrue(defaults.ended(accountChange = true).confirmNative)
     }
 
     @Test fun neitherModeBypassesAccountUsageOrModelRequirements() {

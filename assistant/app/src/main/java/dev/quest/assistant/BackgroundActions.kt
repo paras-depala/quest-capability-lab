@@ -34,8 +34,7 @@ internal class BackgroundActions(context:Context,private val text:String,private
                         result.complete(ActionResult("unavailable","The requested app or media service was unavailable."))
                     return@post
                 }
-                val words=MediaRules.normalized(text)
-                val launch=Regex("""^(?:please )?(?:open|launch|start) (.+)$""").matchEntire(words)?.groupValues?.get(1)
+                val launch=MediaLaunch.requestedName(text)
                 val value=when(action.name){
                     QuestSettingsTool.NAME -> {
                         val page=QuestSettingsTool.target(action.value)
@@ -43,7 +42,7 @@ internal class BackgroundActions(context:Context,private val text:String,private
                             MediaNavigation.openQuestPage(page)?.let{ActionResult("unconfirmed",it)}?:unavailable
                         else unavailable
                     }
-                    "find_installed_apps" -> if(launch!=null&&MediaRules.normalized(action.value) in launch)
+                    "find_installed_apps" -> if(launch!=null&&action.value.trim().equals(launch,true))
                         apps.find(action.value,targets) else unavailable
                     "launch_installed_app" -> targets.get(action.value)?.takeIf{launch!=null&&valid()}?.let(apps::launch)?:unavailable
                     "get_status" -> ActionResult("observed","Current assistant mode is "+session.mode+".")

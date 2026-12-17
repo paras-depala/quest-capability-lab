@@ -38,7 +38,7 @@ internal class RoomVoice(
     private fun local() = listening && foreground() && !service && session.voiceModeActive && session.microphoneAllowed
     private fun context() = listOf(focusTicket(), session.account?.id, session.activeThreadId(), session.nativePermissionEpoch).joinToString("|")
     private fun captureKey() = listOf(owners.generation, context(), session.mode, session.operationToken(), session.replySerial, ticket).joinToString("|")
-    private val spatial: (UiSpeech) -> Boolean = { foreground() && it.verb in setOf("click", "read") && control(it, false) }
+    private val spatial: (UiSpeech) -> Boolean = { foreground() && it.verb in setOf("click", "read", "open media") && control(it, false) }
     private val refresh: () -> Unit = { sync(); changed() }
     private val nav: VoiceNavigation = VoiceNavigation(
         room, ::local, { false }, { !foreground() || voiceApproval() || VisionCapture.capturing() || session.mediaSettingsOpen },
@@ -249,16 +249,16 @@ internal class RoomVoice(
         return if (task.isEmpty() || task == status) status else "$status\n$task"
     }
 
-    fun launch(app: MediaApp) {
-        if (!foreground() || session.busy) return
-        if (!session.appsPreauthorized) { review(); return }
-        val apps = InstalledApps(room)
-        val launcher = apps.mediaLauncher(app, false)
-        session.reportLocalReply(launcher.target?.let { apps.launch(it).detail } ?: launcher.detail)
+    fun launch(request: MediaLaunch): Boolean {
+        if (!foreground() || session.busy || voiceApproval()) return false
+        if (!session.appsPreauthorized) return unavailable("App access is off in Custom access.")
+        val result = InstalledApps(room).openMedia(request)
+        session.reportLocalReply(result.detail)
+        return result.successful
     }
 
-    private fun review(): Boolean {
-        report("Open the full window to review this request or change Custom access.")
+    private fun unavailable(message: String): Boolean {
+        session.reportLocalReply(message)
         return false
     }
 
@@ -268,7 +268,7 @@ internal class RoomVoice(
         if (!foreground() || session.busy || text.isBlank() || voiceApproval() ||
             spoken && (!local() || !granted())) return false
         if (spoken) heard(text) else detail = ""
-        if (reviewFirst || session.requireReview) return review()
+        if (reviewFirst) return unavailable("Please repeat the app name and what to play.")
         val generation = owners.generation
         val epoch = session.nativePermissionEpoch
         val scope = { foreground() && generation == owners.generation && epoch == session.nativePermissionEpoch &&
@@ -277,14 +277,14 @@ internal class RoomVoice(
         silence()
         if (service) BackgroundVoiceService.yieldAudio()
         QuestCommand.parse(text)?.let {
-            if (session.nativeConfirmEach && !QuestControl.readOnly(it)) return review()
             session.runQuestCommand(it, room, scope = scope)
             return true
         }
+        MediaLaunch.parse(text)?.let { return launch(it) }
         if (QuestSettingsTool.pages(text).isEmpty()) {
             val step = session.playerAnswer(text) ?: MediaConversation.parse(text)
             if (step != null) {
-                if (!session.canFollow(step)) return review()
+                if (!session.canFollow(step)) return unavailable("Check app and media access in Custom access.")
                 session.followMedia(text, step, spoken) {
                     if (step is MediaConversation.Resize) scope()
                     else session.nativePermissionEpoch == epoch && (!spoken || session.voiceModeActive)
@@ -293,7 +293,8 @@ internal class RoomVoice(
             }
             val request = media ?: session.movieChoice(text) ?: MediaRules.parse(text)
             if (request != null) {
-                if (request.confirmAppName || !session.mediaPreauthorized) return review()
+                if (request.confirmAppName) return unavailable("Which app should I use? Please repeat the request with its name.")
+                if (!session.mediaPreauthorized) return unavailable("Check app and media access in Custom access.")
                 val apps = InstalledApps(room)
                 val launcher = apps.mediaLauncher(request.app, request.stremio2DOnly)
                 val target = launcher.target ?: run { report(launcher.detail); return false }
@@ -301,13 +302,15 @@ internal class RoomVoice(
                 return session.startMedia(text, request, target, spokenRequest = spoken) { apps.launch(target) }
             }
         }
-        if (SubmissionPolicy.requiresApproval(session.policy, session.requireReview)) return review()
         if (!session.canChat()) { report("Open the full window to finish ChatGPT setup."); return false }
         val elevated = session.shellToolsAllowed && shell.ready()
-        val executor = if (session.nativeToolsAllowed) tools.bind(session.nativeConfirmEach,
+        val executor = if (session.nativeToolsAllowed) tools.bind(false,
             session.installedAppsAllowed, elevated, session.allActionsPreauthorized) {
-            scope() && session.nativeToolsAllowed && session.creditsVerified
-        } ?: return review() else null
+            // LocalActionController checks the focused owner until dispatch. The
+            // requested media window may then take XR focus during verification.
+            session.nativePermissionEpoch == epoch && session.nativeToolsAllowed && session.creditsVerified &&
+                (!spoken || session.voiceModeActive && granted())
+        } ?: return unavailable("The room is no longer active. Please try again.") else null
         before = session.replySerial
         voiceTurn = true
         // Prepare audio silently while the answer streams. Only an exact opening

@@ -67,6 +67,12 @@ internal class InstalledApps(private val context:Context){
             other.joinToString()+".")
         return MediaLauncher(null,app.missingLauncherDetail)
     }
+    fun openMedia(request:MediaLaunch):ActionResult {
+        val launcher=mediaLauncher(request.app,request.stremio2DOnly)
+        val target=launcher.target ?: return ActionResult("unavailable",launcher.detail)
+        return launch(target)
+    }
+
     /** Exact public launcher label or the package that was focused at request time. */
     fun panelOwner(name:String?,focused:String?):Pair<String,Int>?{
         val pkg=when(name){

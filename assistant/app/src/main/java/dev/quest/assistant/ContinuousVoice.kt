@@ -94,6 +94,8 @@ internal object ContinuousVoice {
         if(headset)return if(QuestControl.spoken(value,media)!=null)null else Rejection.SCORE
         if(QuestSettingsTool.pages(value.text).isNotEmpty())
             return if(QuestControl.settingsPrompt(value,media))null else Rejection.SCORE
+        if(MediaLaunch.parse(value.text)!=null)
+            return if(value.usableForControl()&&(!media||value.noSpeech<=.35f))null else Rejection.SCORE
         if(MediaConversation.searchOnly(value.text))return null
         if(media){
             if(!value.usableForControl()||value.noSpeech>.35f)return Rejection.SCORE

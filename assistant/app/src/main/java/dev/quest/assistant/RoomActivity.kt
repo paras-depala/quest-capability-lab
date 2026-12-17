@@ -232,7 +232,7 @@ class RoomActivity : AppSystemActivity() {
                     else "Device tools are off in Custom access.")
                 return true
             }
-            "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let(voice::launch);return true}
+            "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let{voice.launch(MediaLaunch(it,c.value=="2d"))};return true}
             "playback help"->{session.reportLocalReply("Focus a supported player with background listening enabled.");return true}
         }
         if(c.verb=="click")when(VoiceUiWords.key(c.target)){
