@@ -70,20 +70,33 @@ internal object ContinuousVoice {
         }
     }
 
-    fun accept(value: QuietTranscript?, media: Boolean, followUp: Boolean, previous: String, stremio:Boolean=false): Boolean {
-        if(stremio&&value!=null&&localPlayer(value)!=null)
-            return previous.isEmpty()||!VoiceTurnRouter.echo(value.text,previous)
-        if (value == null || !value.usableForPrompt() || value.confidence !in 0f..1f || value.noSpeech !in 0f..1f) return false
-        val words = MediaRules.normalized(value.text)
-        if (words.isEmpty() || words.length > 500 || incidental.matches(words) && !(stremio && words=="subtitles" && value.usableForControl() && value.noSpeech<=.35f) ||
-            ApprovalWords.decisionPhrase(value.text) || AbortWords.command(value.text) != null ||
-            previous.isNotEmpty() && VoiceTurnRouter.echo(value.text,previous)) return false
-        if (MediaConversation.searchOnly(value.text))return true
-        if (media) {
-            if (!value.usableForControl() || value.noSpeech > .35f) return false
-            if (!request.containsMatchIn(words) && !addressed.containsMatchIn(words) && !followUp && MediaConversation.parse(value.text)==null && MediaConversation.proposal(value.text)==null) return false
+    // Confidence describes the decoder, not the reason a turn was dropped.
+    // Return only closed categories, never the transcript or a proposed action.
+    enum class Rejection { EMPTY, METRICS, SCORE, LENGTH, INCIDENTAL, DECISION, ABORT, ECHO, MEDIA }
+    fun accept(value:QuietTranscript?,media:Boolean,followUp:Boolean,previous:String,stremio:Boolean=false)=
+        rejection(value,media,followUp,previous,stremio)==null
+
+    fun rejection(value:QuietTranscript?,media:Boolean,followUp:Boolean,previous:String,stremio:Boolean=false):Rejection? {
+        if(value==null)return Rejection.EMPTY
+        if(value.confidence !in 0f..1f||value.noSpeech !in 0f..1f)return Rejection.METRICS
+        if(stremio&&localPlayer(value)!=null)
+            return if(previous.isNotEmpty()&&VoiceTurnRouter.echo(value.text,previous))Rejection.ECHO else null
+        if(!value.usableForPrompt())return Rejection.SCORE
+        val words=MediaRules.normalized(value.text)
+        if(words.isEmpty())return Rejection.EMPTY
+        if(words.length>500)return Rejection.LENGTH
+        if(incidental.matches(words)&&!(stremio&&words=="subtitles"&&value.usableForControl()&&value.noSpeech<=.35f))
+            return Rejection.INCIDENTAL
+        if(ApprovalWords.decisionPhrase(value.text))return Rejection.DECISION
+        if(AbortWords.command(value.text)!=null)return Rejection.ABORT
+        if(previous.isNotEmpty()&&VoiceTurnRouter.echo(value.text,previous))return Rejection.ECHO
+        if(MediaConversation.searchOnly(value.text))return null
+        if(media){
+            if(!value.usableForControl()||value.noSpeech>.35f)return Rejection.SCORE
+            if(!request.containsMatchIn(words)&&!addressed.containsMatchIn(words)&&!followUp&&
+                MediaConversation.parse(value.text)==null&&MediaConversation.proposal(value.text)==null)return Rejection.MEDIA
         }
-        return value.usableForControl() || (!media && value.confidence >= .65f && !request.containsMatchIn(words))
+        return if(value.usableForControl()||(!media&&value.confidence>=.65f&&!request.containsMatchIn(words)))null else Rejection.SCORE
     }
     // Only after a verified pause in the same player. Never send these short
     // contextual alternatives to an app or apply them to a different window.

@@ -188,6 +188,20 @@ internal class PlayerView(val nodes:List<PlayerNode>,episodeTitle:String?=null){
         version215&&!multipleSources&&delay&&!disabled&&it.owner !in languages.map{r->r.owner}&&
             (compact==null||it.owner in formats&&it.spec?.code !in setOf(null,"off","original"))
     }
+    // A marked language outranks a file name inferred from the settings.
+    // For the same language keep the more specific variant. Never collapse
+    // two conflicting explicit markers into one apparent selection.
+    fun selectedTracks(active:TrackRow?):List<TrackRow>{
+        if(disabled)return emptyList()
+        val left=languages.filter{it.selected}
+        val right=sources.filter{it.selected}
+        if(left.isEmpty())return right.ifEmpty{listOfNotNull(active)}
+        if(left.size>1||right.size>1)return left+right
+        val language=left.single().spec?:return left
+        val file=right.singleOrNull()?:active?:return left
+        if(language.code==file.spec?.code&&language.variant.isEmpty())return listOf(file)
+        return if(right.isEmpty()||language==file.spec)left else left+right
+    }
     // The full-width, numbered episode rows are direct children of the vertical
     // container. Season tabs are a separate horizontal list inside it.
     private val episodePages=if(episodeTitle==null||modal||overlay||

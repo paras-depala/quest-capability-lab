@@ -153,4 +153,54 @@ class CompactSubtitlesTest {
         check(noDelay.activeSource(true)==null)
         check(noDelay.sources.none{it.selected})
     }
+
+    @Test fun partialCaptionsDoNotMatchDialogueOrSplitACompoundRequest(){
+        val partial=TrackSpec("en","signs and songs")
+        for(label in listOf("English (Signs & Songs)","English Signs and Songs",
+            "English Songs / Signs","eng (Songs and Signs)")){
+            check(TrackSpec.read(label)==partial)
+            check(!TrackSpec("en").matches(label))
+            check(partial.matches(label))
+        }
+        check(TrackSpec("en").matches("English (Full)"))
+        check(!partial.matches("English (Full)"))
+        check(TrackSpec.read("Signs & Songs")==null)
+        check(TrackSpec.read("English forced signs and songs")==null)
+        check(PlayerWords.parse("Japanese audio and English signs and songs subtitles")==
+            PlayerCommand(PlayerOp.SET,TrackKind.AUDIO,TrackSpec("ja"),partial))
+        check(PlayerWords.parse("English subtitles and close Stremio")==null)
+    }
+
+    @Test fun explicitLanguageBeatsInferenceButConflictingMarkersNeverConfirm(){
+        val plain=picker()
+        fun menu(vararg marked:Int)=PlayerView(plain.mapIndexed{i,node->node.copy(selected=i in marked)})
+        fun decide(v:PlayerView,code:String)=PlayerPlan(
+            PlayerCommand(PlayerOp.SET,TrackKind.SUBS,TrackSpec(code)),true,true).advance(v,0)
+        check((decide(menu(5),"ja") as PlayerEffect.End).evidence==MediaEvidence.TRACK)
+        check(decide(menu(5),"en")==PlayerEffect.Click(3))
+        check((decide(menu(3,8),"en") as PlayerEffect.End).evidence==MediaEvidence.TRACK)
+        for(v in listOf(menu(3,5),menu(5,8))){
+            for(code in listOf("en","ja","off")){
+                check((decide(v,code) as PlayerEffect.End).evidence==MediaEvidence.UNVERIFIED)
+            }
+        }
+        val partial=PlayerView(menu(3).nodes.map{
+            if(it.text=="English (Full)")it.copy(text="English (Signs & Songs)") else it
+        })
+        check(decide(partial,"en")==PlayerEffect.Click(3))
+        val duplicate=PlayerView(partial.nodes+listOf(PlayerNode(parent=2,click=true),PlayerNode("English",plain.size)))
+        check((decide(duplicate,"en") as PlayerEffect.End).evidence==MediaEvidence.UNVERIFIED)
+    }
+
+    @Test fun markedOffCannotBecomeTheLanguageToRestore(){
+        val view=PlayerView(listOf(PlayerNode("Drag handle"),PlayerNode("Subtitles"),
+            PlayerNode("Off",click=true,selected=true),PlayerNode("English",click=true),
+            PlayerNode("Japanese",click=true)))
+        fun plan(code:String)=PlayerPlan(PlayerCommand(PlayerOp.SET,TrackKind.SUBS,TrackSpec(code)),
+            true,true,prior=TrackSpec("ja"))
+        val disabled=plan("off")
+        check((disabled.advance(view,0) as PlayerEffect.End).evidence==MediaEvidence.TRACK)
+        check(disabled.applied==null)
+        check(plan("on").advance(view,0)==PlayerEffect.Click(4))
+    }
 }

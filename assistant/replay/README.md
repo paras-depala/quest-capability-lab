@@ -26,6 +26,12 @@ Run `python assistant/scripts/replay-stremio.py --diagnose-pgs`. This diagnostic
 
 The .77 reference passed the four cases with a handle. All four cases without a handle failed. Both sets now run in the default suite. Use the `PGS` filter to also exercise delayed rows, switching between menus, manual dismissal, a changed playback position, short replies and cancellation. A verified menu pause may support an explicit Resume on the same player. The menu must never trigger automatic playback.
 
+## Replay the .78 language and speech failures
+
+Run `python assistant/scripts/replay-stremio.py "Signs and Songs"` to vary the source name independently of the left language in both menu layouts. A partial English source can appear after choosing Japanese. A plain English request must click the unique English language once. If the source stays partial and the selection cannot be proved, the expected outcome is UNVERIFIED.
+
+Run `python assistant/scripts/replay-stremio.py "latency "` to exercise cancelled previews, an invalid high-scoring decode, a clipped action prefix, Stop and long dictation. The mock supplies decoder outcomes. The Quest-only `check-voice-latency.py --stremio-flow` also checks the installed native preview interface using a retired ticket and a fresh one in a separate synthetic process. It measures fixed clips without microphone access.
+
 ## Test boundary
 
 The script compiles the production QuietDecoder (with synthetic native returns), StremioRunner, PlayerPlan, PlayerView, PlayerWords, StremioPlayer, MediaConversation, voice gates, retry policy and endpoint directly. The host supplies synthetic Android nodes, an advancing playback clock, virtual Handler, controlled audio state, fixture title and a minimal command adapter. Stubs for unrelated integrations stop on unexpected use. No replay classes enter the APK.

@@ -450,10 +450,11 @@ class BackgroundVoiceService : Service() {
             }else if(!busy&&window.awake(now)&&value!=null){
                 val nearby=mediaAtCapture||mediaPlaying()
                 val follow=session.playerAnswer(value.text)!=null||session.awaitingPlaybackDetail(value.text)
-                if(ContinuousVoice.accept(value,nearby,follow,if(now<echoUntil)lastSpoken else "",
-                        session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")){
+                val rejection=ContinuousVoice.rejection(value,nearby,follow,if(now<echoUntil)lastSpoken else "",
+                        session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")
+                if(rejection==null){
                     route(ContinuousVoice.clean(value.text),value.usableForControl())
-                }else trace("ignored media="+nearby+" kind="+ContinuousVoice.kind(value))
+                }else trace("ignored media="+nearby+" kind="+ContinuousVoice.kind(value)+" reason="+rejection.name)
             }
         }
     }

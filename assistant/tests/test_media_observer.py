@@ -19,13 +19,15 @@ class ObserverTest(unittest.TestCase):
         prefix = "      1234567890.010 123 123 I QuestContinuous: "
         ok = ["decoded=empty retry=true pass=LANGUAGE initial=conversation_score id=1 endpoint_ms=640 "
               "queue_ms=1 first_ms=632 fallback=false retry_ms=931 ready_ms=2204",
-              "recovery_budget id=2", "ignored kind=track_scope", "ignored media=true kind=incidental",
+              "ignored media=false kind=control_score reason=LENGTH", "inference_wait_ms=413",
+              "decode_limit pass=preview", "recovery_budget id=2", "ignored kind=track_scope", "ignored media=true kind=incidental",
               "player_ui=SET sheet=SUBS overlay=false hidden=false transport=false rows=2 sources=1 selection=0 scroll=false",
               "player_ui=ASK sheet=AUDIO overlay=false hidden=false transport=false rows=2 sources=0 selection=0 scroll=false",
               "player_layout children=10 anonymous=6 interactive=5 delay=true","mic_gap_ms=512","chat tools=true",
               "player_end=UNVERIFIED effects=1 ms=2250 reason=none retry=animation",
               "completed id=3 action_ms=2250 total_ms=3421 outcome=UNVERIFIED", "voice_off"]
-        invalid = [ok[0] + " text=personal", "decoded=personal", "media=personal", "result=personal",
+        invalid = [ok[0] + " text=personal", "decoded=personal", "media=personal", "decode_limit pass=personal",
+                   "ignored media=false kind=control_score reason=personal", "inference_wait_ms=15 text=private", "result=personal",
                    "player_end=MENU effects=1 ms=365 reason=personal retry=none", "ignored kind=personal", "voice_off secret", "check TRACKS step=1 running",
                    "player_layout children=10 anonymous=6 interactive=5 delay=true secret","chat tools=personal"]
         rows = [prefix + s for s in ok + invalid] + [prefix.replace("QuestContinuous", "Other") + "voice_off"]

@@ -31,6 +31,14 @@ internal object SpeechTiming {
             samples.fill(0)
             val expected=if(index<7)checkNotNull(MediaConversation.parse(phrase)) else null
             if(index==0)QuietDecoder.decode(clip,false,false,true,{false},{_,_->true})
+            // Check that retiring a speculative decode leaves the next job usable.
+            // This standalone synthetic process never starts a live recorder.
+            if(flow&&index==2){
+                val window=QuietDecoder.context(clip.size)
+                QuietNative.cancelPreview(1L)
+                check(QuietNative.decodePreview(clip,FloatArray(3),window,1L)==null)
+                check(!QuietNative.decodePreview(clip,FloatArray(3),window,2L).isNullOrBlank())
+            }
             for(mix in listOf("clean","mixed")){
                 if(mix=="mixed")for(i in clip.indices){
                     // The final negative contains the competing dialogue alone.

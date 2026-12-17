@@ -123,7 +123,10 @@ VOICE = re.compile("|".join((
     rf"decoded={_KIND} retry={_BOOL} pass=(?:PICKER|LANGUAGE|STATUS|PAUSED|SEARCH|NONE)(?: initial={_KIND})?"
     rf" id={_MS} endpoint_ms={_MS} queue_ms={_MS} first_ms={_MS} fallback={_BOOL} retry_ms={_MS} ready_ms={_MS}",
     rf"(?:expired_or_cancelled|queue_full|recovery_budget|ignored kind=brief) id={_MS}",
-    rf"ignored media={_BOOL} kind=(?:{_KIND}|resume_scope)",
+    rf"ignored media={_BOOL} kind=(?:{_KIND}|resume_scope)"
+    r"(?: reason=(?:EMPTY|METRICS|SCORE|LENGTH|INCIDENTAL|DECISION|ABORT|ECHO|MEDIA))?",
+    rf"inference_wait_ms={_MS}",
+    r"decode_limit pass=(?:preview|fast|full|beam)",
     r"ignored kind=(?:track_scope|echo|stale_owner|barge_gate|opposite_expired|resume_unverified)",
     r"command=(?:PAUSE|RESUME|STOP|OFF|STATUS)|media=PlayerCommand",
     rf"routed id={_MS} elapsed_ms={_MS}",

@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <whisper.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <string>
@@ -9,6 +10,29 @@
 namespace {
 std::mutex mutex;
 whisper_context *model=nullptr;
+
+// Only speculative Stremio jobs have a positive ticket. The microphone owner
+// invalidates a preview when speech continues, even if inference has started.
+// Never take the model mutex in the cancellation path.
+std::atomic<jlong> cancelled_preview{0};
+constexpr int short_token_limit=48;
+struct DecodeGuard {
+    jlong preview;
+    std::atomic<bool> limited{false};
+    explicit DecodeGuard(jlong id):preview(id) {}
+    bool cancelled() const {
+        return preview>0 && preview<=cancelled_preview.load();
+    }
+};
+bool abort_decode(void *opaque) {
+    auto &job=*static_cast<DecodeGuard *>(opaque);
+    return job.cancelled() || job.limited.load();
+}
+// max_tokens alone returns a plausible *prefix*. Discard the entire pass
+// when a decoder reaches the limit, including any apparent command.
+void observe_length(whisper_context *,whisper_state *,const whisper_token_data *,int n,float *,void *opaque) {
+    if(n>=short_token_limit)static_cast<DecodeGuard *>(opaque)->limited.store(true);
+}
 void quiet_log(enum ggml_log_level, const char *, void *) {}
 jstring utf8_string(JNIEnv *env,const std::string &s) {
     jbyteArray bytes=env->NewByteArray(static_cast<jsize>(s.size()));
@@ -45,12 +69,13 @@ Java_dev_quest_assistant_QuietNative_prepare(JNIEnv *env,jobject,jstring path) {
     env->ReleaseStringUTFChars(path,p);
     return model?JNI_TRUE:JNI_FALSE;
 }
-static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool short_command,bool decision,int context) {
+static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool short_command,bool decision,int context,jlong preview=0) {
     if (!pcm||!metrics||env->GetArrayLength(metrics)<2) return nullptr;
     const jsize n=env->GetArrayLength(pcm);
     if(n<32000||n>480000) return nullptr;
     std::lock_guard<std::mutex> guard(mutex);
-    if (!model) return nullptr;
+    DecodeGuard job(preview);
+    if (!model || job.cancelled()) return nullptr;
     try {
         std::vector<jshort> shorts(n);
         env->GetShortArrayRegion(pcm,0,n,shorts.data());
@@ -64,6 +89,17 @@ static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool s
         if(decision)p.beam_search.beam_size=3;
         // One encoder position per 20 ms. Never crop any recorded speech.
         if(context && (context < (n+319)/320 || context>whisper_n_audio_ctx(model)))return nullptr;
+        // Four seconds of speech should never consume 48 model tokens.
+        // Do not crop longer speech or apply a vocabulary or language hint.
+        if(n<=64000) {
+            p.max_tokens=short_token_limit;
+            p.logits_filter_callback=observe_length;
+            p.logits_filter_callback_user_data=&job;
+        }
+        if(preview>0) {
+            p.abort_callback=abort_decode;
+            p.abort_callback_user_data=&job;
+        }
         p.audio_ctx=context;
         p.n_threads=4;
         p.language="en";
@@ -85,6 +121,14 @@ static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool s
         p.logprob_thold=short_command?-1.1f:-0.7f;
         const int rc=whisper_full(model,p,audio.data(),n);
         std::fill(audio.begin(),audio.end(),0.0f);
+        if(job.cancelled())return nullptr;
+        if(job.limited.load()){
+            if(env->GetArrayLength(metrics)>=3){
+                const jfloat limited=1.0f;
+                env->SetFloatArrayRegion(metrics,2,1,&limited);
+            }
+            return nullptr;
+        }
         if(rc!=0)return nullptr;
         std::string text;
         double sum=0.0;
@@ -111,6 +155,18 @@ static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool s
 extern "C" JNIEXPORT jstring JNICALL
 Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jboolean short_command,jboolean decision) {
     return transcribe(env,pcm,metrics,short_command,decision,0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_quest_assistant_QuietNative_cancelPreview(JNIEnv *,jobject,jlong ticket) {
+    jlong last=cancelled_preview.load();
+    while(last<ticket && !cancelled_preview.compare_exchange_weak(last,ticket)) {}
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_quest_assistant_QuietNative_decodePreview(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jint context,jlong ticket) {
+    if(ticket<=0 || context<=0)return nullptr;
+    return transcribe(env,pcm,metrics,false,false,context,ticket);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

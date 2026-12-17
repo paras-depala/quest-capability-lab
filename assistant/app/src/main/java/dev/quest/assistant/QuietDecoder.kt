@@ -3,13 +3,15 @@ package dev.quest.assistant
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /** Single bounded speculative job. Only the microphone owner can publish a result. */
 internal object QuietDecoder {
     private val occupied=AtomicBoolean()
-    private val worker=Executors.newSingleThreadExecutor { r -> Thread(r,"quest-quiet-preview") }
+    private val previews=AtomicLong()
+    private val worker=Executors.newSingleThreadExecutor { r -> Thread(r,"quest-quiet-preview").apply{isDaemon=true} }
     // The native model is serial. Queue here so ownership can be rechecked
     // after waiting, before a superseded preview consumes another inference.
     private val inference=ReentrantLock(true)
@@ -23,15 +25,29 @@ internal object QuietDecoder {
     }
 
     private fun nativePass(clip:ShortArray,window:Int,short:Boolean,decision:Boolean,
-                     cancelled:()->Boolean):QuietTranscript? {
-        val metrics=FloatArray(2)
+                     cancelled:()->Boolean,preview:Long=0):QuietTranscript? {
+        val metrics=FloatArray(3)
+        val waiting=System.nanoTime()
         val text=inference.withLock{
             if(cancelled())return null
+            val wait=(System.nanoTime()-waiting)/1_000_000L
+            if(wait>=100)android.util.Log.i("QuestContinuous","inference_wait_ms="+wait)
             when{
+                preview>0->QuietNative.decodePreview(clip,metrics,window,preview)
                 window==0->QuietNative.decode(clip,metrics,short,decision)
                 decision->QuietNative.decodeTrack(clip,metrics,window)
                 else->QuietNative.decodeFast(clip,metrics,window)
             }
+        }
+        if(cancelled())return null
+        if(metrics[2]!=0f||clip.size<=64000&&text!=null&&text.length>500){
+            android.util.Log.i("QuestContinuous","decode_limit pass="+when{
+                preview>0->"preview"
+                decision->"beam"
+                window!=0->"fast"
+                else->"full"
+            })
+            return null
         }
         if(text.isNullOrBlank()||text.length>4000||metrics.any{!it.isFinite()})return null
         return QuietTranscript(text.trim(),metrics[0],metrics[1])
@@ -65,7 +81,10 @@ internal object QuietDecoder {
     fun finishPreview(clip:ShortArray,first:QuietTranscript?,cancelled:()->Boolean,
                       accept:((QuietTranscript?,Int)->Boolean)?,measureFallback:()->Unit):QuietTranscript?{
         if(cancelled())return null
-        if(first?.usableForControl()==true||accept?.invoke(first,clip.size)==true)return first
+        // Never commit an unusable short preview, regardless of its score.
+        // The fallback reads the complete original clip, never a text prefix.
+        if((clip.size>64000||first==null||first.text.length<=500)&&
+            (first?.usableForControl()==true||accept?.invoke(first,clip.size)==true))return first
         measureFallback()
         return nativePass(clip,0,false,false,cancelled)
     }
@@ -103,9 +122,12 @@ internal object QuietDecoder {
         @Volatile var retried=false
             private set
         private var ticket:AtomicBoolean?=null
+        private var job=0L
         private var pending:Future<QuietTranscript?>?=null
         fun invalidate(){
             ticket?.set(true)
+            if(job>0&&pending?.isDone==false)QuietNative.cancelPreview(job)
+            job=0L
             pending=null
             ticket=null
         }
@@ -117,12 +139,14 @@ internal object QuietDecoder {
             val stale=AtomicBoolean()
             retried=false
             ticket=stale
+            val id=if(shortPreview)previews.incrementAndGet() else 0L
+            job=id
             val copy=ShortArray(maxOf(32000,count))
             samples.copyInto(copy,0,0,count)
             pending=worker.submit<QuietTranscript?> {
                 val cancelled={stale.get()||stopped.get()}
                 try {
-                    if(shortPreview)nativePass(copy,window,false,false,cancelled)
+                    if(shortPreview)nativePass(copy,window,false,false,cancelled,id)
                     else decode(copy,false,false,true,cancelled,accept){retried=true}
                 }
                 finally { copy.fill(0);occupied.set(false) }

@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContinuousVoiceTest {
+    @Test fun gateReasonsAreIndependentOfControlConfidence(){
+        val value=QuietTranscript("English subtitles",.94f,.05f)
+        fun reason(s:String)=ContinuousVoice.rejection(value.copy(text=s),false,false,"",true)
+        assertNull(reason("English subtitles"))
+        assertEquals(ContinuousVoice.Rejection.LENGTH,reason("English subtitles ".repeat(40)))
+        assertEquals(ContinuousVoice.Rejection.DECISION,reason("I approve"))
+        assertEquals(ContinuousVoice.Rejection.ABORT,reason("Stop listening"))
+        assertEquals(ContinuousVoice.Rejection.ECHO,ContinuousVoice.rejection(value,false,false,"English subtitles",true))
+        assertEquals(ContinuousVoice.Rejection.METRICS,ContinuousVoice.rejection(value.copy(confidence=1.01f),false,false,""))
+        assertNull(ContinuousVoice.rejection(value.copy(confidence=.45f),true,false,"",true))
+        assertEquals(ContinuousVoice.Rejection.SCORE,ContinuousVoice.rejection(value.copy(confidence=.44f),true,false,"",true))
+    }
     @Test fun sharedPlayerCommandsAndRecovery(){
         for(s in listOf("Rosie, pause","Could you pause the video?","Pause that please","pause pause"))
             assertEquals(PlaybackControl.PAUSE,MediaConversation.control(s))

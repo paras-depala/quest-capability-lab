@@ -20,7 +20,11 @@ internal data class TrackSpec(val code:String,val variant:String=""){
         return code==row.code&&(if(variant.isEmpty())row.variant in setOf("","original","dubbed") else variant==row.variant)
     }
     companion object {
-        private val variants=listOf("audio description","commentary","forced","sdh","original","dubbed","brazilian","portugal","latin american","spain","us","uk","traditional","simplified")
+        // Punctuation normalization drops '&'. Keep this qualifier together
+        // even when a spoken request also joins audio and subtitles with 'and'.
+        private val signsSongs=Regex("""\b(?:signs? (?:and )?songs?|songs? (?:and )?signs?)\b""")
+        fun normalizeVariants(words:String)=signsSongs.replace(words,"signs songs")
+        private val variants=listOf("signs songs","audio description","commentary","forced","sdh","original","dubbed","brazilian","portugal","latin american","spain","us","uk","traditional","simplified")
         private val names by lazy {
             buildMap<String,String>{
                 for(code in Locale.getISOLanguages()){
@@ -35,7 +39,7 @@ internal data class TrackSpec(val code:String,val variant:String=""){
         }
         private val codes=mapOf("eng" to "en","jpn" to "ja","spa" to "es","deu" to "de","fra" to "fr","por" to "pt","ita" to "it","zho" to "zh")
         fun read(raw:String,spoken:Boolean=false):TrackSpec?{
-            val text=MediaRules.normalized(raw)
+            val text=normalizeVariants(MediaRules.normalized(raw))
             if(text in listOf("off","disabled","none","no subtitles"))return TrackSpec("off")
             if(text=="original"||text=="original audio")return TrackSpec("original")
             val qualifiers=variants.filter{" $text ".contains(" $it ")}
@@ -44,7 +48,7 @@ internal data class TrackSpec(val code:String,val variant:String=""){
             val base=" $text ".replace(" $variant "," ").trim()
             val code=names[base]?:codes[base]?:base.takeIf{it.length==2&&it in Locale.getISOLanguages()}
                 ?:if(spoken)return null else base.split(" ").mapNotNull{names[it]?:codes[it]}.distinct().singleOrNull()?:return null
-            return TrackSpec(code,variant)
+            return TrackSpec(code,if(variant=="signs songs")"signs and songs" else variant)
         }
     }
 }
@@ -95,7 +99,7 @@ internal object PlayerWords {
     }
     fun parse(text:String):PlayerCommand? {
         if(text.length !in 1..150||text.any{it.isISOControl()||it in "\"“”;/@<>="}||text.trim().startsWith("'"))return null
-        val w=MediaRules.normalized(ContinuousVoice.clean(text)).replace(prefix,"").removeSuffix(" please")
+        val w=TrackSpec.normalizeVariants(MediaRules.normalized(ContinuousVoice.clean(text))).replace(prefix,"").removeSuffix(" please")
         dismiss.matchEntire(w)?.let{return PlayerCommand(PlayerOp.BACK,kind(it.groupValues[1]))}
         val op=when(w){
             "play","play it","play the video","play the episode","continue"->PlayerOp.RESUME

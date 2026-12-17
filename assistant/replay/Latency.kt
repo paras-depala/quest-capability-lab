@@ -4,6 +4,70 @@ internal fun latencyScenarios(){
     val accept={v:QuietTranscript?,n:Int->QuietDecoder.retain(v,n,false,true,false)}
     val barge={v:QuietTranscript?,n:Int->QuietDecoder.retain(v,n,false,true,true)}
     val clip=ShortArray(32000)
+    scenario("latency short runaway cannot swallow a complete language request"){
+        val valid=QuietTranscript("English subtitles",.92f,.1f)
+        val runaway=QuietTranscript("english subtitles ".repeat(40),.97f,.04f)
+        check(runaway.usableForControl())
+        check(!ContinuousVoice.accept(runaway,false,false,"",true))
+        QuietNative.reset(runaway,valid,null)
+        val heard=QuietDecoder.decode(clip,false,false,true,{false},accept)
+        check(heard==valid&&QuietNative.calls==listOf("fast","full"))
+        check(ContinuousVoice.accept(heard,false,false,"",true))
+        check(!ContinuousVoice.accept(heard,false,false,"English subtitles",true))
+        QuietNative.reset(runaway,runaway,null)
+        check(QuietDecoder.decode(clip,false,false,true,{false},accept)==null)
+        QuietNative.reset(runaway,valid,null)
+        check(QuietDecoder.finishPreview(clip,runaway,{false},accept){}==valid)
+        check(QuietNative.calls==listOf("full"))
+        check(QuietDecoder.finishPreview(clip,runaway,{true},accept){error("stale")}==null)
+    }
+    scenario("latency limited preview never releases a control prefix"){
+        val unsafe=QuietTranscript("Resume",.99f,.01f)
+        val valid=QuietTranscript("English subtitles",.94f,.06f)
+        QuietNative.reset(unsafe,valid,null)
+        QuietNative.limited=true
+        val preview=QuietDecoder.Preview()
+        preview.start(clip,clip.size,java.util.concurrent.atomic.AtomicBoolean(),accept,true)
+        check(preview.pending())
+        val result=QuietDecoder.finishPreview(clip,preview.await(),{false},accept){}
+        preview.invalidate()
+        check(result==valid&&QuietNative.calls==listOf("fast","full"))
+    }
+    scenario("latency resumed speech cancels only the stale native preview"){
+        val started=java.util.concurrent.CountDownLatch(1)
+        val resume=java.util.concurrent.CountDownLatch(1)
+        val spoken=QuietTranscript("Japanese subtitles",.88f,.1f)
+        QuietNative.reset(spoken,null,null)
+        var id=0L
+        QuietNative.onPreview={ticket->
+            id=ticket
+            started.countDown()
+            check(resume.await(3,java.util.concurrent.TimeUnit.SECONDS))
+        }
+        val preview=QuietDecoder.Preview()
+        val stopped=java.util.concurrent.atomic.AtomicBoolean()
+        preview.start(clip,clip.size,stopped,accept,true)
+        try{
+            check(started.await(3,java.util.concurrent.TimeUnit.SECONDS))
+            preview.invalidate()
+            check(!preview.pending()&&id>0&&QuietNative.cancelled==id)
+        }finally{resume.countDown()}
+        // The next committed decode serializes behind the cancelled pass.
+        check(QuietDecoder.decode(clip,false,false,true,{false},accept)==spoken)
+        QuietNative.onPreview=null
+    }
+    scenario("latency short recovery respects ordinary decision boundaries"){
+        val long=QuietTranscript("A very long dictation sentence ".repeat(23).trim(),.97f,.04f)
+        for (phrase in listOf("I approve","Deny","Do not change subtitles","Stop listening")){
+            val complete=QuietTranscript(phrase,.94f,.05f)
+            QuietNative.reset(complete,QuietTranscript("English subtitles",.97f,.03f),null)
+            check(QuietDecoder.decode(clip,false,false,true,{false},accept)==complete)
+            check(QuietNative.calls==listOf("fast"))
+            check(ContinuousVoice.localPlayer(complete)==null&&PlayerWords.parse(phrase)==null)
+        }
+        QuietNative.reset(long,long,null)
+        check(QuietDecoder.decode(ShortArray(171000),false,false,true,{false},accept)==long)
+    }
     scenario("latency fast Stop wins without waiting on slow dictation"){
         for(phrase in listOf("Stop","Stop listening","Cancel","Abort")){
             val stop=QuietTranscript(phrase,.42f,.12f)

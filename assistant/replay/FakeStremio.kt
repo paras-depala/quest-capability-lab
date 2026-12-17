@@ -18,6 +18,8 @@ internal class FakeStremio(val film:Boolean=false) {
     var track="English"
     var subtitle="English"
     var languages=listOf("English","Japanese")
+    // Source names describe files. The selected language can differ.
+    var subtitleSources=emptyMap<String,String>()
     var marked=false
     var showDelay=false
     var pgs=false
@@ -155,7 +157,7 @@ internal class FakeStremio(val film:Boolean=false) {
                     add(node("disabled","Subtitles disabled"));add(node("empty","No track selected"))
                 }else{
                     add(node("sources",children=listOf(node("source",children=listOf(
-                        node("source-label",if(pgs)"$subtitle (Full)" else subtitle),
+                        node("source-label",subtitleSources[subtitle]?:if(pgs)"$subtitle (Full)" else subtitle),
                         if(pgs)node("wrapper",children=listOf(node("format","PGS"))) else node("format","SSA")
                     ),click=true))))
                     if(showAdjustments){

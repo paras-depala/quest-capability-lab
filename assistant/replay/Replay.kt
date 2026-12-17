@@ -120,6 +120,30 @@ private fun menus(){
     pgsMenus(true)
     pgsMenus(false)
     for(same in listOf(false,true)){
+        for(stuck in listOf(false,true)){
+            scenario("PGS Signs and Songs Japanese then English same=$same stuck=$stuck"){
+                sameWindow=same;pgs=true;showAdjustments=true
+                subtitleSources=mapOf("Japanese" to "English (Signs & Songs)")
+                say("Subtitles",MENU,"reveal","subs")
+                say("Japanese subtitles",UNVERIFIED,"subtitle-Japanese")
+                check(subtitle=="Japanese")
+                swallow=stuck
+                say("English subtitles",if(stuck)UNVERIFIED else TRACK,"subtitle-English")
+                check(subtitle==if(stuck)"Japanese" else "English")
+                if(!stuck)say("English subtitles",TRACK)
+                swallow=false
+                say("Close subtitles",MENU,"back")
+                say("Resume",RESUMED,"toggle")
+            }
+        }
+        scenario("PGS Signs and Songs marked left language overrides source same=$same"){
+            sameWindow=same;pgs=true;showAdjustments=true;marked=true
+            subtitleSources=mapOf("Japanese" to "English (Songs and Signs)")
+            say("Subtitles",MENU,"reveal","subs")
+            say("Japanese subtitles",TRACK,"subtitle-Japanese")
+            say("Japanese subtitles",TRACK)
+            say("English subtitles",TRACK,"subtitle-English")
+        }
         scenario("PGS language only on the left same=$same"){
             sameWindow=same;pgs=true;screen=Screen.PLAYER
             say("Subtitles",MENU,"subs")
@@ -343,6 +367,28 @@ private fun menus(){
         say("French subtitles",TRACK,"subtitle-French")
         say("Turn subtitles off",TRACK,"source")
         say("English subtitles",TRACK,"subtitle-English")
+        check(subtitle=="English")
+    }
+    scenario("PGS Signs and Songs cannot restore as plain English"){
+        pgs=true;showAdjustments=true;subtitle="Japanese"
+        subtitleSources=mapOf("Japanese" to "English (Signs and Songs)")
+        say("Subtitles",MENU,"reveal","subs")
+        val current=run(PlayerCommand(PlayerOp.CURRENT,TrackKind.SUBS))
+        check(current.evidence==OPTIONS&&"signs and songs" in current.detail&&effects.isEmpty())
+        say("Turn subtitles off",TRACK,"source")
+        check(prior==TrackSpec.read("English (Signs & Songs)")&&prior!=TrackSpec("en"))
+        say("Turn subtitles back on",UNVERIFIED)
+        check(subtitle.isEmpty())
+        say("English subtitles",TRACK,"subtitle-English")
+        say("Turn subtitles off",TRACK,"source")
+        say("Turn subtitles back on",TRACK,"subtitle-English")
+    }
+    scenario("PGS Signs and Songs without Delay never proves a change or enables Off"){
+        pgs=true;subtitle="Japanese"
+        subtitleSources=mapOf("Japanese" to "English (Signs & Songs)")
+        say("Subtitles",MENU,"reveal","subs")
+        say("Turn subtitles off",UNVERIFIED)
+        say("English subtitles",UNVERIFIED,"subtitle-English")
         check(subtitle=="English")
     }
     scenario("Japanese then English with no checked marker"){

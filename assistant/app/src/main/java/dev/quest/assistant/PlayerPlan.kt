@@ -295,7 +295,10 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         }
         if(rows.isEmpty())return waitMore()
         val active=v.activeSource(version215)
-        val selected=(v.sources+rows).filter{it.selected||it==active}.distinctBy{it.spec}
+        val selected=v.selectedTracks(active)
+        if(selected.size>1&&kind==TrackKind.SUBS&&op!=PlayerOp.LIST)
+            return end("Stremio marks conflicting subtitle choices.")
+        val current=selected.singleOrNull()
         if(preflight){
             val required=want?:return end("Which language?")
             val matches=rows.filter{required.matches(it.text)}
@@ -317,14 +320,15 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             val original=if(v.disabled)"off" else active?.spec?.code
             if(original!=request.testPrior||v.multipleSources||v.scroll!=null||
                 listOf("en","fr").any{code->rows.count{it.spec==TrackSpec(code)}!=1}||
-                selected.size>1||active?.spec?.variant?.isNotEmpty()==true)
+                current?.spec!=active?.spec||active?.spec?.variant?.isNotEmpty()==true)
                 return end("This check needs a verified original and unique English and French choices.")
             checkedPrior=true
         }
-        if(active!=null&&originalSubtitle==null&&!picked)originalSubtitle=active.spec
+        val enabledSubtitle=current?.spec?.takeIf{kind==TrackKind.SUBS&&it.code!="off"}
+        if(originalSubtitle==null&&!picked)originalSubtitle=enabledSubtitle
         if(v.disabled&&op==PlayerOp.CURRENT)return end("Subtitles are off.",MediaEvidence.OPTIONS)
         if(op==PlayerOp.CURRENT){
-            val spec=selected.singleOrNull()?.spec?:return end("Stremio doesn't identify the selected track.")
+            val spec=current?.spec?:return end("Stremio doesn't identify the selected track.")
             return end("Selected "+spec.label+".",MediaEvidence.OPTIONS)
         }
         if(op==PlayerOp.LIST){
@@ -339,12 +343,12 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             want=row?.spec?:return end("Which visible track?")
         }
         if(want?.code=="on"){
-            want=active?.spec?:prior?:rows.filter{it.spec?.code!="off"}.singleOrNull()?.spec?.takeIf{v.scroll==null}
+            want=enabledSubtitle?:prior?:rows.filter{it.spec?.code!="off"}.singleOrNull()?.spec?.takeIf{v.scroll==null}
                 ?:return end("Which subtitle language?")
         }
         val spec=want?:return end("Which language?")
         if(spec.code=="off"&&kind!=TrackKind.SUBS)return end("I can't disable the soundtrack.")
-        if(v.disabled&&spec.code=="off"||selected.singleOrNull()?.let{spec.matches(it.text)}==true){
+        if(v.disabled&&spec.code=="off"||current?.let{spec.matches(it.text)}==true){
             if(spec.code=="off")applied=originalSubtitle
             if(kind==TrackKind.SUBS&&spec.code!="off")applied=spec
             if(request.other!=null&&!recheck){

@@ -6,8 +6,11 @@ internal object QuietNative {
     private var full:QuietTranscript?=null
     private var confirm:QuietTranscript?=null
     val calls=mutableListOf<String>()
+    var onPreview:((Long)->Unit)?=null
+    var cancelled=0L
+    var limited=false
     fun reset(a:QuietTranscript?,b:QuietTranscript?,c:QuietTranscript?){
-        calls.clear()
+        calls.clear();limited=false;onPreview=null
         fast=a;full=b;confirm=c
     }
     private fun emit(tag:String,pcm:ShortArray,m:FloatArray,t:QuietTranscript?):String?{
@@ -17,8 +20,15 @@ internal object QuietNative {
         m[0]=t.confidence;m[1]=t.noSpeech
         return t.text
     }
+    fun cancelPreview(ticket:Long){check(ticket>0);cancelled=maxOf(cancelled,ticket)}
+    fun decodePreview(pcm:ShortArray,m:FloatArray,context:Int,ticket:Long):String? {
+        check(ticket>cancelled)
+        onPreview?.invoke(ticket)
+        return decodeFast(pcm,m,context)
+    }
     fun decodeFast(pcm:ShortArray,m:FloatArray,context:Int):String? {
         check(context==QuietDecoder.context(pcm.size))
+        if(limited)m[2]=1f
         return emit("fast",pcm,m,fast)
     }
     fun decode(pcm:ShortArray,m:FloatArray,short:Boolean,decision:Boolean)=
