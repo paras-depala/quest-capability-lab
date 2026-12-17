@@ -28,10 +28,10 @@ internal object ContinuousVoice {
             is MediaConversation.Pick->step.takeIf{it.back&&it.index==null}
             is PlayerCommand->when(step.op){
                 PlayerOp.SHOW,PlayerOp.LIST,PlayerOp.CURRENT,PlayerOp.RESUME,
-                PlayerOp.BACK,PlayerOp.UP,PlayerOp.DOWN->step
+                PlayerOp.BACK,PlayerOp.RETURN,PlayerOp.UP,PlayerOp.DOWN->step
                 PlayerOp.OPEN->step.takeUnless{MediaRules.normalized(text) in
                     setOf("audio","voice","voices","dub","soundtrack")}
-                PlayerOp.SET->language(v)
+                PlayerOp.SET,PlayerOp.ASK->language(v,allowPickerChoice=true)
                 else->null
             }
             else->null
@@ -85,6 +85,11 @@ internal object ContinuousVoice {
         if(second!=null&&second.usableForControl()&&second.noSpeech<=.35f&&statusRequest(second))second else first
 
     fun briefAllowed(v:QuietTranscript?,paused:Boolean,stremio:Boolean=false):Boolean {
+        if(stremio&&v!=null&&v.noSpeech in 0f..0.35f&&v.confidence in .45f..1f){
+            val step=if(v.usableForControl())MediaConversation.parse(clean(v.text)) else localPlayer(v)
+            if(step is MediaConversation.Pick&&step.back&&step.index==null||
+                step is PlayerCommand&&step.op in setOf(PlayerOp.BACK,PlayerOp.RETURN))return true
+        }
         if(stremio)when(val step=localPlayer(v)){
             is MediaConversation.Control->return true
             is PlayerCommand->return step.op in setOf(PlayerOp.SHOW,PlayerOp.OPEN,PlayerOp.RESUME)
@@ -118,14 +123,14 @@ internal object ContinuousVoice {
         finishEarly(value,paused)||stremio&&samples in 32_000..64_000&&
             (localPlayer(value)!=null||trackRetry(value)!=null)
 
-    private fun language(v:QuietTranscript?):PlayerCommand?{
+    private fun language(v:QuietTranscript?,allowPickerChoice:Boolean=false):PlayerCommand?{
         if(v==null||v.confidence !in 0f..1f||v.noSpeech !in 0f..0.70f)return null
         val step=PlayerWords.parse(v.text)?:return null
         val track=step.track?:return null
         val words=MediaRules.normalized(v.text)
         // Two-letter ISO codes include ordinary speech such as "no" and "it".
         if(track.code in words.split(" ")||"turn off" in words)return null
-        return step.takeIf{it.op==PlayerOp.SET&&it.kind!=null&&it.other==null&&
+        return step.takeIf{(it.op==PlayerOp.SET&&it.kind!=null||allowPickerChoice&&it.op==PlayerOp.ASK)&&it.other==null&&
             track.code !in setOf("on","off","original")}
     }
     private fun trackRetry(v:QuietTranscript?):Retry?=when{

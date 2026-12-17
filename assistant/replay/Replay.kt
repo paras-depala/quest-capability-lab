@@ -7,7 +7,7 @@ import dev.quest.assistant.MediaEvidence.*
 private var count=0
 private var failures=0
 private var filter=""
-private fun scenario(name:String,film:Boolean=false,body:FakeStremio.()->Unit){
+internal fun scenario(name:String,film:Boolean=false,body:FakeStremio.()->Unit){
     if(!name.contains(filter,true))return
     count++
     val env=FakeStremio(film)
@@ -98,6 +98,64 @@ private fun transport(){
 }
 
 private fun menus(){
+    for(same in listOf(false,true)){
+        scenario("live dismiss named menu same=$same"){
+            sameWindow=same
+            say("Audio tracks",MENU,"reveal","audio")
+            say("Close subtitles",UNVERIFIED)
+            check(screen==Screen.AUDIO)
+            say(QuietTranscript("Dismiss the audio tracks menu",.45f,.1f),MENU,"back")
+            say("Subtitles",MENU,"subs")
+            say(QuietTranscript("Close subtitles",.45f,.1f),MENU,"back")
+            say("Close subtitles",UNVERIFIED)
+            check(screen==Screen.PLAYER&&!playing)
+        }
+        scenario("live short follow ups same=$same"){
+            sameWindow=same;marked=true
+            val speech=QuietTranscript("Audio tracks",.45f,.1f)
+            say(speech,MENU,"reveal","audio")
+            for(t in listOf("Back","Go back","Close that menu","Back to video","Close audio tracks")){
+                for(score in listOf(.45f,.95f)){
+                    val hit=speech.copy(text=t,confidence=score)
+                    check(ContinuousVoice.briefAllowed(hit,false,true)){t}
+                    check(!ContinuousVoice.briefAllowed(hit,false,false)){t}
+                }
+                check(!ContinuousVoice.briefAllowed(speech.copy(text=t,confidence=.44f),false,true))
+            }
+            say(speech.copy(text="Switch to Japanese"),TRACK,"audio-Japanese")
+            say(speech.copy(text="Back to video"),MENU,"back")
+        }
+        scenario("live compact delay and disabled adjustment same=$same"){
+            sameWindow=same
+            say("Subtitles",MENU,"reveal","subs")
+            showDelay=true;disabledAdjustment=true
+            say("Japanese subtitles",TRACK,"subtitle-Japanese")
+            say("English subtitles",TRACK,"subtitle-English")
+            say("Go back",MENU,"back")
+            check(screen==Screen.PLAYER&&!playing&&subtitle=="English")
+        }
+        scenario("live lost subtitle structure same=$same"){
+            sameWindow=same
+            say("Subtitles",MENU,"reveal","subs")
+            extraLabel=true
+            val start=SystemClock.now
+            say("Japanese subtitles",UNVERIFIED)
+            check(SystemClock.now-start<2000)
+            say("Go back",UNVERIFIED)
+        }
+        for(noChange in listOf(false,true))for(marker in listOf(true,false)){
+            scenario("live audio auto-dismiss same=$same noChange=$noChange marker=$marker"){
+                sameWindow=same;autoDismissAudio=true;ignoreAudio=noChange;marked=marker
+                say("Audio tracks",MENU,"reveal","audio")
+                val outcome=run(PlayerCommand(PlayerOp.ASK,track=TrackSpec("ja")))
+                check(outcome.evidence==if(marker&&!noChange)TRACK else UNVERIFIED)
+                check("Audio or subtitles" !in outcome.detail&&"Japanese" in outcome.detail){outcome.detail}
+                check(effects==if(marker)listOf("audio-Japanese","audio") else listOf("audio-Japanese"))
+                check(track==if(noChange)"English" else "Japanese")
+                check(!playing&&screen==if(marker)Screen.AUDIO else Screen.PLAYER)
+            }
+        }
+    }
     for(same in listOf(false,true))for(small in listOf(true,false)){
         scenario("audio window same=$same compact=$small"){
             compact=small;sameWindow=same
@@ -106,6 +164,11 @@ private fun menus(){
             say("Close this menu",MENU,"back")
             check(parent==null&&service.window==10)
         }
+    }
+    scenario("live Back needs known player or prior parent"){
+        screen=Screen.AUDIO
+        expect(PlayerCommand(PlayerOp.BACK),UNVERIFIED,trusted=false)
+        check(screen==Screen.AUDIO)
     }
     scenario("alternate disabled sheet"){
         subtitle=""; languages=listOf("Japanese")
@@ -382,7 +445,7 @@ private fun speech(){
 
 fun main(args:Array<String>){
     filter=args.joinToString(" ")
-    transport();menus();interruptions();speech()
+    transport();menus();interruptions();speech();latencyScenarios()
     check(count>0){"No matching scenario"}
     println("Synthetic Stremio replay: ${count-failures}/$count passed, $failures failed")
     check(failures==0)

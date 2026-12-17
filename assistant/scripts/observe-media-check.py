@@ -129,7 +129,9 @@ VOICE = re.compile("|".join((
     rf"routed id={_MS} elapsed_ms={_MS}",
     rf"player_end={_PROOF} effects=[0-9]{{1,3}} ms={_MS} reason={_REASON} retry={_REASON}",
     rf"completed id={_MS} action_ms={_MS} total_ms={_MS} outcome=(?:{_PROOF}|superseded)",
-    r"player_ui=(?:SHOW|OPEN|LIST|CURRENT|SET|PICK|UP|DOWN|BACK|RETURN|PAUSE|RESUME)"
+    rf"mic_gap_ms={_MS}|chat tools={_BOOL}",
+    rf"player_layout children=[0-9]{{1,3}} anonymous=[0-9]{{1,3}} interactive=[0-9]{{1,3}} delay={_BOOL}",
+    r"player_ui=(?:SHOW|OPEN|LIST|CURRENT|SET|ASK|PICK|UP|DOWN|BACK|RETURN|PAUSE|RESUME)"
     rf" sheet=(?:none|AUDIO|SUBS) overlay={_BOOL} hidden={_BOOL} transport={_BOOL}"
     rf" rows=[0-9]{{1,3}} sources=[0-9]{{1,3}} selection=[0-9]{{1,3}} scroll={_BOOL}",
 )))

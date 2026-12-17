@@ -29,37 +29,74 @@ internal class PlayerView(val nodes:List<PlayerNode>,episodeTitle:String?=null){
         }
         return parents.distinct().size==1&&nodes[parents.first()].parent==nodes[header].parent
     }
-    // 2.1.5 also presents a handle-free subtitle dialog on Quest. Its
-    // language and source columns sit beside six anonymous adjustment actions.
-    // Those actions identify the layout only. They are never selection targets.
-    private fun compactSubtitles():Boolean{
+    // Compact 2.1.5 sheets have no handle. Bind rows to the two columns before
+    // considering the variable set of adjustment buttons. Neither a button
+    // nor a label outside the columns can become a selectable track.
+    private val delayKeys=setOf("delay","subtitle delay","subtitles delay")
+    private val formatKeys=setOf("ssa","ass","srt","vtt","subrip","webvtt")
+    private data class SubtitleColumns(val languageOwners:Set<Int>,val sourceOwners:Set<Int>)
+    private fun compactSubtitles():SubtitleColumns?{
         val header=keys.indexOfFirst{it.isNotEmpty()}
-        if(header<0||keys[header]!="subtitles"||owner(header)!=null)return false
+        if(header<0||keys[header]!="subtitles"||owner(header)!=null||header in children)return null
         val root=nodes[header].parent
-        val group=children[root]?:return false
-        if(root>=0&&group.size==4&&group.first()==header&&keys[group[2]]=="subtitles disabled"&&
-            keys[group[3]].matches(Regex("no (?:subtitle )?track selected"))&&
-            !nodes[group[2]].click&&!nodes[group[3]].click){
-            val rows=keys.indices.filter{keys[it].isNotEmpty()&&group[1] in ancestors(it)}
-            return rows.isNotEmpty()&&rows.all{owner(it)!=null&&TrackSpec.read(keys[it])!=null}
-        }
-        if(root<0||group.size!=9||group.first()!=header||group.takeLast(6).any{
-            !nodes[it].click||keys[it].isNotEmpty()||it in children
-        })return false
-        val lang=group[1]
-        val sources=group[2]
-        val labels=keys.indices.filter{keys[it].isNotEmpty()&&it!=header}
-        if(labels.none{lang in ancestors(it)}||labels.none{sources in ancestors(it)})return false
-        return labels.all{i->
-            when{
-                lang in ancestors(i)->owner(i)!=null&&TrackSpec.read(keys[i])!=null
-                sources in ancestors(i)->owner(i)!=null||keys[i]=="subtitles disabled"
-                else->false
+        val group=children[root]?:return null
+        if(root<0||group.size<4||group.first()!=header||nodes[root].click)return null
+        if(nodes.indices.any{i->nodes[i].editable||root !in ancestors(i)&&
+            (keys[i].isNotBlank()||nodes[i].click||nodes[i].interactive)})return null
+        val controls=group.drop(1)
+        val delays=controls.filter{keys[it] in delayKeys}
+        if(delays.size>1||delays.any{it in children||nodes[it].click||nodes[it].interactive})return null
+        val body=controls-delays.toSet()
+        if(body.size<3)return null
+
+        // Every visible label needs a unique actionable row below its own
+        // column. A merged owner cannot represent two different languages.
+        fun rows(column:Int):Map<Int,List<Int>>?{
+            if(nodes[column].click||keys[column].isNotEmpty())return null
+            val descendants=nodes.indices.filter{column in ancestors(it)}
+            val labels=descendants.filter{keys[it].isNotEmpty()}
+            if(labels.isEmpty())return null
+            val rows=labels.groupBy{i->
+                val own=owner(i)?:return null
+                if(column !in ancestors(own))return null
+                own
             }
+            if(descendants.any{nodes[it].click&&it !in rows})return null
+            return rows
         }
+        val lang=rows(body[0])?:return null
+        if(lang.values.any{row->row.map{keys[it]}.distinct().singleOrNull()?.let{TrackSpec.read(it,true)}==null})
+            return null
+        if(body.size==3&&delays.isEmpty()&&keys[body[1]]=="subtitles disabled"&&
+            keys[body[2]].matches(Regex("no (?:subtitle )?track selected"))&&
+            body.drop(1).none{it in children||nodes[it].click||nodes[it].interactive})
+            return SubtitleColumns(lang.keys,emptySet())
+
+        // Invisible controls are omitted by the collector. Disabled leaves
+        // can remain in the tree but no longer advertise a click action.
+        val adjustments=body.drop(2)
+        if(adjustments.size !in 4..6||adjustments.any{
+            it in children||keys[it].isNotEmpty()||nodes[it].up||nodes[it].down||nodes[it].range!=null
+        }||adjustments.count{nodes[it].click||nodes[it].interactive}<4)return null
+        val sources=rows(body[1])?:return null
+        for(row in sources.values){
+            val labels=row.map{keys[it]}.distinct()
+            val name=labels.filterNot{it in formatKeys}.singleOrNull()?:return null
+            if(labels.size>2||labels.size==1&&TrackSpec.read(name,true)==null)return null
+        }
+        return SubtitleColumns(lang.keys,sources.keys)
     }
-    private val modal=compactAudio()||compactSubtitles()||keys.any{it in setOf("drag handle","close sheet","close bottom sheet")}
+    private val compact=compactSubtitles()
+    private val modal=compactAudio()||compact!=null||keys.any{it in setOf("drag handle","close sheet","close bottom sheet")}
     val sheet=if(modal)TrackKind.entries.singleOrNull{k->keys.contains(MediaRules.normalized(k.title))} else null
+    val layoutCounts:String get(){
+        val header=keys.indexOf("subtitles")
+        if(sheet!=null||header<0)return ""
+        val group=children[nodes[header].parent].orEmpty()
+        val blank=group.filter{keys[it].isEmpty()&&it !in children}
+        return "children="+group.size+" anonymous="+blank.size+
+            " interactive="+blank.count{nodes[it].click||nodes[it].interactive}+" delay="+keys.any{it in delayKeys}
+    }
     val clock=StremioPlayer.clock(labels)?:if(keys.contains("audio tracks")&&keys.contains("playback speed")&&
         nodes.any{it.range!=null}&&keys.any{it.contains(Regex("""\b(?:s\d+ ?e\d+|\d+x\d+)\b"""))})
         StremioPlayer.clock(labels,true) else null
@@ -76,9 +113,9 @@ internal class PlayerView(val nodes:List<PlayerNode>,episodeTitle:String?=null){
             n.focused,ancestors(own).firstOrNull{it in columns}?:-1)
     }
     private val formats=if(sheet==TrackKind.SUBS)keys.indices.filter{
-        keys[it] in setOf("ssa","ass","srt","vtt","subrip","webvtt")
+        keys[it] in formatKeys
     }.mapNotNull(::owner).toSet() else emptySet()
-    val multipleSources get()=formats.size>1
+    val multipleSources get()=(compact?.sourceOwners?.size?:formats.size)>1
     private val rows=if(sheet==null)emptyList() else nodes.indices.mapNotNull{i->
         if(nodes[i].text.isEmpty()||TrackSpec.read(nodes[i].text)==null)null else row(i)
     }.distinctBy{it.owner}
@@ -86,6 +123,7 @@ internal class PlayerView(val nodes:List<PlayerNode>,episodeTitle:String?=null){
     private val langColumn=group?.takeIf{it in columns}?:rows.firstOrNull{it.column>=0}?.column
     val languages=when{
         sheet!=TrackKind.SUBS->rows
+        compact!=null->rows.filter{it.owner in compact.languageOwners}
         formats.isNotEmpty()->rows.filter{it.owner !in formats}
         group!=null->rows.filter{nodes[it.owner].parent==group}
         langColumn!=null->rows.filter{it.column==langColumn}
@@ -97,10 +135,11 @@ internal class PlayerView(val nodes:List<PlayerNode>,episodeTitle:String?=null){
     }.orEmpty()
     val unnamedAudio=sheet==TrackKind.AUDIO&&keys.indices.any{formatOnly(it)&&owner(it)!=null}
     val disabled=sheet==TrackKind.SUBS&&"subtitles disabled" in keys
-    val delay=sheet==TrackKind.SUBS&&keys.any{it=="delay"||it=="subtitle delay"||it=="subtitles delay"}
-    val sources=rows-languages.toSet()
+    val delay=sheet==TrackKind.SUBS&&keys.any{it in delayKeys}
+    val sources=if(compact!=null)rows.filter{it.owner in compact.sourceOwners} else rows-languages.toSet()
     fun activeSource(version215:Boolean)=sources.singleOrNull()?.takeIf{
-        version215&&!multipleSources&&delay&&!disabled&&it.owner !in languages.map{r->r.owner}
+        version215&&!multipleSources&&delay&&!disabled&&it.owner !in languages.map{r->r.owner}&&
+            (compact==null||it.owner in formats&&it.spec?.code !in setOf(null,"off","original"))
     }
     // The full-width, numbered episode rows are direct children of the vertical
     // container. Season tabs are a separate horizontal list inside it.

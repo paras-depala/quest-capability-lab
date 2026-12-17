@@ -717,8 +717,9 @@ internal object AssistantSession {
             }
             val silent=!result.menuPaused&&result.evidence in setOf(MediaEvidence.MENU,MediaEvidence.MOVED,MediaEvidence.TRACK)
             publishReply(result.detail,episodePlaying=silent)
-            if(result.detail=="Audio or subtitles?"||result.choices.isNotEmpty()||next.kind!=null&&
-                (result.detail.endsWith("?")||result.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.TRACK))){
+            if(next.op !in setOf(PlayerOp.BACK,PlayerOp.RETURN)&&
+                (result.detail=="Audio or subtitles?"||result.choices.isNotEmpty()||next.kind!=null&&
+                (result.detail.endsWith("?")||result.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.TRACK)))){
                 playerQuestion=PlayerQuestion(MediaNavigation.playbackTarget()?.takeIf{it.packageName==target.packageName}?:target,
                     token,activeThread,nativePermissionEpoch,SystemClock.elapsedRealtime()+30000L,
                     next.track.takeIf{result.detail=="Audio or subtitles?"},next.kind?:current?.kind,replySerial,result.choices)

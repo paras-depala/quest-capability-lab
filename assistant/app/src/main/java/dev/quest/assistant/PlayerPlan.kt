@@ -26,9 +26,15 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     private var sent=false
     private var opened=false
     private var reopened=false
+    private var reopenAt=0L
     private var picked=false
     private var preview=false
     private var selectedAt:Long?=null
+    private var inspectOnReturn=false
+    private var unknownSince:Long?=null
+    private var pendingUnverified:String?=null
+    var selectionReported=false
+        private set
     private var observedAt=0L
     fun selectionAccepted(now:Long){if(picked&&!terminal)selectedAt=now}
     private var checkedPrior=false
@@ -61,6 +67,25 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
     private fun end(detail:String,e:MediaEvidence=MediaEvidence.UNVERIFIED)=
         PlayerEffect.End((if(audioDone&&e==MediaEvidence.UNVERIFIED)"Audio verified. " else "")+detail,e)
     private fun waitMore()=PlayerEffect.Wait
+
+    // Report exactly one accepted selection separately from Android's active marker.
+    private fun unconfirmed(inPicker:Boolean):PlayerEffect{
+        val what=if(kind==TrackKind.AUDIO)"audio" else "subtitles"
+        val detail="I requested "+(want?.label?:"the track")+" "+what+". Stremio didn't confirm it."
+        if(inPicker&&startSheet==null&&opened){
+            pendingUnverified=detail
+            closing=true
+            return PlayerEffect.Back
+        }
+        selectionReported=true
+        return end(detail)
+    }
+    private fun missingSurface(now:Long):PlayerEffect{
+        val since=unknownSince?:now.also{unknownSince=it}
+        if(now-since<1200L)return waitMore()
+        if(selectedAt!=null)return unconfirmed(false)
+        return end("I couldn't identify the player menu.")
+    }
     private fun reveal():PlayerEffect{
         if(!trusted&&duration==null)return end("Show the Stremio controls first.")
         if(reveals>=if(sent)1 else 2)return waitMore()
@@ -75,6 +100,12 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         return effect
     }
     private fun decide(v:PlayerView,now:Long,audible:Boolean):PlayerEffect{
+        // A changing Compose sheet may briefly expose only its children. Never
+        // navigate from that partial state or spend the entire scan budget there.
+        if(!v.loading&&v.sheet==null&&!v.overlay&&!v.hidden&&request.episodeTitle==null&&
+            op in setOf(PlayerOp.OPEN,PlayerOp.SET,PlayerOp.ASK,PlayerOp.PICK,PlayerOp.LIST,
+                PlayerOp.CURRENT,PlayerOp.BACK,PlayerOp.RETURN))return missingSurface(now)
+        unknownSince=null
         if(!began){
             startSheet=v.sheet;began=true
             // Only preflight from a player whose initial depth we can restore.
@@ -106,6 +137,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         }
         if(op==PlayerOp.BACK||op==PlayerOp.RETURN){
             if(sent)return if(v.hidden||closing&&v.overlay)end("Player menu dismissed.",MediaEvidence.MENU) else waitMore()
+            if(request.kind!=null&&request.kind!=v.sheet)return end("That track menu isn't open.")
             if(v.hidden&&trusted)return end("Controls already hidden.",MediaEvidence.MENU)
             if(v.sheet==null&&!v.overlay)return end("I couldn't identify an open player menu.")
             if(v.overlay)return end("The controls hide automatically during playback. I left the player open.")
@@ -118,10 +150,27 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(closing){
             if(v.sheet!=null)return waitMore()
             if(!v.overlay&&!v.hidden)return waitMore()
+            pendingUnverified?.let{selectionReported=true;return end(it)}
             if(!second&&!recheck&&!preflightAudio)return end(
                 if(audioDone)"Audio and subtitles verified." else "Track selection verified.",MediaEvidence.TRACK)
             preflightAudio=false
             closing=false
+        }
+        // Some audio menus dismiss themselves as soon as Stremio accepts
+        // a row. Keep the bound kind. Reopen once, only if a real marker
+        // was available to recheck and the same player can be established.
+        if(selectedAt!=null&&v.sheet==null){
+            if(!inspectOnReturn||!trusted)return unconfirmed(false)
+            if(reopened){
+                if(now-reopenAt>=1200L)return unconfirmed(false)
+                return waitMore()
+            }
+            if(v.overlay){
+                val target=kind?:return unconfirmed(false)
+                val button=v.button(MediaRules.normalized(target.title))?:return unconfirmed(false)
+                reopened=true;reopenAt=now;opened=true
+                return PlayerEffect.Click(button)
+            }
         }
         if(v.hidden)return reveal()
         if(op==PlayerOp.SHOW)return if(v.overlay)end("Player controls visible.",MediaEvidence.MENU)
@@ -131,7 +180,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
             if(v.sheet!=null)return end("Close the track menu first.")
             return transport(v,now,audible)
         }
-        if(op==PlayerOp.ASK&&v.sheet==null)return end("Audio or subtitles?")
+        if(op==PlayerOp.ASK&&kind==null&&v.sheet==null)return end("Audio or subtitles?")
         if(v.sheet!=null){
             if(kind==null&&want==null&&op!=PlayerOp.PICK)return end("Which track do you want?")
             if(kind==null)kind=v.sheet
@@ -141,10 +190,7 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         }
         if(!v.overlay)return waitMore()
         val target=kind?:return end("Open a track menu first.")
-        if(opened){
-            if(!picked||reopened)return waitMore()
-            reopened=true
-        }
+        if(opened)return waitMore()
         val button=v.button(MediaRules.normalized(target.title))?:return end("This stream didn't expose "+target.title+".")
         opened=true
         return PlayerEffect.Click(button)
@@ -296,10 +342,10 @@ internal class PlayerPlan(val request:PlayerCommand,private val trusted:Boolean,
         if(recheck)return end("The final audio selection is unverified.")
         if(picked){
             val sentAt=selectedAt
-            if(sentAt!=null&&observedAt-sentAt>=2200L)
-                return end("Stremio didn't mark "+spec.label+" as selected. Check the track menu.")
+            if(sentAt!=null&&observedAt-sentAt>=2200L)return unconfirmed(true)
             return waitMore()
         }
+        inspectOnReturn=selected.size==1||v.disabled
         if(spec.code=="off"&&active==null&&rows.none{it.spec?.code=="off"})
             return end("Stremio doesn't show an active source or a subtitles off control.")
         if(spec.code=="off"&&active!=null){

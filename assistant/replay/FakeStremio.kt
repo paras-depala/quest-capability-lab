@@ -20,6 +20,10 @@ internal class FakeStremio(val film:Boolean=false) {
     var languages=listOf("English","Japanese")
     var marked=false
     var showDelay=false
+    var disabledAdjustment=false
+    var extraLabel=false
+    var autoDismissAudio=false
+    var ignoreAudio=false
     var longList=false
     var compact=true
     var duplicate=false
@@ -80,7 +84,10 @@ internal class FakeStremio(val film:Boolean=false) {
                 "up"->page--
                 else->when{
                     key.startsWith("subtitle-")->subtitle=key.removePrefix("subtitle-")
-                    key.startsWith("audio-")->track=key.removePrefix("audio-")
+                    key.startsWith("audio-")->{
+                        if(!ignoreAudio)track=key.removePrefix("audio-")
+                        if(autoDismissAudio){screen=Screen.PLAYER;service.window=10}
+                    }
                     key.startsWith("focus-")->focus=key.removePrefix("focus-").toInt()
                     else->error("Unexpected simulated action: "+key)
                 }
@@ -146,7 +153,8 @@ internal class FakeStremio(val film:Boolean=false) {
                 }else{
                     add(node("sources",children=listOf(node("source",children=listOf(
                         node("source-label",subtitle),node("format","SSA")),click=true))))
-                    repeat(6){add(node("adjust-"+it,click=true))}
+                    repeat(6){i->add(node("adjust-"+i,click=true).also{it.isEnabled=!disabledAdjustment||i!=0})}
+                    if(extraLabel)add(node("unrelated","Other options"))
                     if(showDelay)add(node("delay","Delay"))
                 }
             }

@@ -2,6 +2,16 @@
 
 Updated 2026-12-17. Last application release: v0.11.0, code commit `6491515a77b77a898d1e59531e81e37aa9571a30`. [CI run 47297570622](https://github.com/paras-depala/quest-capability-lab/actions/runs/47297570622) completed successfully. This is compile/unit-test/lint/package evidence, not proof of runtime media navigation. The completion contract in this directory is the source of acceptance IDs. Update this checkpoint each coherent implementation cycle.
 
+## Stremio follow-ups and response time, 2026-12-17
+
+**v0.12.77 (99)** follows the .76 evidence at `bba9e02`. One combined candidate. The .45 direct threshold, .35 no-speech ceiling and local, preauthorised Stremio scope remain in place. No new service, dependency or OS permission.
+
+- **MEDIA-04 and NAV-01.** Keep the kind of an open track menu through auto-dismiss. Send one selection only. If an active marker was available, allow one inspection of the same player's menu to verify it. Otherwise report the request as unverified without asking which menu the wearer meant. A named close must match the open sheet. Back needs a known parent and a fresh, recognised sheet. A persistently unknown surface now ends without a blind click after about 1.2 seconds. The compact subtitle reader separates language and source owners, accepts a static Delay label and tolerates disabled adjustment controls. Unclassified subtitle diagnostics contain counts and a delay flag only.
+- **VOICE-01/02 and SAFE-01.** Preserve short Back commands and explicit local language choices. A scoped player command can interrupt Rosie after a sustained interruption with echo rejection. A speculative Stremio decode now waits for an endpoint before any full fallback, rechecking cancellation after waiting for the model. Stop retains priority and the short decoder fallback. The observer also recognises ASK, anonymous menu structure, mic gaps and routing to chat.
+- **Local checks.** Reproduced all 12 initial menu failures in replay on the .76 logic. Added named close, short follow-ups, missing parent and five decoder checks. Combined replay 84/84 and Python 31/31. These fixtures cover same and child windows, no-op selections and missing markers. They establish neither the cause of the .76 layout change nor physical playback, rendered language or microphone timing.
+
+**Next step.** Verify a single signed build, run the fixed Stremio speech benchmark and check the approved in-place update, then observe one hands-free sequence with fresh session consent. Keep the microphone off until the wearer starts it. Close only the test player.
+
 ## Local replay and live findings, 2026-12-17
 
 **v0.12.76 (98)** at `272f6e7daf841a0e1b3b151cb835d4a8fb8a1bd6`, [signed CI 49959738460](https://github.com/paras-depala/quest-capability-lab/actions/runs/49959738460), APK 17073935939 and reports 17073316799. SHA-256 `61c5e875dbb9e34836c9e14b39839d32d1c2e0dd571ff872b5554421eec6cb72`, persistent signer verified. QA-02 CI_PASS, 246 Android tests with no skips, native checks and ARM64 preflight, 0 lint errors and 94 existing warnings. 62/62 replay cases and 31/31 Python tests passed. No new service, dependency or OS permission.

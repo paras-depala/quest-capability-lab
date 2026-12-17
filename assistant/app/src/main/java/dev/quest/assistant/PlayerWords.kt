@@ -54,6 +54,7 @@ internal object PlayerWords {
     private val choose=Regex("^(?:(?:change|set|switch|turn|choose|use|put|enable) )?(?:the )?($types) (?:to |in )?(.+)$")
     private val suffix=Regex("^(?:(?:switch to|change to|turn on|turn off|choose|enable|use|put on|set) )?(?:the )?(.+?) ($types)$")
     private val ask=Regex("^(?:what|which|list|show me)(?: are)?(?: the)? ($types)(?: languages?| options?| tracks?)?(?: are)?(?: available| there| do i have| can i use)?$")
+    private val dismiss=Regex("^(?:close|dismiss|hide|exit) (?:the |this |that )?(subtitles?|captions?|audio tracks?|audio(?= (?:menu|picker|list|panel)$))(?: menu| picker| list| panel)?$")
     private val opened=Regex("^(?:(?:open|show|go to) )?(?:the )?($types)(?: menu)?$")
     private fun kind(t:String)=if(t.startsWith("sub")||t.startsWith("caption"))TrackKind.SUBS else TrackKind.AUDIO
     private fun set(t:String,s:String):PlayerCommand?{
@@ -70,13 +71,14 @@ internal object PlayerWords {
     fun parse(text:String):PlayerCommand? {
         if(text.length !in 1..150||text.any{it.isISOControl()||it in "\"“”;/@<>="}||text.trim().startsWith("'"))return null
         val w=MediaRules.normalized(ContinuousVoice.clean(text)).replace(prefix,"").removeSuffix(" please")
+        dismiss.matchEntire(w)?.let{return PlayerCommand(PlayerOp.BACK,kind(it.groupValues[1]))}
         val op=when(w){
             "play","play it","play the video","play the episode","continue"->PlayerOp.RESUME
             "menu","player menu","show controls","show the controls","show the player menu","open the player menu","show player controls","open menu","show menu","open the menu"->PlayerOp.SHOW
             "open more options","more options","open player options"->PlayerOp.OPTIONS
             "main menu","go to the main menu","go to stremio s main menu","go to stremio home","open stremio main menu","go to main menu"->PlayerOp.HOME
             "episode list","back to the episode list","show the episode list","go to the episode list"->PlayerOp.EPISODES
-            "close this menu","go back to the video","close menu","close the menu","dismiss menu"->PlayerOp.BACK
+            "close this menu","close that menu","go back to the video","go back to video","close menu","close the menu","dismiss menu","dismiss this menu","dismiss the menu"->PlayerOp.BACK
             "back to the video","back to video","return to the video","hide controls"->PlayerOp.RETURN
             "scroll up","page up","a page up","scroll up a page"->PlayerOp.UP
             "scroll down","page down","a page down","scroll down a page"->PlayerOp.DOWN

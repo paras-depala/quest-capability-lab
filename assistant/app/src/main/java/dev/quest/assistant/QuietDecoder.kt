@@ -3,11 +3,16 @@ package dev.quest.assistant
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** Single bounded speculative job. Only the microphone owner can publish a result. */
 internal object QuietDecoder {
     private val occupied=AtomicBoolean()
     private val worker=Executors.newSingleThreadExecutor { r -> Thread(r,"quest-quiet-preview") }
+    // The native model is serial. Queue here so ownership can be rechecked
+    // after waiting, before a superseded preview consumes another inference.
+    private val inference=ReentrantLock(true)
 
     // The encoder runs at 50 Hz. Allow another two seconds of padding and
     // round up to whole blocks. Long dictation uses the original full model.
@@ -17,24 +22,52 @@ internal object QuietDecoder {
         return maxOf(320,((frames+100+63)/64)*64)
     }
 
+    private fun nativePass(clip:ShortArray,window:Int,short:Boolean,decision:Boolean,
+                     cancelled:()->Boolean):QuietTranscript? {
+        val metrics=FloatArray(2)
+        val text=inference.withLock{
+            if(cancelled())return null
+            when{
+                window==0->QuietNative.decode(clip,metrics,short,decision)
+                decision->QuietNative.decodeTrack(clip,metrics,window)
+                else->QuietNative.decodeFast(clip,metrics,window)
+            }
+        }
+        if(text.isNullOrBlank()||text.length>4000||metrics.any{!it.isFinite()})return null
+        return QuietTranscript(text.trim(),metrics[0],metrics[1])
+    }
+
     fun decode(clip:ShortArray,short:Boolean,decision:Boolean,fast:Boolean,
                cancelled:()->Boolean,accept:((QuietTranscript?,Int)->Boolean)?=null,measureFallback:()->Unit={}):QuietTranscript? {
-        fun pass(window:Int):QuietTranscript? {
-            if(cancelled())return null
-            val metrics=FloatArray(2)
-            val text=if(window==0)QuietNative.decode(clip,metrics,short,decision)
-                else QuietNative.decodeFast(clip,metrics,window)
-            if(text.isNullOrBlank()||text.length>4000||metrics.any{!it.isFinite()})return null
-            return QuietTranscript(text.trim(),metrics[0],metrics[1])
-        }
         val window=if(fast&&!short&&!decision)context(clip.size) else 0
-        if(window!=0){
-            val first=pass(window)
-            if(first?.usableForControl()==true||accept?.invoke(first,clip.size)==true)return first
-            if(cancelled())return null
-            measureFallback()
-        }
-        return pass(0)
+        if(window==0)return nativePass(clip,0,short,decision,cancelled)
+        val first=nativePass(clip,window,false,false,cancelled)
+        return finishPreview(clip,first,cancelled,accept,measureFallback)
+    }
+
+    fun interrupt(clip:ShortArray,cancelled:()->Boolean):QuietTranscript? {
+        val window=context(clip.size)
+        val fast=if(window==0)null else nativePass(clip,window,false,false,cancelled)
+        if(cancelled())return null
+        if(AbortWords.recognized(fast)!=null)return fast
+        // Keep the original short-command fallback even on a confident non-Stop.
+        return nativePass(clip,0,true,false,cancelled)?.takeIf{!cancelled()&&AbortWords.recognized(it)!=null}
+    }
+
+    fun retain(value:QuietTranscript?,samples:Int,paused:Boolean,stremio:Boolean,barge:Boolean):Boolean {
+        if(stremio&&AbortWords.recognized(value)!=null)return true
+        if(barge)return stremio&&samples in 32_000..64_000&&ContinuousVoice.localPlayer(value)!=null
+        return ContinuousVoice.retainPreview(value,paused,stremio,samples)
+    }
+
+    // Stremio previews do the short pass only. The endpoint owns the decision
+    // to spend time on a full fallback once the user has really finished.
+    fun finishPreview(clip:ShortArray,first:QuietTranscript?,cancelled:()->Boolean,
+                      accept:((QuietTranscript?,Int)->Boolean)?,measureFallback:()->Unit):QuietTranscript?{
+        if(cancelled())return null
+        if(first?.usableForControl()==true||accept?.invoke(first,clip.size)==true)return first
+        measureFallback()
+        return nativePass(clip,0,false,false,cancelled)
     }
 
     // Unlike repeating a full greedy pass, use beam search with a second
@@ -42,13 +75,9 @@ internal object QuietDecoder {
     // can release a result. Recheck cancellation after native inference.
     fun retry(clip:ShortArray,pass:ContinuousVoice.Retry,first:QuietTranscript?,
               cancelled:()->Boolean):QuietTranscript? {
-        if(cancelled())return null
         val second=if(ContinuousVoice.trackCheck(pass)){
             if(clip.size !in 32_000..64_000)return null
-            val metrics=FloatArray(2)
-            val text=QuietNative.decodeTrack(clip,metrics,512)
-            if(text.isNullOrBlank()||text.length>4000||metrics.any{!it.isFinite()})null
-                else QuietTranscript(text.trim(),metrics[0],metrics[1])
+            nativePass(clip,512,true,true,cancelled)
         }else decode(clip,true,pass==ContinuousVoice.Retry.PAUSED,false,cancelled)
         if(cancelled())return null
         val result=ContinuousVoice.resolveRetry(pass,first,second)?:return null
@@ -61,7 +90,7 @@ internal object QuietDecoder {
         val start=android.os.SystemClock.elapsedRealtime()
         var fallback=false
         val first=decode(clip,false,false,true,{false},
-            {v,n->ContinuousVoice.retainPreview(v,false,true,n)}){fallback=true}
+            {v,n->retain(v,n,false,true,false)}){fallback=true}
         val age=android.os.SystemClock.elapsedRealtime()-start
         val pass=ContinuousVoice.retryMode(first,true,clip.size,false,false,
             !fallback&&clip.size<=40_000&&age<=4000L)?:return first
@@ -80,7 +109,10 @@ internal object QuietDecoder {
             pending=null
             ticket=null
         }
-        fun start(samples:ShortArray,count:Int,stopped:AtomicBoolean,accept:((QuietTranscript?,Int)->Boolean)?=null){
+        fun start(samples:ShortArray,count:Int,stopped:AtomicBoolean,accept:((QuietTranscript?,Int)->Boolean)?=null,
+                  shortPreview:Boolean=false){
+            val window=context(maxOf(32000,count))
+            if(shortPreview&&window==0)return
             if(stopped.get()||pending!=null||!occupied.compareAndSet(false,true))return
             val stale=AtomicBoolean()
             retried=false
@@ -88,7 +120,11 @@ internal object QuietDecoder {
             val copy=ShortArray(maxOf(32000,count))
             samples.copyInto(copy,0,0,count)
             pending=worker.submit<QuietTranscript?> {
-                try { decode(copy,false,false,true,{stale.get()||stopped.get()},accept){retried=true} }
+                val cancelled={stale.get()||stopped.get()}
+                try {
+                    if(shortPreview)nativePass(copy,window,false,false,cancelled)
+                    else decode(copy,false,false,true,cancelled,accept){retried=true}
+                }
                 finally { copy.fill(0);occupied.set(false) }
             }
         }

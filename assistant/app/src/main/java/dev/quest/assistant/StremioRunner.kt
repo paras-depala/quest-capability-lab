@@ -17,9 +17,11 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
     private var effects=0
     private var window=target.windowId
     private var parent:Int?=original
+    private var sawPlayer=false
     private var retried=false
     private var choices=emptyList<TrackSpec>()
     private var surface=""
+    private var layout=""
     private var enteredWithAudio=false
     private var observedMenuPause=false
     private val started=SystemClock.elapsedRealtime()
@@ -103,11 +105,11 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
     private fun finish(reason:String,e:MediaEvidence){
         if(!active)return
         active=false;plan.stop();ui.removeCallbacks(tick)
-        val note=if(plan.changed&&e in setOf(MediaEvidence.UNVERIFIED,MediaEvidence.INTERRUPTED,MediaEvidence.STOPPED))
+        val note=if(effects>0&&plan.changed&&!plan.selectionReported&&e in setOf(MediaEvidence.UNVERIFIED,MediaEvidence.INTERRUPTED,MediaEvidence.STOPPED))
             " A change may already have been requested." else ""
         android.util.Log.i("QuestContinuous","player_end="+e.name+" effects="+effects+" ms="+(SystemClock.elapsedRealtime()-started)+" reason="+failure+" retry="+retryReason.ifEmpty{"none"})
         val paused=observedMenuPause&&e in setOf(MediaEvidence.TRACK,MediaEvidence.MENU,MediaEvidence.OPTIONS)
-        val hint=if(paused)" Playback audio stopped when the menu opened. I left it alone." else ""
+        val hint=if(paused)" Playback paused." else ""
         complete(MediaOutcome(reason+note+hint,e,target,subtitle=plan.applied,menuPaused=paused,choices=choices))
     }
     private fun valid()=active&&allowed()&&service.getSystemService(android.os.PowerManager::class.java).isInteractive
@@ -177,6 +179,11 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
                 " hidden="+v.hidden+" transport="+(plan.transportOwner(v)!=null)+" rows="+v.languages.size+" sources="+v.sources.size+
                 " selection="+(v.languages+v.sources).count{it.selected}+" scroll="+(v.scroll!=null)
             if(summary!=surface){surface=summary;android.util.Log.i("QuestContinuous",summary)}
+            val counts=v.layoutCounts.takeUnless{v.overlay}.orEmpty()
+            if(layout!=counts){
+                layout=counts
+                if(layout.isNotEmpty())android.util.Log.i("QuestContinuous","player_layout "+layout)
+            }
             val audio=ContinuousVoice.playing(service)
             if(enteredWithAudio&&v.sheet!=null&&!audio)observedMenuPause=true
             // A still-hidden first poll may be an in-flight Compose animation.
@@ -185,6 +192,7 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
                 ui.postDelayed(tick,160L)
                 return
             }
+            if(v.overlay)sawPlayer=true
             val action=plan.advance(v,now,audio)
             if(v.overlay&&plan.expectedSheet!=null&&action is PlayerEffect.Click)enteredWithAudio=audio
             if(s.refs.isEmpty()&&action !is PlayerEffect.End&&action!=PlayerEffect.Wait)return lost("receipt_only")
@@ -192,11 +200,13 @@ internal class StremioRunner(private val service:MediaNavigationService,private 
             if(!valid()||SystemClock.elapsedRealtime()>=deadline)return lost("expired")
             if(service.activePlaybackTarget()!=target.copy(windowId=window))return lost("focus")
             if(action is PlayerEffect.End){
-                if(v.sheet!=null&&action.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.MOVED))
+                if(request.op !in setOf(PlayerOp.BACK,PlayerOp.RETURN)&&v.sheet!=null&&action.evidence in setOf(MediaEvidence.OPTIONS,MediaEvidence.MENU,MediaEvidence.MOVED))
                     choices=v.options
                 return finish(action.detail,action.evidence)
             }
             if(effects>=if(request.other!=null)24 else 14)return finish("Menu action limit reached.",MediaEvidence.UNVERIFIED)
+            if(action==PlayerEffect.Back&&(v.sheet==null||!sawPlayer&&parent==null&&identity==null))
+                return finish("I couldn't verify the player behind this menu.",MediaEvidence.UNVERIFIED)
             fun node(i:Int):Node?=fresh.refs.getOrNull(i)?.takeIf{it==s.refs[i]&&it.isEnabled&&it.isVisibleToUser}
             val accepted=when(action){
                 is PlayerEffect.Click->{

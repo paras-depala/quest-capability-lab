@@ -15,8 +15,8 @@ android {
         applicationId = "dev.quest.assistant"
         minSdk = 34
         targetSdk = 34
-        versionCode = 98
-        versionName = "0.12.76"
+        versionCode = 99
+        versionName = "0.12.77"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"); targets += listOf("questquiet", "questvoice", "spake2") } }
     }

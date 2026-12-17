@@ -106,8 +106,16 @@ internal class QuietSpeechCapture(private val context:Context,
     }
     /** Capture stays live while the current clip is decoded. Only two pending clips may
      * exist and a change of owner or operation invalidates the whole capture. */
-    private val acceptEarly:((QuietTranscript?,Int)->Boolean)?=if(continuous)
-        ({v,n->ContinuousVoice.retainPreview(v,pausedPlayer,stremioPicker,n)}) else null
+    private val shortPreview=stremioPicker&&(continuous||onHold!=null)
+    private val acceptEarly:((QuietTranscript?,Int)->Boolean)?=if(continuous||shortPreview)
+        ({v,n->QuietDecoder.retain(v,n,pausedPlayer,stremioPicker,!continuous)}) else null
+
+    private fun firstPass(clip:ShortArray,early:QuietDecoder.Preview,stale:()->Boolean,
+                          fallback:()->Unit):QuietTranscript? {
+        if(!early.pending())return QuietDecoder.decode(clip,false,false,true,stale,acceptEarly,fallback)
+        val value=early.await()
+        return if(shortPreview)QuietDecoder.finishPreview(clip,value,stale,acceptEarly,fallback) else value
+    }
 
     // Keep the recording worker free while a bounded Stop-only clip is decoded.
     // A completed media task invalidates this owner even during native inference.
@@ -120,8 +128,7 @@ internal class QuietSpeechCapture(private val context:Context,
         }
         interruptWorker.execute {
             try{
-                val v=QuietDecoder.decode(clip,true,false,false,cancelled::get)
-                postResult(v?.takeIf{AbortWords.recognized(it)!=null})
+                postResult(QuietDecoder.interrupt(clip,cancelled::get))
             }catch(_:Exception){postResult(null)}
             catch(_:LinkageError){postFailure("Local speech unavailable.")}
             finally{clip.fill(0);stopSlots.release()}
@@ -146,9 +153,9 @@ internal class QuietSpeechCapture(private val context:Context,
                 val stale={cancelled.get()||android.os.SystemClock.elapsedRealtime()-lastVoice>15_000L}
                 if(!stale()){
                     var fallback=false
-                    val value=if(early.pending())early.await() else QuietDecoder.decode(clip,false,false,true,stale,acceptEarly){fallback=true}
+                    val value=firstPass(clip,early,stale){fallback=true}
                     val first=android.os.SystemClock.elapsedRealtime()
-                    fallback=fallback||early.retried
+                    fallback=fallback||early.pending()&&early.retried
                     val focused=pausedPlayer&&clip.size<=40_000
                     val pass=ContinuousVoice.retryMode(value,stremioPicker,clip.size,focused,brief,
                         mediaNearby&&!fallback&&clip.size<=40_000&&first>=nextStatusRetry&&
@@ -312,7 +319,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             frame.copyInto(utterance,used);used+=frame.size
                             if(ordinary&&endpoint.previewDue){
                                 decodeStart=android.os.SystemClock.elapsedRealtime()
-                                preview.start(utterance,used,cancelled,acceptEarly)
+                                preview.start(utterance,used,cancelled,acceptEarly,shortPreview)
                             }
                         }
                         QuietEndpoint.Event.DROP->{
@@ -326,7 +333,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             postStage("Incomplete or overlong audio discarded. Listening…")
                         }
                         QuietEndpoint.Event.COMPLETE->{
-                            if(!continuous&&preview.pending())break
+                            if(!continuous&&!shortPreview&&preview.pending())break
                             // Preserve a little trailing silence; discard the rest.
                             val kept=if(interruptOnly||approval||backgroundCommands)used.coerceAtLeast(frame.size)
                                 else (used-(endpoint.completedSilence-QuietEndpoint.PREVIEW_AT)*frame.size).coerceAtLeast(frame.size)
@@ -359,7 +366,10 @@ internal class QuietSpeechCapture(private val context:Context,
             phase="decoding speech"
             postStage(if(interruptOnly)"Checking for Stop or Abort…" else "Transcribing locally…")
             var retry=false
-            val value=if(preview.pending())preview.await() else {
+            val value=if(ordinary&&shortPreview){
+                if(!preview.pending())decodeStart=android.os.SystemClock.elapsedRealtime()
+                firstPass(pcm?:return,preview,cancelled::get){retry=true}
+            }else if(preview.pending())preview.await() else {
                 decodeStart=android.os.SystemClock.elapsedRealtime()
                 QuietDecoder.decode(pcm?:return,approval||interruptOnly||backgroundCommands,
                     approval&&!interruptOnly,ordinary,cancelled::get){retry=true}

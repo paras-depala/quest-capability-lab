@@ -279,7 +279,7 @@ class BackgroundVoiceService : Service() {
             val epoch=session.nativePermissionEpoch
             val op=session.operationToken()
             val thread=session.activeThreadId()
-            val armedTarget=if(continuous&&session.mediaPreauthorized)MediaNavigation.playbackTarget() else null
+            val armedTarget=if((continuous||barge)&&session.mediaPreauthorized)MediaNavigation.playbackTarget() else null
             val turnTargets=linkedMapOf<Long,PlaybackTarget?>()
             var stalePlayer=false
             captureApproval = approval
@@ -311,13 +311,14 @@ class BackgroundVoiceService : Service() {
                             val text=ContinuousVoice.clean(value.text)
                             val time=SystemClock.elapsedRealtime()
                             if(echo)trace("ignored kind=echo")
-                            else if(!session.mediaPreauthorized||!window.awake(time)||speaking||
+                            else if(!session.mediaPreauthorized||!window.awake(time)||(if(barge)!cut else speaking)||
                                 !ContinuousVoice.localScope(armedTarget,MediaNavigation.playbackTarget(),session.playerAnswer(text))){
                                 trace("ignored kind=track_scope")
                             }else if(resuming&&session.busy&&local==MediaConversation.Control(PlaybackControl.PAUSE)){
                                 trace("queued_opposite")
                                 afterResume(requireNotNull(armedTarget),op,epoch,thread,time+4000L)
                             }else if(!session.busy){
+                                if(barge)stopSpeech()
                                 ContinuousChecks.stop()
                                 trace("local_player")
                                 session.followMedia(text,local,true,::canListen)

@@ -380,6 +380,17 @@ class StremioControlsTest {
             assertNull(ContinuousVoice.localPlayer(t.copy(text=text)))
         }
     }
+    @Test fun dismissOnlyTheRequestedPlayerMenu(){
+        for(text in listOf("Close subtitles","Dismiss the subtitle menu","Please hide this captions list")){
+            assertEquals(PlayerCommand(PlayerOp.BACK,TrackKind.SUBS),command(text))
+        }
+        assertEquals(PlayerCommand(PlayerOp.BACK,TrackKind.AUDIO),command("Close audio tracks"))
+        assertEquals(PlayerOp.SET,command("Turn off subtitles")?.op)
+        for(text in listOf("Close Stremio","Don't close subtitles","Close subtitles and play",
+            "Close audio","Switch to it","Switch to off","Choose original","English","Back and search for music")){
+            assertNull(ContinuousVoice.localPlayer(QuietTranscript(text,.45f,.1f)))
+        }
+    }
     @Test fun proofRequiresDirectionAndStableIdentity(){
         val a=listOf("en","ja","it")
         assertTrue(PlayerView.moved(a,listOf("it","ar","fr"),true))
