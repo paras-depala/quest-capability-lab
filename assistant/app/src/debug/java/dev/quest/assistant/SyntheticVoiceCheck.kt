@@ -110,8 +110,18 @@ class SyntheticVoiceCheck : Instrumentation() {
             check(samples.isNotEmpty() && clip.size <= 64_000)
             samples.copyInto(clip, 4_800)
             val start = SystemClock.elapsedRealtime()
-            val value = QuietDecoder.decode(clip, false, false, true, { !main(current) })
+            var uiWait = 0L
+            var fallback = false
+            val value = QuietDecoder.decode(clip, false, false, true, cancelled = {
+                val checkAt = SystemClock.elapsedRealtime()
+                val stale = !main(current)
+                uiWait += SystemClock.elapsedRealtime() - checkAt
+                stale
+            }, measureFallback = { fallback = true })
             report.putLong("decode_ms", SystemClock.elapsedRealtime() - start)
+            report.putLong("scope_ms", uiWait)
+            report.putInt("workers", QuietNative.lastWorkers())
+            report.putBoolean("fallback", fallback)
             value
         } finally {
             samples.fill(0)

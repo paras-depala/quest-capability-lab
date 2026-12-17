@@ -20,6 +20,7 @@ import kotlin.math.sqrt
 internal object QuietNative {
     init{System.loadLibrary("questquiet")}
     external fun prepare(path:String):Boolean
+    external fun lastWorkers():Int
     external fun cancelPreview(ticket:Long)
     external fun decodePreview(pcm:ShortArray,metrics:FloatArray,context:Int,ticket:Long):String?
     external fun decodeTrack(pcm:ShortArray,metrics:FloatArray,context:Int):String?

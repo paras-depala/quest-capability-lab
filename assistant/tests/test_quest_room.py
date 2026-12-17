@@ -55,6 +55,26 @@ class SyntheticTests(unittest.TestCase):
         with self.assertRaises(room.Blocked):
             room.synthetic_evidence(fixture(room=False, xr_ready=False, **audio), False, {})
 
+    def test_missing_mixer_evidence_is_only_valid_on_legacy_candidate(self):
+        old = "\n".join(s for s in fixture().splitlines() if "mixer_" not in s and "raw_" not in s)
+        room.synthetic_evidence(old, True, {}, legacy=True)
+        with self.assertRaises(room.Blocked):
+            room.synthetic_evidence(old, True, {})
+        with self.assertRaises(room.Blocked):
+            room.synthetic_evidence(fixture().replace("mixer_before=false", "missing=false"), True, {})
+
+    def test_measured_decoder_metrics_are_required_on_new_candidates(self):
+        for count in (1, 2, 4):
+            report = {}
+            room.synthetic_evidence(fixture(workers=count, scope_ms=2, fallback=False), True, report)
+            room.decoder_evidence(report["evidence"])
+        for patch in (dict(workers=0), dict(workers=3), dict(scope_ms=500), dict(fallback="private")):
+            report = {}
+            room.synthetic_evidence(fixture(**(dict(workers=2, scope_ms=2, fallback=True) | patch)), True, report)
+            self.assertNotIn("private", str(report))
+            with self.assertRaises(room.Blocked):
+                room.decoder_evidence(report["evidence"])
+
     def test_explicit_plan_requires_verified_reply(self):
         room.synthetic_evidence(fixture(chat_ready=True, plan_match=True, plan_ms=351), True, {"job": room.PLAN})
         for raw in (fixture(), fixture(chat_ready=True, plan_ms=200), fixture(plan_match=True, plan_ms=200)):
@@ -70,6 +90,7 @@ class SyntheticTests(unittest.TestCase):
         owner = "u0 com.oculus.vrshell/.MainActivity"
         samples = {
             "am": "0", "cmd": "package:com.oculus.vrshell uid:10069",
+            "power": "  lastUserActivityTime=3000000 (131000 ms ago)",
             "battery": "level: 41", "input_method": "mInputShown=false",
             "services": "MediaNavigationService", "audio": "riid 123; active? false",
             "activities": "mResumedActivity: ActivityRecord{222 " + owner + " t1}",
@@ -88,6 +109,7 @@ class SyntheticTests(unittest.TestCase):
                              ("activities", samples["activities"] + "\nActivityRecord{a u0 dev.quest.assistant/.RoomActivity}"),
                              ("activities", "mResumedActivity: ActivityRecord{b u0 other/.App}"),
                              ("window", samples["window"].replace("MainActivity", "intents.AndroidIntentsRelayActivity")),
+                             ("power", "  lastUserActivityTime=4000000 (500 ms ago)"), ("power", ""),
                              ("battery", "level: 5"), ("input_method", "mInputShown=true"), ("am", "1")):
             old, samples[key] = samples[key], changed
             with self.assertRaises(room.Blocked):

@@ -21,14 +21,14 @@ SYNTHETIC = ("synthetic-voice", "synthetic-room-voice", PLAN)
 MEDIA_FLAGS = {kind + "_" + when for kind in ("media", "unknown", "raw", "mixer")
                for when in ("initial", "before", "at_reply", "after")}
 PROOF = {"exact", "prompt", "rosie", "signal", "advanced", "completed", "speech_track", "continuous"}
-FLAGS = MEDIA_FLAGS | PROOF | {"room", "xr_ready", "hold", "resume", "automatic", "chat_ready", "plan_match"}
+FLAGS = MEDIA_FLAGS | PROOF | {"room", "xr_ready", "hold", "resume", "automatic", "chat_ready", "plan_match", "fallback"}
 TIMINGS = {"decode_ms", "first_frame_ms", "duration_ms", "elapsed_ms", "position_ms"}
 STAGES = {"setup", "idle", "room_launch", "room_focus", "scope", "media_before",
           "model", "decode", "plan_access", "plan_response", "plan_match", "output_disabled", "media_at_reply", "playback",
           "settle", "playback_evidence", "prompt_evidence", "verified", "engine_unavailable"}
 
 
-def synthetic_evidence(raw, immersive, report):
+def synthetic_evidence(raw, immersive, report, *, legacy=False):
     # Instrumentation failures can include arbitrary crash messages. Only copy fixed fields.
     result = {}
     for name, value in re.findall(r"^INSTRUMENTATION_RESULT: (\w+)=(.*)$", raw, re.M):
@@ -36,11 +36,13 @@ def synthetic_evidence(raw, immersive, report):
             raise Blocked("duplicate-voice-result")
         if name in FLAGS and value in ("true", "false"):
             result[name] = value == "true"
-        elif name in TIMINGS | {"plan_ms"} and re.fullmatch(r"\d{1,6}", value):
+        elif name in TIMINGS | {"plan_ms", "workers", "scope_ms"} and re.fullmatch(r"\d{1,6}", value):
             result[name] = int(value)
         elif name == "voice_probe" and value in STAGES:
             result[name] = value
     report["evidence"] = result
+    if not legacy and not MEDIA_FLAGS.issubset(result):
+        raise Blocked("synthetic-evidence-incomplete")
     # Never accept an initial unknown stream. Later raw media is expected only
     # with a matched single scene player in a focused room, never standalone.
     for when in ("initial", "before", "at_reply", "after"):
@@ -56,13 +58,19 @@ def synthetic_evidence(raw, immersive, report):
     if (re.findall(r"^INSTRUMENTATION_CODE: (.*)$", raw, re.M) != ["-1"]
             or result.get("voice_probe") != "verified" or result.get("room") is not immersive
             or result.get("xr_ready", False) is not immersive
-            or immersive and "mixer_before" in result and not (
-                result.get("hold") and result.get("resume") and "automatic" in result and MEDIA_FLAGS.issubset(result))
+            or immersive and not legacy and not (
+                result.get("hold") and result.get("resume") and "automatic" in result)
             or not all(result.get(name) is True for name in PROOF)
             or not TIMINGS.issubset(result)
             or not 0 < result["position_ms"] <= result["duration_ms"]
             or result["first_frame_ms"] >= result["elapsed_ms"]):
         raise Blocked("synthetic-evidence-incomplete")
+
+
+def decoder_evidence(metrics):
+    if (metrics.get("workers") not in (1, 2, 4) or "fallback" not in metrics
+            or not 0 <= metrics.get("scope_ms", -1) <= metrics["decode_ms"]):
+        raise Blocked("missing-decoder-evidence")
 
 
 class SyntheticVoice(routes.controls.Controls):
@@ -71,6 +79,10 @@ class SyntheticVoice(routes.controls.Controls):
     def idle_shell(self):
         if self.shell("am", "get-current-user").strip() != "0":
             raise Blocked("primary-user-required")
+        power = self.shell("dumpsys", "power")
+        ages = re.findall(r"^\s+lastUserActivityTime=\d+ \((\d+) ms ago\)", power, re.M)
+        if len(ages) != 1 or int(ages[0]) < 120_000:
+            raise Blocked("recent-or-unknown-user-activity")
         if "mInputShown=true" in self.shell("dumpsys", "input_method"):
             raise Blocked("keyboard")
         services = self.shell("dumpsys", "activity", "services", APP)
@@ -128,10 +140,11 @@ class SyntheticVoice(routes.controls.Controls):
         return result.stdout
 
     def run(self, version, digest, report):
-        if tuple(map(int, version.split("."))) < (0, 12, 91):
+        build = tuple(map(int, version.split(".")))
+        if build < (0, 12, 91):
             raise Blocked("synthetic-voice-build-required")
         plan = report["job"] == PLAN
-        if plan and tuple(map(int, version.split("."))) < (0, 12, 92):
+        if plan and build < (0, 12, 92):
             raise Blocked("plan-check-build-required")
         self.verify_candidate(version, digest)
         report.update(stage="preflight", microphone="untested", chat="fixed-plan" if plan else "stub",
@@ -146,7 +159,10 @@ class SyntheticVoice(routes.controls.Controls):
         if token != self.idle_shell() or original != self.idle_level():
             raise Blocked("session-changed")
         report["stage"] = "instrumentation"
-        synthetic_evidence(self.instrument(report["job"]), report["job"] != "synthetic-voice", report)
+        synthetic_evidence(self.instrument(report["job"]), report["job"] != "synthetic-voice", report,
+                           legacy=build == (0, 12, 91))
+        if build >= (0, 12, 93):
+            decoder_evidence(report["evidence"])
         report["stage"] = "postflight"
         if self.idle_level() != original:
             raise Blocked("audio-changed")

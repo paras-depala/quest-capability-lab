@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <sched.h>
 #include <whisper.h>
 #include <algorithm>
 #include <atomic>
@@ -8,6 +9,19 @@
 #include <vector>
 
 namespace {
+// GGML synchronizes all workers at each barrier. In the immersive room
+// Horizon restricts the app to at most three CPUs shared with the renderer.
+// Re-read the calling thread's allowed set for each pass, never change it.
+constexpr int workers_for(int cpus) {
+    return cpus == 1 ? 1 : (cpus == 2 || cpus == 3) ? 2 : 4;
+}
+static_assert(workers_for(1) == 1 && workers_for(2) == 2 && workers_for(3) == 2);
+static_assert(workers_for(0) == 4 && workers_for(4) == 4 && workers_for(6) == 4);
+int decode_workers() {
+    cpu_set_t cpus{};
+    return workers_for(sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? CPU_COUNT(&cpus) : 0);
+}
+thread_local int last_workers = 0;
 std::mutex mutex;
 whisper_context *model=nullptr;
 
@@ -48,6 +62,12 @@ jstring utf8_string(JNIEnv *env,const std::string &s) {
     env->DeleteLocalRef(bytes);env->DeleteLocalRef(charset);env->DeleteLocalRef(cls);
     return out;
 }
+}
+
+// Debug timing reads this on the same worker, independent of queued turns.
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_quest_assistant_QuietNative_lastWorkers(JNIEnv *,jobject) {
+    return last_workers;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -101,7 +121,8 @@ static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool s
             p.abort_callback_user_data=&job;
         }
         p.audio_ctx=context;
-        p.n_threads=4;
+        last_workers=decode_workers();
+        p.n_threads=last_workers;
         p.language="en";
         p.translate=false;
         p.no_context=true;

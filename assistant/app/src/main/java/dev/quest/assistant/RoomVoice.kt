@@ -97,6 +97,7 @@ internal class RoomVoice(
             voiceTurn = false
             resultSeen = serial
             detail = ""
+            speech.discardOpening()
             silence()
             nav.pause()
             listening = false
@@ -119,6 +120,7 @@ internal class RoomVoice(
             if (next) nav.resume() else nav.pause()
         }
         if (!active) return
+        if (!session.shouldSpeakReplies || voiceApproval()) speech.discardOpening()
         if (!session.shouldSpeakReplies && speaking && !explicitRead) silence()
         if (voiceTurn && !session.busy) {
             voiceTurn = false
@@ -131,6 +133,7 @@ internal class RoomVoice(
         if (owners.claim(serial, session.shouldSpeakReplies && !voiceApproval(), session::claimSpokenReply)) {
             say(session.spokenReply)
         }
+        if (!session.busy) speech.discardOpening()
     }
 
     val canStop get() = session.voiceModeActive && (service || granted() && !nav.needsRestart())
@@ -163,6 +166,7 @@ internal class RoomVoice(
 
     fun stop() {
         voiceTurn = false
+        speech.discardOpening()
         nav.suspendAudio()
         silence()
         BackgroundVoiceService.yieldAudio()
@@ -306,7 +310,12 @@ internal class RoomVoice(
         } ?: return review() else null
         before = session.replySerial
         voiceTurn = true
-        val started = session.send(text, executor, elevated, spokenRequest = spoken)
+        // Prepare audio silently while the answer streams. Only an exact opening
+        // of a completed, claimed reply may play, and only for this room owner.
+        val started = session.send(text, executor, elevated, spokenRequest = spoken, onOpening = { part ->
+            if (scope() && !service && !voiceApproval() && session.shouldSpeakReplies)
+                speech.prepareOpening(part)
+        })
         if (!started) { voiceTurn = false; report(session.status) }
         else android.util.Log.i("QuestRoom", if (spoken) "request=voice" else "request=typed")
         return started
