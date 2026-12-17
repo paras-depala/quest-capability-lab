@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rosie · Microphone comparison</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f6;color:#122d3b;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1040px;margin:auto;padding:32px 18px}header,section,.choices{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+header{justify-content:space-between}h1{font-size:clamp(25px,4vw,38px);line-height:1.12;letter-spacing:-.04em;margin:6px 0}
+small,footer{color:#425968}p{margin:.5em 0 1em}b,td,output{font-variant-numeric:tabular-nums}
+.choices,section{margin:18px 0}.choices{background:#123446;color:#fff;border-radius:16px;padding:18px 22px;gap:24px}
+label,article{flex:1;min-width:211px}output{font-weight:700;float:right;color:#89f3de}
+input{width:100%;accent-color:#3ad6b8;display:block;margin:10px 0 0}
+button{border:1px solid #78a0ae;color:white;background:#1c455c;border-radius:8px;padding:10px 20px;font:inherit;cursor:pointer}
+article,.table{background:white;border:1px solid #d4e0e4;border-radius:14px;padding:14px 18px}
+article h2{font-size:18px;margin:0 0 6px}article strong{font-size:27px}article div{font-size:14px}
+.table{overflow:auto;padding:8px}table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap;font-size:14px}
+td,th{padding:8px 9px}th{color:#486170;font-weight:600}td:first-child,th:first-child{text-align:left}
+tr:nth-child(4n+1) td{border-top:1px solid #d4e0e4}td:nth-child(3){background:linear-gradient(to right,#d7eeeb var(--w),transparent var(--w));font-weight:700}
+.yes{color:#006458;font-weight:700}.warn{color:#a33d07;font-weight:700}footer{font-size:14px;padding-top:16px}
+</style>
+<main>
+<header><div><small>QUEST 3 &nbsp; / &nbsp; ROSIE</small><h1>Where does your voice stand out?</h1></div><b id="volume"></b></header>
+<p>Try different thresholds on the same 12 samples. Moving a slider only changes this report.</p>
+<div class="choices">
+<label>Minimum mic level <output id="level"></output><input id="floor" type="range" min="0" step="1"></label>
+<label>Recognition confidence <output id="confidence"></output><input id="score" type="range" min="0" max="100" step="1"></label>
+<button id="reset">Reset to 125 and 45%</button>
+</div>
+<section id="cards" aria-live="polite"></section>
+<p id="summary"></p>
+<div class="table"><table><thead><tr><th>Sample</th><th>20 ms peak</th><th>60 ms sustained</th><th>Starts</th><th>Score</th><th>Silence</th><th>Words</th></tr></thead><tbody id="rows"></tbody></table></div>
+<footer>
+<p><b>Starts</b> counts when three consecutive 20 ms frames crossed the adaptive microphone threshold. Its minimum is the first slider. The sustained column shows the highest level reached across three consecutive frames. Units are microphone RMS, not speaker volume.</p>
+<p><b>Words</b> checks the original 3.5 second sample against the second slider, with a maximum silence score of 35%. The two tests are independent. Changing when listening starts could change the words Rosie hears.</p>
+<p>The first and third rounds use the same four local clips. In the fourth clip the speaker says “Pause the video”. Each window starts with fresh noise tracking. These trials cannot establish who spoke or predict an action. No audio or transcripts are included.</p>
+</footer>
+</main>
+<script>
+'use strict';
+const data = __MEASUREMENTS__;
+const byId = id => document.getElementById(id);
+const floor = byId('floor'), score = byId('score');
+const labels = ['Media only','Voice only','Voice over media'];
+const prompts = ['Pause','Resume','Audio tracks','English subtitles'];
+const maximum = Math.max(1,...data.rows.map(r=>r.sustained60));
+const pct = n => n < 0 ? '—' : n + '%';
+byId('volume').textContent='Media volume ' + data.volume + ' / ' + data.max;
+floor.max=data.floors.length-1;
+function refresh() {
+  const min=data.floors[Number(floor.value)], target=Number(score.value);
+  byId('level').textContent=min+' RMS';
+  byId('confidence').textContent=target+'%';
+  const start=r=>r['f'+min], pass=r=>r.score>=target && r.silence>=0 && r.silence<=35;
+  let rows='', cards='', onset=[];
+  labels.forEach((label,s)=>{
+    const part=data.rows.slice(4*s,4*s+4), count=part.filter(r=>start(r)>0).length;
+    const words=part.filter(r=>pass(r)&&(s?r.match:r.control)).length;
+    onset.push(count);
+    cards+='<article><h2>'+label+'</h2><strong>'+count+'/4</strong> with a start<div>'+words+'/4 '+(s?'prompt matches':'possible controls')+'</div></article>';
+    part.forEach((r,i)=>{
+      const parsed=r.control?(s&&r.match?'Match':'Control'):'—';
+      const word=pass(r)?parsed:r.control?'Below gate':'—';
+      const style=word==='Match'?'yes':word==='Control'?'warn':'';
+      const name=s?(s===1?'Quiet · ':'Mixed · ')+prompts[i]:'Clip '+(i+1);
+      rows+='<tr><td>'+name+'</td><td>'+r.peak20+'</td><td style="--w:'+100*r.sustained60/maximum+'%">'+r.sustained60+'</td><td>'+start(r)+'</td><td>'+pct(r.score)+'</td><td>'+pct(r.silence)+'</td><td class="'+style+'">'+word+'</td></tr>';
+    });
+  });
+  byId('cards').innerHTML=cards;
+  byId('rows').innerHTML=rows;
+  byId('summary').textContent= !data.volume||data.rows.some(r=>!r.nonzero||r.clipped)?
+    'Inconclusive. At least one window was muted, empty or clipped.':
+    onset.join(',')==='0,4,4'?'This floor separated starts in these 12 samples. Check it again on fresh speech.':
+    'This floor lets in media or misses a voice sample. Try a different minimum level.';
+}
+function setValues(min,gate) { floor.value=data.floors.indexOf(min); score.value=gate; refresh(); }
+floor.oninput=score.oninput=refresh;
+byId('reset').onclick=()=>setValues(125,45);
+setValues(data.floor,data.score);
+</script>
+</html>

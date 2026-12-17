@@ -29,6 +29,20 @@ def fixture(media=130, voice=350, mixed=220):
 
 
 class VoiceLevelsTest(unittest.TestCase):
+    def test_interactive_report_is_local_and_excludes_run_identifiers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "levels.html"
+            with self.assertRaises(levels.InvalidRun):
+                levels.report(fixture()[:-1], html_path=path)
+            self.assertFalse(path.exists())
+            levels.report(fixture(), 150, 55, path)
+            html = path.read_text(encoding="utf-8")
+            self.assertIn('"floor":150,"score":55', html)
+            for key in ('"run"', '__MEASUREMENTS__', 'run=123', 'http://', 'https://'):
+                self.assertNotIn(key, html)
+            with self.assertRaises(FileExistsError):
+                levels.report(fixture(), html_path=path)
+
     def test_floor_and_confidence_are_independent(self):
         lines = fixture()
         default = levels.report(lines)

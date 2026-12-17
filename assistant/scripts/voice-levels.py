@@ -1,6 +1,7 @@
 """Analyse one redacted QuestLevels run from raw logcat, without accessing the device."""
 import argparse
 import io
+import json
 import re
 import sys
 from pathlib import Path
@@ -93,7 +94,7 @@ def read_run(lines):
     return start["volume"], start["max"], rows
 
 
-def report(lines, floor=125, score=45):
+def report(lines, floor=125, score=45, html_path=None):
     volume, maximum, rows = read_run(lines)
     if floor not in FLOORS or not 0 <= score <= 100:
         raise InvalidRun("Unsupported floor or score.")
@@ -146,6 +147,13 @@ def report(lines, floor=125, score=45):
         out.append(f"Floor {best} separated all 12 trials by speech onset and is closest to 125. Validate on fresh speech.")
     else:
         out.append("No tested floor separated media from every voice and mixed trial.")
+    if html_path is not None:
+        # Whitelisted numeric samples only. No run ID, paths, raw input or device details.
+        table = [{k: row[k] for k in sorted(SAMPLE - {"run", "stage"})} for row in rows]
+        data = dict(volume=volume, max=maximum, rows=table, floors=FLOORS, floor=floor, score=score)
+        template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
+        with Path(html_path).open("x", encoding="utf-8") as file:
+            file.write(template.replace("__MEASUREMENTS__", json.dumps(data, separators=(",", ":"))))
     return "\n".join(out)
 
 
@@ -155,21 +163,25 @@ def main(argv=None):
     parser.add_argument("--floor", type=int, choices=FLOORS, default=125, help="Minimum RMS (default 125)")
     parser.add_argument("--score", type=int, choices=range(101), metavar="0..100", default=45,
                         help="Recognition score in percent (default 45)")
+    parser.add_argument('--html', type=Path, help='Create a new offline comparison report')
     args = parser.parse_args(argv)
     try:
         if args.path == "-":
-            result = report(sys.stdin, args.floor, args.score)
+            result = report(sys.stdin, args.floor, args.score, args.html)
         else:
             with Path(args.path).open("rb") as raw:
                 # Windows PowerShell can redirect command output as UTF-16.
                 encoding = "utf-16" if raw.peek(2)[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
                 with io.TextIOWrapper(raw, encoding) as text:
-                    result = report(text, args.floor, args.score)
+                    result = report(text, args.floor, args.score, args.html)
     except InvalidRun as exc:
         print(f"No result. {exc}", file=sys.stderr)
         return 1
+    except FileExistsError:
+        print("No result. Use a new output filename.", file=sys.stderr)
+        return 1
     except (OSError, UnicodeError):
-        print("No result. Unable to read the test data.", file=sys.stderr)
+        print("No result. Cannot read the test data or create the report.", file=sys.stderr)
         return 1
     print(result)
     return 0
