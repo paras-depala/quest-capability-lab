@@ -134,6 +134,36 @@ private fun menus(){
             say("Go back",MENU,"back")
             check(screen==Screen.PLAYER&&!playing&&subtitle=="English")
         }
+        scenario("live partial subtitle tree settles same=$same"){
+            sameWindow=same
+            say("Subtitles",MENU,"reveal","subs")
+            extraLabel=true
+            later(700){extraLabel=false;showDelay=true;disabledAdjustment=true}
+            say("Japanese subtitles",TRACK,"subtitle-Japanese")
+            check(screen==Screen.SUBS)
+            say("Close subtitles",MENU,"back")
+        }
+        scenario("live delayed auto-dismiss and marker same=$same"){
+            sameWindow=same;autoDismissAudio=true;marked=true
+            say("Audio tracks",MENU,"reveal","audio")
+            delay=425L
+            say("Switch to Japanese",TRACK,"audio-Japanese","audio")
+            check(track=="Japanese"&&screen==Screen.AUDIO)
+        }
+        scenario("live player loses focus after selection same=$same"){
+            sameWindow=same;autoDismissAudio=true;marked=true
+            say("Audio tracks",MENU,"reveal","audio")
+            later(20){service.front=false}
+            say("Switch to Japanese",INTERRUPTED,"audio-Japanese")
+        }
+        scenario("live cancel during unclassified subtitle menu same=$same"){
+            sameWindow=same
+            say("Subtitles",MENU,"reveal","subs")
+            extraLabel=true
+            later(100){runner?.cancel("Stopped",STOPPED)}
+            say("Close subtitles",STOPPED)
+            check(screen==Screen.SUBS)
+        }
         scenario("live lost subtitle structure same=$same"){
             sameWindow=same
             say("Subtitles",MENU,"reveal","subs")
