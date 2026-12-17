@@ -13,12 +13,14 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * USB instrumentation restarts the app. Use only on an idle, verified candidate.
- * Fixed generated PCM and a fixed local response. No microphone, user text, chat
- * submission, app command, system input, volume adjustment or permission request.
+ * Generated PCM, no microphone, user text, history, tools, input or grant changes.
+ * Only the explicit plan job may send a verified fixed prompt to the selected plan.
  */
 class SyntheticVoiceCheck : Instrumentation() {
     private val report = Bundle()
     private var immersive = false
+    private var plan = false
+    private val phrase = "Tell me about the weather tomorrow"
     private var room: RoomActivity? = null
     private lateinit var audio: AudioManager
     private val session get() = AssistantSession
@@ -28,6 +30,7 @@ class SyntheticVoiceCheck : Instrumentation() {
         super.onCreate(arguments)
         when (arguments?.getString("job")) {
             "synthetic-room-voice" -> immersive = true
+            "synthetic-room-plan" -> { immersive = true; plan = true }
             "synthetic-voice" -> Unit
             else -> return finish(Activity.RESULT_CANCELED, Bundle())
         }
@@ -80,21 +83,24 @@ class SyntheticVoiceCheck : Instrumentation() {
     }
 
     private fun media(label: String): Boolean {
-        val playing = ContinuousVoice.playing(targetContext)
+        val raw = ContinuousVoice.playing(targetContext)
+        val playing = room?.mediaPlaying() ?: raw
+        val matched = room?.sceneMixerOnly() == true
+        report.putBoolean("raw_$label", raw)
+        report.putBoolean("mixer_$label", matched)
         val unknown = audio.activePlaybackConfigurations.any {
             it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA &&
                 it.audioAttributes.contentType == AudioAttributes.CONTENT_TYPE_UNKNOWN
         }
         report.putBoolean("media_$label", playing)
         report.putBoolean("unknown_$label", unknown)
-        return playing || unknown
+        return playing || ((raw || unknown) && !(matched && unknown))
     }
 
     private fun prompt(current: () -> Boolean): Boolean {
         stage = "model"
         check(QuietNative.prepare(QuietSpeechCapture.modelPath(targetContext)))
         stage = "decode"
-        val phrase = "Tell me about the weather tomorrow"
         // Share the single Flite worker even if Rosie has begun warming up.
         val rendered = CompletableFuture<ShortArray?>()
         OfflineSpeech.testDialogue(listOf(phrase)) { rendered.complete(it.singleOrNull()) }
@@ -113,14 +119,68 @@ class SyntheticVoiceCheck : Instrumentation() {
         }
         val exact = heard != null && MediaRules.normalized(heard.text) == MediaRules.normalized(phrase)
         val allowed = main { room?.voice?.canConverse() ?: !immersive }
-        val turn = VoiceTurnRouter.route(heard, modal = false, busy = false, conversation = allowed)
+        val nearby = room?.mediaPlaying() ?: ContinuousVoice.playing(targetContext)
+        val turn = VoiceTurnRouter.route(heard, modal = false, busy = false, conversation = allowed, media = nearby)
         report.putBoolean("exact", exact)
         report.putBoolean("prompt", turn is VoiceTurn.Prompt)
-        report.putBoolean("continuous", ContinuousVoice.accept(heard, false, false, ""))
-        return exact && turn is VoiceTurn.Prompt
+        val accepted = ContinuousVoice.accept(heard, nearby, false, "")
+        report.putBoolean("continuous", accepted)
+        return exact && turn is VoiceTurn.Prompt && accepted && !nearby
+    }
+
+    // No saved thread, supplied text, tools, retry, or API fallback. The decoded
+    // prompt must match exactly before this optional network test is allowed.
+    private fun planReply(current: () -> Boolean): String {
+        stage = "plan_access"
+        val owner = main {
+            check(current() && session.canChat() && session.accessPreferences.voiceReplies)
+            check(!SubmissionPolicy.requiresApproval(session.policy, session.requireReview))
+            check(SubmissionPolicy.canSend(session.policy, session.account?.enabled == true,
+                session.creditsVerified, session.selectedModel != null, session.busy, phrase))
+            Triple(requireNotNull(session.account).id, requireNotNull(session.selectedModel), session.effort)
+        }
+        val client = PlanClient(targetContext)
+        check(client.current()?.id == owner.first)
+        val question = org.json.JSONArray().put(org.json.JSONObject().put("role","user").put("content",phrase))
+        val expected = "Please tell me which city you mean."
+        val instruction = "If asked about a weather forecast, respond with exactly: " + expected +
+            " Otherwise respond with only the word Other."
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        val result = CompletableFuture<String>()
+        stage = "plan_response"
+        val start = SystemClock.elapsedRealtime()
+        val deadline = start + 30_000L
+        val worker = Thread {
+            try {
+                result.complete(client.respond(owner.second, owner.third, instruction, question, cancelled) {})
+            } catch (_: Exception) { result.complete("") }
+        }
+        worker.start()
+        try {
+            while (!result.isDone) {
+                check(SystemClock.elapsedRealtime() < deadline && outputAvailable() &&
+                    main { current() && session.canChat() && session.account?.id == owner.first &&
+                        session.selectedModel == owner.second && room?.mediaPlaying() == false })
+                SystemClock.sleep(100)
+            }
+            val reply = result.get().trim()
+            report.putLong("plan_ms", SystemClock.elapsedRealtime() - start)
+            check(reply.isNotEmpty())
+            stage = "plan_match"
+            check(MediaRules.normalized(reply) == MediaRules.normalized(expected))
+            report.putBoolean("plan_match", true)
+            return reply
+        } finally {
+            cancelled.set(true)
+            if (!result.isDone) client.cancelResponse()
+        }
     }
 
     private fun preview(current: () -> Boolean, routed: Boolean) {
+        val response = if (plan) {
+            check(routed)
+            planReply(current)
+        } else if (routed) "This is a test of my offline voice." else RosieEnglish.PREVIEW
         stage = "playback"
         val activeRoom = main { room?.voice }
         val voice = if (activeRoom == null) OfflineSpeech(targetContext) else null
@@ -132,11 +192,12 @@ class SyntheticVoiceCheck : Instrumentation() {
         var signal = false
         var rosie = false
         var speech = false
+        var heldAt: Long? = null
         try {
             main {
                 check(current())
                 // Still diagnose output independently when the fixture was rejected.
-                val reply = if (routed) "This is a test of my offline voice." else RosieEnglish.PREVIEW
+                val reply = response
                 if (activeRoom != null) {
                     // Exercise the same new-reply observer and speech owner as a real answer.
                     // No transcript or test turn is written to history.
@@ -158,6 +219,22 @@ class SyntheticVoiceCheck : Instrumentation() {
                     if (latest > first) advanced = true
                     if (frame.level > 0f) signal = true
                     if (frame.sampleRate == RosieEnglish.RATE) rosie = true
+                    if (activeRoom != null && frame.positionMs in 150L..(frame.durationMs - 350L) && heldAt == null) {
+                        main { activeRoom.holdReply(true) }
+                        try {
+                            SystemClock.sleep(220)
+                            val paused = activeRoom.playbackFrame() == null && room?.mediaPlaying() == false &&
+                                audio.activePlaybackConfigurations.none {
+                                    it.audioAttributes.contentType == AudioAttributes.CONTENT_TYPE_SPEECH
+                                }
+                            report.putBoolean("hold", paused)
+                            heldAt = frame.positionMs
+                        } finally {
+                            main { activeRoom.holdReply(false) }
+                        }
+                    } else if (heldAt?.let { frame.positionMs > it + 100L } == true) {
+                        report.putBoolean("resume", true)
+                    }
                     if (!speech) speech = audio.activePlaybackConfigurations.any {
                         it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA &&
                             it.audioAttributes.contentType == AudioAttributes.CONTENT_TYPE_SPEECH
@@ -179,7 +256,8 @@ class SyntheticVoiceCheck : Instrumentation() {
         SystemClock.sleep(1_500)
         check(!media("after") && main(current) && outputAvailable())
         stage = "playback_evidence"
-        check(done.get() == true && rosie && signal && advanced)
+        check(done.get() == true && rosie && signal && advanced && speech)
+        if (immersive) check(report.getBoolean("hold") && report.getBoolean("resume"))
     }
 
     override fun onStart() {
@@ -201,6 +279,7 @@ class SyntheticVoiceCheck : Instrumentation() {
                 idle() && session.mode == mode && session.operationToken() == operation &&
                     session.nativePermissionEpoch == epoch
             }
+            report.putBoolean("chat_ready", main { session.canChat() })
             stage = "media_before"
             check(!media("before") && outputAvailable())
             val routed = prompt(current)

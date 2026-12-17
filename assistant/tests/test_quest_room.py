@@ -22,7 +22,7 @@ def fixture(**updates):
     values.update({key: True for key in room.PROOF})
     values.update(room=True, xr_ready=True, voice_probe="verified", decode_ms=444,
                   first_frame_ms=380, duration_ms=2000, elapsed_ms=2360, position_ms=1980,
-                  speech_track=True, continuous=True)
+                  speech_track=True, continuous=True, hold=True, resume=True, automatic=False)
     values.update(updates)
     return "INSTRUMENTATION_RESULT: unknown=private\n" + "".join(
         f"INSTRUMENTATION_RESULT: {key}={str(value).lower()}\n" for key, value in values.items()
@@ -43,6 +43,23 @@ class SyntheticTests(unittest.TestCase):
             with self.assertRaises(room.Blocked):
                 room.synthetic_evidence(result, True, report)
             self.assertNotIn("private", str(report))
+
+    def test_only_scoped_mixer_and_complete_held_speech(self):
+        audio = {key: True for key in room.MEDIA_FLAGS if not key.startswith("media_") and not key.endswith("initial")}
+        room.synthetic_evidence(fixture(**audio), True, {})
+        for patch in (dict(raw_initial=True), dict(unknown_initial=True, mixer_initial=True),
+                      dict(mixer_before=False), dict(unknown_at_reply=False), dict(media_after=True),
+                      dict(hold=False), dict(resume=False), dict(continuous=False), dict(speech_track=False)):
+            with self.assertRaises(room.Blocked):
+                room.synthetic_evidence(fixture(**(audio | patch)), True, {})
+        with self.assertRaises(room.Blocked):
+            room.synthetic_evidence(fixture(room=False, xr_ready=False, **audio), False, {})
+
+    def test_explicit_plan_requires_verified_reply(self):
+        room.synthetic_evidence(fixture(chat_ready=True, plan_match=True, plan_ms=351), True, {"job": room.PLAN})
+        for raw in (fixture(), fixture(chat_ready=True, plan_ms=200), fixture(plan_match=True, plan_ms=200)):
+            with self.assertRaises(room.Blocked):
+                room.synthetic_evidence(raw, True, {"job": room.PLAN})
 
     def test_rejects_non_idle_scope_before_instrumentation(self):
         from unittest.mock import Mock
@@ -77,7 +94,19 @@ class SyntheticTests(unittest.TestCase):
                 app.run("0.12.91", "a" * 64, report)
             samples[key] = old
             app.instrument.assert_not_called()
-        samples["activities"] += "\n" + bar
+        main = samples["activities"]
+        placeholder = main.replace(".MainActivity", ".FocusPlaceholderActivity")
+        samples["activities"] = placeholder
+        with self.assertRaises(room.Blocked):
+            app.idle_shell()
+        samples["activities"] += "\n" + main.replace(".MainActivity", ".HomeActivity")
+        with self.assertRaises(room.Blocked):
+            app.idle_shell()
+        original = samples["window"]
+        samples["window"] = original.replace(".MainActivity", "com.oculus.vrshell.FocusPlaceholderActivity")
+        self.assertEqual(app.idle_shell(), "abcd")
+        samples["activities"] = main + "\n" + bar
+        samples["window"] = original
         app.run("0.12.91", "a" * 64, report)
         app.instrument.assert_called_once_with("synthetic-room-voice")
         self.assertEqual(report["result"], "SYNTHETIC_VERIFIED")

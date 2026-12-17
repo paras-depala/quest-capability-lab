@@ -24,7 +24,8 @@ internal class VoiceNavigation(private val activity:Activity,
     private val state:(String)->Unit=report,private val audioLevel:(Int,Int)->Unit={_,_->},
     private val interruptOnly:()->Boolean=busy,private val playback:()->Boolean={false},
     private val spokenText:()->String={""},private val holdReply:(Boolean)->Unit={},
-    private val cutReply:()->Unit={}){
+    private val cutReply:()->Unit={},
+    private val mediaPlaying:()->Boolean={ContinuousVoice.playing(activity)}){
     private var holding=false
     private var failures=0
     private val roomMute by lazy { androidSpeechMute(activity){android.util.Log.i("QuestRoom","speech_mute="+it)} }
@@ -141,7 +142,7 @@ internal class VoiceNavigation(private val activity:Activity,
         val playing=playback()
         val talkOver=playing&&!stopOnly&&!modal
         val room=rootOverride!=null
-        val nearby=!playing&&!modal&&(room||BackgroundVoiceService.enabled())&&ContinuousVoice.playing(activity)
+        val nearby=!playing&&!modal&&(room||BackgroundVoiceService.enabled())&&mediaPlaying()
         val player=if(room&&!stopOnly)MediaNavigation.playbackTarget() else null
         val binding=if(room&&!stopOnly)ContinuousVoice.TurnPlayers(player) else null
         BackgroundVoiceService.yieldAudio()
@@ -163,7 +164,7 @@ internal class VoiceNavigation(private val activity:Activity,
                     val stale=binding?.stale(value,current){AssistantSession.playerAnswer(it)!=null}==true
                     val scoped=if(room&&!busy()&&!modal&&!stopOnly&&!echo&&!stale&&AssistantSession.mediaPreauthorized)
                         RoomTurns.player(value,player,current,AssistantSession::playerAnswer) else null
-                    val mediaNow=nearby||room&&!playing&&ContinuousVoice.playing(activity)
+                    val mediaNow=nearby||room&&(!playing||holding)&&mediaPlaying()
                     val localStatus=mediaNow&&!stopOnly&&!busy()&&ContinuousVoice.statusRequest(value)&&
                         value!=null&&QuestCommand.parse(value.text)==null
                     val filtered=echo||stale||scoped==null&&mediaNow&&!localStatus&&value!=null&&!abort&&
@@ -211,7 +212,7 @@ internal class VoiceNavigation(private val activity:Activity,
             level={rms,threshold->if(valid())audioLevel(rms,threshold)},interruptOnly=stopOnly||playing&&!talkOver,playback=playing,mediaNearby=nearby,
             onSpeech=if(room&&nearby&&!stopOnly)({active->
                 if(!active)releaseMute()
-                else if(valid()&&AssistantSession.mediaAllowed&&player!=null&&MediaNavigation.playbackTarget()==player&&ContinuousVoice.playing(activity)){
+                else if(valid()&&AssistantSession.mediaAllowed&&player!=null&&MediaNavigation.playbackTarget()==player&&mediaPlaying()){
                     roomMute.begin(SystemClock.elapsedRealtime(),player)
                     mutedHere=roomMute.active
                 }

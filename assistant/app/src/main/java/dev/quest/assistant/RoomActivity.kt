@@ -34,6 +34,12 @@ import kotlin.math.sin
 /** Real native MR room, based on the validated Capability Lab renderer. */
 class RoomActivity : AppSystemActivity() {
     private lateinit var mruk: MRUKFeature
+    private lateinit var roomAudio: RoomAudio
+    override fun audioPauseMode() = com.meta.spatial.runtime.AudioPauseMode.MANUAL
+
+    internal fun sceneMixerOnly() = roomAudio.matches(inputReady())
+    internal fun mediaPlaying() = ContinuousVoice.playing(this) && !sceneMixerOnly()
+
     private lateinit var avatars: AvatarSystem
     private val session=AssistantSession
     internal lateinit var voice:RoomVoice
@@ -61,7 +67,10 @@ class RoomActivity : AppSystemActivity() {
         return listOf(VRFeature(this),mruk)
     }
     override fun onCreate(savedInstanceState:Bundle?){
+        // Take the comparison sample before the SDK initializes its OpenSL player.
+        roomAudio = RoomAudio(applicationContext)
         super.onCreate(savedInstanceState)
+        runCatching { scene.setAudioEnabled(false) }
         session.init(this)
         session.ensurePanelDefaults()
         voice=RoomVoice(this,{controls},::inputReady,selection::ticket,::roomVoice,
@@ -74,9 +83,10 @@ class RoomActivity : AppSystemActivity() {
     override fun onSceneReady(){
         super.onSceneReady()
         // No spatial audio sources in this room. Android AudioTrack owns Rosie.
-        runCatching { scene.setAudioEnabled(false) }
+        val disabled = runCatching { scene.setAudioEnabled(false) }
             .onSuccess { android.util.Log.i("QuestRoom","scene_audio_disabled") }
-            .onFailure { android.util.Log.w("QuestRoom","scene_audio_unchanged") }
+            .onFailure { android.util.Log.w("QuestRoom","scene_audio_unchanged") }.isSuccess
+        roomAudio.ready(disabled)
         scene.setReferenceSpace(ReferenceSpace.LOCAL_FLOOR)
         scene.setLightingEnvironment(ambientColor=Vector3(.5f),sunColor=Vector3(2f),sunDirection=-Vector3(1f,3f,-2f),environmentIntensity=.3f)
         scene.enablePassthrough(true)

@@ -53,7 +53,7 @@ internal class RoomVoice(
         },
         playback = { speaking },
         spokenText = { if (speaking || SystemClock.elapsedRealtime() < echoUntil) words else "" },
-        holdReply = speech::hold, cutReply = ::silence
+        holdReply = ::holdReply, cutReply = ::silence, mediaPlaying = room::mediaPlaying
     )
     private val approvals: VoiceApprovals = VoiceApprovals(room, ::foreground,
         { local() && session.voiceApprovalAllowed }, { false },
@@ -111,7 +111,7 @@ internal class RoomVoice(
             }
         }
         val enabled = session.voiceModeActive && session.microphoneAllowed
-        BackgroundVoiceService.bindRoom(spatial, ::heard,
+        BackgroundVoiceService.bindRoom(spatial, ::heard, room::mediaPlaying,
             if (active && service && enabled) identity + "|" + session.mode else null)
         val next = owners.localMic(enabled, granted())
         if (listening != next) {
@@ -205,6 +205,10 @@ internal class RoomVoice(
                 changed()
             }
         }
+    }
+
+    internal fun holdReply(hold: Boolean) {
+        if (speaking && foreground() && !service) speech.hold(hold)
     }
 
     fun canConverse() = foreground() && session.policy != null

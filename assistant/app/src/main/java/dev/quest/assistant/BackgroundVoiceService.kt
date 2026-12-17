@@ -37,15 +37,18 @@ class BackgroundVoiceService : Service() {
         private var roomControl:((UiSpeech)->Boolean)?=null
         private var roomHeard:((String)->Unit)?=null
         private var roomContext: String? = null
+        private var roomMedia: (() -> Boolean)? = null
 
         // Keep the service as owner, but retire audio from an earlier XR interval,
         // persona or thread. A queued utterance cannot cross into the new room.
-        internal fun bindRoom(control:(UiSpeech)->Boolean, heard:(String)->Unit, context:String?) {
+        internal fun bindRoom(control:(UiSpeech)->Boolean, heard:(String)->Unit, playing:()->Boolean, context:String?) {
             if(context==null && roomControl!==control)return
             if(roomControl===control && roomContext==context)return
             roomControl=control.takeIf { context!=null }
             roomHeard=heard.takeIf { context!=null }
+            roomMedia=playing.takeIf { context!=null }
             roomContext=context
+            running?.mediaWindow?.clear()
             running?.stopCapture()
         }
 
@@ -185,7 +188,7 @@ class BackgroundVoiceService : Service() {
         },300L)
         ui.postDelayed({if(focus===request)releaseFocus()},3500L)
     }
-    private fun mediaPlaying()=ContinuousVoice.playing(this)
+    private fun mediaPlaying()=roomMedia?.invoke() ?: ContinuousVoice.playing(this)
     private fun trace(event:String)=android.util.Log.i("QuestContinuous",event)
     private var captureApproval: PlaybackApproval? = null
     private var pendingApproval: PlaybackApproval? = null
@@ -335,8 +338,11 @@ class BackgroundVoiceService : Service() {
                     }
                 },
                 result = { value ->
-                    val cut=held
-                    if(!continuous){stopCapture();nextCapture = SystemClock.elapsedRealtime() + 120}
+                    // Keep the original reply paused through echo, scope and media
+                    // checks. Resuming here would make our own track look like media.
+                    val cut=barge && held && speaking
+                    val pausedTicket=speechTicket
+                    if(!continuous){stopCapture(keepPaused=cut);nextCapture = SystemClock.elapsedRealtime() + 120}
                     val abort=AbortWords.recognized(value)!=null
                     if (canListen() && (abort ||
                         epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
@@ -388,10 +394,12 @@ class BackgroundVoiceService : Service() {
                             }else trace("ignored media=false kind=resume_scope")
                         }else if(!echo&&(!barge||cut&&(value?.usableForControl()==true||
                             QuestControl.spoken(value,media=true)!=null||QuestControl.settingsPrompt(value,media=true)))){
-                            if(barge)stopSpeech()
-                            acceptTurn(value,approval,interruptOnly)
+                            acceptTurn(value,approval,interruptOnly,if(cut)mediaPlaying() else null)
                         }else trace(if(echo)"ignored kind=echo" else "ignored kind=barge_gate")
                     }else trace("ignored kind=stale_owner")
+                    // A rejected interruption resumes only its own track. Accepted
+                    // turns stop it and advance the ticket before starting new work.
+                    if(cut && speaking && speechTicket==pausedTicket)speech.hold(false)
                     if(continuous&&session.operationToken()!=op&&session.busy){
                         routedOp=session.operationToken()
                         dispatchedAt=SystemClock.elapsedRealtime()
@@ -455,7 +463,8 @@ class BackgroundVoiceService : Service() {
         }else trace("ignored kind=resume_unverified")
     }
 
-    private fun acceptTurn(value: QuietTranscript?, approval: PlaybackApproval?, interruptOnly: Boolean) {
+    private fun acceptTurn(value: QuietTranscript?, approval: PlaybackApproval?, interruptOnly: Boolean,
+                           mediaWhileHeld: Boolean? = null) {
         val now = SystemClock.elapsedRealtime()
         val interrupt = window.accept(value, now, true)
         if (interrupt != null) {
@@ -478,18 +487,20 @@ class BackgroundVoiceService : Service() {
                 else -> Unit
             }
         } else if (pendingApproval == null && approval == null) {
-            val busy=session.busy||speaking||interruptOnly
+            val busy=session.busy||(speaking&&mediaWhileHeld==null)||interruptOnly
             val headset=value!=null&&QuestCommand.parse(value.text)!=null
             val command=if(headset)null else window.accept(value,now,busy)
             if(command!=null){
+                if(mediaWhileHeld!=null)stopSpeech()
                 trace("command="+command.name)
                 handle(command)
             }else if(!busy&&window.awake(now)&&value!=null){
-                val nearby=mediaAtCapture||mediaPlaying()
+                val nearby=mediaWhileHeld ?: (mediaAtCapture||mediaPlaying())
                 val follow=session.playerAnswer(value.text)!=null||session.awaitingPlaybackDetail(value.text)
                 val rejection=ContinuousVoice.rejection(value,nearby,follow,if(now<echoUntil)lastSpoken else "",
                         session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")
                 if(rejection==null){
+                    if(mediaWhileHeld!=null)stopSpeech()
                     roomHeard?.invoke(value.text)
                     val local=QuestControl.spoken(value,nearby)
                     if(local!=null){
@@ -632,9 +643,9 @@ class BackgroundVoiceService : Service() {
         speak("${session.mode} selected.")
     }
 
-    private fun stopCapture() {
+    private fun stopCapture(keepPaused: Boolean = false) {
         speechMute.release()
-        if(held){held=false;speech.hold(false)}
+        if(held){held=false;if(!keepPaused)speech.hold(false)}
         if(!speaking)releaseFocus()
         if(micReady)gapStart=SystemClock.elapsedRealtime()
         micReady=false
@@ -649,6 +660,7 @@ class BackgroundVoiceService : Service() {
         speechTicket++
         if(speaking)echoUntil=SystemClock.elapsedRealtime()+1800L
         speaking = false
+        held = false
         speech.stop()
     }
 

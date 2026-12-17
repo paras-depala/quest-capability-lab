@@ -16,14 +16,15 @@ APP = routes.controls.device.ASSISTANT
 JOB = "room-avatars"
 
 
-SYNTHETIC = ("synthetic-voice", "synthetic-room-voice")
-MEDIA_FLAGS = {kind + "_" + when for kind in ("media", "unknown")
+PLAN = "synthetic-room-plan"
+SYNTHETIC = ("synthetic-voice", "synthetic-room-voice", PLAN)
+MEDIA_FLAGS = {kind + "_" + when for kind in ("media", "unknown", "raw", "mixer")
                for when in ("initial", "before", "at_reply", "after")}
-PROOF = {"exact", "prompt", "rosie", "signal", "advanced", "completed"}
-FLAGS = MEDIA_FLAGS | PROOF | {"room", "xr_ready", "continuous", "speech_track", "automatic"}
+PROOF = {"exact", "prompt", "rosie", "signal", "advanced", "completed", "speech_track", "continuous"}
+FLAGS = MEDIA_FLAGS | PROOF | {"room", "xr_ready", "hold", "resume", "automatic", "chat_ready", "plan_match"}
 TIMINGS = {"decode_ms", "first_frame_ms", "duration_ms", "elapsed_ms", "position_ms"}
 STAGES = {"setup", "idle", "room_launch", "room_focus", "scope", "media_before",
-          "model", "decode", "output_disabled", "media_at_reply", "playback",
+          "model", "decode", "plan_access", "plan_response", "plan_match", "output_disabled", "media_at_reply", "playback",
           "settle", "playback_evidence", "prompt_evidence", "verified", "engine_unavailable"}
 
 
@@ -35,15 +36,28 @@ def synthetic_evidence(raw, immersive, report):
             raise Blocked("duplicate-voice-result")
         if name in FLAGS and value in ("true", "false"):
             result[name] = value == "true"
-        elif name in TIMINGS and re.fullmatch(r"\d{1,6}", value):
+        elif name in TIMINGS | {"plan_ms"} and re.fullmatch(r"\d{1,6}", value):
             result[name] = int(value)
         elif name == "voice_probe" and value in STAGES:
             result[name] = value
     report["evidence"] = result
+    # Never accept an initial unknown stream. Later raw media is expected only
+    # with a matched single scene player in a focused room, never standalone.
+    for when in ("initial", "before", "at_reply", "after"):
+        matched = result.get("mixer_" + when, False)
+        if (result.get("media_" + when) is not False
+                or result.get("unknown_" + when) is not matched
+                or matched and (not immersive or when == "initial" or "raw_" + when not in result)
+                or result.get("raw_" + when, False) and not matched):
+            raise Blocked("synthetic-evidence-incomplete")
+    if report.get("job") == PLAN and (not result.get("plan_match") or not result.get("plan_ms")
+                                      or not result.get("chat_ready")):
+        raise Blocked("synthetic-evidence-incomplete")
     if (re.findall(r"^INSTRUMENTATION_CODE: (.*)$", raw, re.M) != ["-1"]
             or result.get("voice_probe") != "verified" or result.get("room") is not immersive
             or result.get("xr_ready", False) is not immersive
-            or not all(result.get(name) is False for name in MEDIA_FLAGS)
+            or immersive and "mixer_before" in result and not (
+                result.get("hold") and result.get("resume") and "automatic" in result and MEDIA_FLAGS.issubset(result))
             or not all(result.get(name) is True for name in PROOF)
             or not TIMINGS.issubset(result)
             or not 0 < result["position_ms"] <= result["duration_ms"]
@@ -66,7 +80,15 @@ class SyntheticVoice(routes.controls.Controls):
         if re.search(r"ActivityRecord\{[^\n}]*dev\.quest\.assistant/", activities):
             raise Blocked("assistant-activity")
         resumed = [line for line in activities.splitlines() if "resumedactivity" in line.lower()]
-        owner = r"\bu0 com\.oculus\.vrshell/(?:com\.oculus\.vrshell)?\.MainActivity\b"
+        prefix = r"\bu0 com\.oculus\.vrshell/(?:com\.oculus\.vrshell)?\."
+        owner = prefix + r"MainActivity\b"
+        # After an in-place update Horizon can resume Home on a separate display
+        # while the shell's placeholder owns display zero. Require the pair.
+        home = prefix + r"HomeActivity\b"
+        placeholder = prefix + r"FocusPlaceholderActivity\b"
+        paired = all(any(re.search(kind, line) for line in resumed) for kind in (home, placeholder))
+        if paired:
+            owner = prefix + r"(?:Home|FocusPlaceholder)Activity\b"
         # Horizon reports separate system bars as resumed on private displays.
         # Require the shell itself and accept only the exact companion activities
         # observed alongside it. A Library, app or dialog still blocks the run.
@@ -80,10 +102,15 @@ class SyntheticVoice(routes.controls.Controls):
         if re.search(r"\bactive\? true\b", self.shell("dumpsys", "audio")):
             raise Blocked("recording-active")
         windows = self.shell("dumpsys", "window", "displays")
-        role, token = routes.focus_kind(windows)
-        if role != "shell" or not re.search(r"mCurrentFocus=Window\{" + token + " " + owner, windows):
+        primary = [d for d in re.split(r"^\s*Display: mDisplayId=", windows, flags=re.M) if d.startswith("0\n")]
+        if len(primary) != 1:
             raise Blocked("non-shell-focus")
-        return token
+        lines = [s.strip() for s in primary[0].splitlines() if s.strip().startswith("mCurrentFocus=")]
+        target = placeholder if paired else owner
+        match = re.fullmatch(r"mCurrentFocus=Window\{([0-9a-f]+) " + target + r"\}", lines[0]) if len(lines) == 1 else None
+        if not match:
+            raise Blocked("non-shell-focus")
+        return match[1]
 
     def instrument(self, job):
         if job not in SYNTHETIC:
@@ -103,8 +130,12 @@ class SyntheticVoice(routes.controls.Controls):
     def run(self, version, digest, report):
         if tuple(map(int, version.split("."))) < (0, 12, 91):
             raise Blocked("synthetic-voice-build-required")
+        plan = report["job"] == PLAN
+        if plan and tuple(map(int, version.split("."))) < (0, 12, 92):
+            raise Blocked("plan-check-build-required")
         self.verify_candidate(version, digest)
-        report.update(stage="preflight", microphone="untested", chat="stub", audibility="untested")
+        report.update(stage="preflight", microphone="untested", chat="fixed-plan" if plan else "stub",
+                      audibility="untested")
         packages = self.shell("cmd", "package", "list", "packages", "-U", "-s", "--user", "0", "com.oculus.vrshell")
         self.shell_uid = routes.controls.one(
             r"^package:com\.oculus\.vrshell uid:([1-9]\d{4})\s*$", packages, "shell-uid")
@@ -115,7 +146,7 @@ class SyntheticVoice(routes.controls.Controls):
         if token != self.idle_shell() or original != self.idle_level():
             raise Blocked("session-changed")
         report["stage"] = "instrumentation"
-        synthetic_evidence(self.instrument(report["job"]), report["job"] == "synthetic-room-voice", report)
+        synthetic_evidence(self.instrument(report["job"]), report["job"] != "synthetic-voice", report)
         report["stage"] = "postflight"
         if self.idle_level() != original:
             raise Blocked("audio-changed")
