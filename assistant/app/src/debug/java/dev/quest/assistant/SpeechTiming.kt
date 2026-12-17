@@ -4,6 +4,46 @@ import android.os.SystemClock
 
 /** Local, synthetic-only comparison. No Activity, microphone, network or device actions. */
 internal object SpeechTiming {
+    private fun stremio(){
+        val phrases=listOf("Audio tracks","Subtitles","English subtitles","Japanese subtitles","Pause","Carry on")
+        val background=checkNotNull(BundledSynth.render("We arrived just before the rain began."))
+        check(background.isNotEmpty())
+        for((index,phrase) in phrases.withIndex()){
+            val samples=checkNotNull(BundledSynth.render(phrase))
+            val clip=ShortArray(maxOf(32000,samples.size+9600))
+            check(samples.isNotEmpty()&&clip.size<=64000)
+            samples.copyInto(clip,4800)
+            samples.fill(0)
+            val expected=checkNotNull(MediaConversation.parse(phrase))
+            if(index==0)QuietDecoder.decode(clip,false,false,true,{false},{_,_->true})
+            for(mix in listOf("clean","mixed")){
+                if(mix=="mixed")for(i in clip.indices){
+                    clip[i]=(clip[i]+background[i%background.size]/8).coerceIn(-32768,32767).toShort()
+                }
+                for(mode in listOf("fast","full","beam")){
+                    if(mode=="beam"&&index>=4)continue
+                    val start=SystemClock.elapsedRealtime()
+                    val heard=when(mode){
+                        "fast"->QuietDecoder.decode(clip,false,false,true,{false},{_,_->true})
+                        "full"->QuietDecoder.decode(clip,false,false,false,{false})
+                        else->{
+                            // Measure the second opinion independently of the first result.
+                            val metrics=FloatArray(2)
+                            QuietNative.decodeTrack(clip,metrics,512)?.let{QuietTranscript(it.trim(),metrics[0],metrics[1])}
+                        }
+                    }
+                    val elapsed=SystemClock.elapsedRealtime()-start
+                    val exact=heard!=null&&MediaConversation.parse(heard.text)==expected
+                    val accepted=exact&&heard!=null&&heard.usableForControl()&&
+                        heard.confidence in .80f..1f&&heard.noSpeech in 0f..0.35f
+                    println("STREMIO mix=$mix case=$index mode=$mode ms=$elapsed exact=$exact control=$accepted")
+                }
+            }
+            clip.fill(0)
+        }
+        background.fill(0)
+    }
+
     @JvmStatic fun main(args:Array<String>){
         if(args.contentEquals(arrayOf("rosie"))){
             for(line in listOf(RosieEnglish.PREVIEW, "Your battery is at 52 percent.", "Play the next episode.")){
@@ -12,10 +52,11 @@ internal object SpeechTiming {
             }
             return
         }
-        require(args.size==1 && args.single() in listOf("baseline","candidate","profile"))
+        require(args.size==1 && args.single() in listOf("baseline","candidate","profile","stremio"))
         val profile=args.single()=="profile"
         val fast=args.single()=="candidate"
         check(QuietNative.prepare("/data/local/tmp/quest-voice-bench-v34/model.bin"))
+        if(args.single()=="stremio")return stremio()
         val phrases=listOf("Play Overlord season one episode one",
             "I want to watch Breaking Bad season one episode one",
             "Play the next episode","What time is it","Tell me about the weather tomorrow",

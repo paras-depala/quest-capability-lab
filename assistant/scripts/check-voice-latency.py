@@ -21,6 +21,35 @@ ROW = re.compile(r"VOICE round=([12]) case=([0-5]) samples=(\d+) ms=(\d+) "
                  r"exact=(true|false) prompt=(true|false) control=(true|false) fallback=(true|false)")
 
 
+def stremio_summary(output):
+    row = re.compile(r"STREMIO mix=(clean|mixed) case=([0-5]) mode=(fast|full|beam) "
+                     r"ms=([1-9][0-9]{0,4}) exact=(true|false) control=(true|false)")
+    rows = {}
+    for line in output.splitlines():
+        if not line.strip().startswith("STREMIO"):
+            continue
+        match = row.fullmatch(line.strip())
+        if not match:
+            raise RuntimeError("invalid-stremio-measurement")
+        mix, case, mode, ms, exact, control = match.groups()
+        key = (mix, mode, int(case))
+        if key in rows or (mode == "beam" and int(case) >= 4) or (exact == "false" and control == "true"):
+            raise RuntimeError("invalid-stremio-measurement")
+        rows[key] = (int(ms), exact == "true", control == "true")
+    if len(rows) != 32:
+        raise RuntimeError("incomplete-stremio-measurement")
+    result = {}
+    for mix in ("clean", "mixed"):
+        result[mix] = {}
+        for mode in ("fast", "full", "beam"):
+            data = [rows[mix, mode, i] for i in range(4 if mode == "beam" else 6)]
+            result[mix][mode] = dict(cases=len(data), median_decode_ms=median(r[0] for r in data),
+                                     exact=sum(r[1] for r in data), control=sum(r[2] for r in data),
+                                     missed_control=[i for i, r in enumerate(data) if not r[2]],
+                                     missed_exact=[i for i, r in enumerate(data) if not r[1]])
+    return result
+
+
 def summary(output):
     rows = {}
     for line in output.splitlines():
@@ -67,15 +96,20 @@ def baseline_digest(previous, media):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     versions = p.add_mutually_exclusive_group()
+    versions.add_argument("--stremio", action="store_true", help="Candidate-only synthetic player commands, clean and mixed.")
     versions.add_argument("--media-base", action="store_true", help="Compare v0.12.60 with the candidate using each APK's driver.")
     versions.add_argument("--previous", action="store_true", help="Compare the v0.12.41 fast path against the new build using each APK's own driver.")
     p.add_argument("--profile", action="store_true", help="Measure fixed context windows on v0.12.35+.")
     p.add_argument("--adb", required=True)
     p.add_argument("--serial", required=True)
-    p.add_argument("--baseline", type=Path, required=True)
+    p.add_argument("--baseline", type=Path)
     p.add_argument("--candidate", type=Path, required=True)
     p.add_argument("--apk-sha256", required=True, help="Verified candidate CI SHA-256")
     a = p.parse_args()
+    if a.stremio and (a.profile or a.baseline is not None):
+        p.error("--stremio uses only the candidate.")
+    if not a.stremio and a.baseline is None:
+        p.error("--baseline is required without --stremio.")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", a.serial):
         p.error("Use a USB serial.")
 
@@ -96,7 +130,10 @@ def main():
         raise RuntimeError("quest-required")
     digest_before = baseline_digest(a.previous, a.media_base)
     own_driver = a.previous or a.media_base
-    for apk, digest in [(a.baseline, digest_before), (a.candidate, a.apk_sha256.lower())]:
+    apks = [(a.candidate, a.apk_sha256.lower())]
+    if not a.stremio:
+        apks.append((a.baseline, digest_before))
+    for apk, digest in apks:
         if hashlib.sha256(apk.read_bytes()).hexdigest() != digest:
             raise RuntimeError("candidate-mismatch")
 
@@ -111,7 +148,8 @@ def main():
         if hashlib.sha256(files["model.bin"].read_bytes()).hexdigest() != MODEL:
             raise RuntimeError("model-mismatch")
         asset(a.candidate, "lib/arm64-v8a/libquestvoice.so", "libquestvoice.so")
-        asset(a.baseline, "lib/arm64-v8a/libquestquiet.so", "old.so")
+        if not a.stremio:
+            asset(a.baseline, "lib/arm64-v8a/libquestquiet.so", "old.so")
         asset(a.candidate, "lib/arm64-v8a/libquestquiet.so", "new.so")
         files["driver.apk"] = a.candidate
         if own_driver:
@@ -136,7 +174,9 @@ def main():
                 output = shell("CLASSPATH=" + WORK + "/" + driver, "app_process",
                                "-Djava.library.path=" + WORK, "/system/bin",
                                "dev.quest.assistant.SpeechTiming", mode, stage="measure-" + mode, timeout=240)
-                if mode == "profile":
+                if mode == "stremio":
+                    samples = stremio_summary(output)
+                elif mode == "profile":
                     samples = [line.strip() for line in output.splitlines() if re.fullmatch(
                         r"PROFILE case=[0-5] ctx=\d+ ms=\d+ exact=(true|false) control=(true|false)", line.strip())]
                     if len(samples) < 6:
@@ -146,6 +186,9 @@ def main():
                 shell("rm", placed[-1], stage="remove-test-library")
                 placed.pop()
                 return samples
+            if a.stremio:
+                print(json.dumps(measure("stremio", "new.so")))
+                return
             if a.profile:
                 profile = measure("profile", "new.so")
                 for case in range(6):

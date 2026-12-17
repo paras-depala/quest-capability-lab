@@ -279,6 +279,7 @@ class BackgroundVoiceService : Service() {
             val epoch=session.nativePermissionEpoch
             val op=session.operationToken()
             val thread=session.activeThreadId()
+            val armedTarget=if(continuous&&session.mediaPreauthorized)MediaNavigation.playbackTarget() else null
             val turnTargets=linkedMapOf<Long,PlaybackTarget?>()
             var stalePlayer=false
             captureApproval = approval
@@ -305,6 +306,11 @@ class BackgroundVoiceService : Service() {
                         !stalePlayer&&epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         if(AbortWords.recognized(value)!=null)acceptTurn(value,approval,interruptOnly)
+                        else if(value?.recoveredTrack!=null&&(!session.mediaPreauthorized||
+                            !ContinuousVoice.recoveryInScope(value,armedTarget,MediaNavigation.playbackTarget(),
+                                session.playerAnswer(ContinuousVoice.clean(value.text))))){
+                            trace("ignored kind=track_scope")
+                        }
                         else if(!echo&&resuming&&session.busy&&value?.usableForControl()==true&&
                             value.noSpeech<=.35f&&MediaConversation.control(value.text)==PlaybackControl.PAUSE){
                             MediaNavigation.playbackTarget()?.let{
@@ -349,8 +355,7 @@ class BackgroundVoiceService : Service() {
                 requireUnsilenced = true,
                 backgroundCommands = false,
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
-                stremioPicker=continuous&&session.mediaPreauthorized&&
-                    MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod",
+                stremioPicker=armedTarget?.packageName=="com.stremio.twod",
                 queuedTurn={id->
                     if(continuous&&canListen()&&session.mediaPreauthorized){
                         if(turnTargets.size>=3)turnTargets.remove(turnTargets.keys.first())

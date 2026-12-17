@@ -10,6 +10,23 @@ spec.loader.exec_module(check)
 
 
 class VoiceLatencyTest(unittest.TestCase):
+    def test_stremio_strict_synthetic_report(self):
+        rows = [f"STREMIO mix={mix} case={i} mode={mode} ms=900 exact=true control=true"
+                for mix in ("clean", "mixed") for mode in ("fast", "full", "beam")
+                for i in range(4 if mode == "beam" else 6)]
+        data = "\n".join(rows)
+        report = check.stremio_summary("private\n" + data.replace("control=true", "control=false", 1))
+        self.assertEqual(report["clean"]["fast"]["missed_control"], [0])
+        self.assertEqual(report["clean"]["fast"]["exact"], 6)
+        self.assertEqual(report["mixed"]["beam"]["control"], 4)
+        self.assertEqual(report["mixed"]["full"]["median_decode_ms"], 900)
+        self.assertNotIn("private", str(report))
+        for invalid in ("\n".join(rows[1:]), data + "\n" + rows[0], data + "\nSTREMIO invalid",
+                        data.replace("ms=900", "ms=0", 1), data.replace("exact=true", "exact=false", 1),
+                        data.replace("case=3 mode=beam", "case=4 mode=beam", 1)):
+            with self.assertRaises(RuntimeError):
+                check.stremio_summary(invalid)
+
     def test_explicit_media_baseline(self):
         self.assertEqual("d3b11c2d26f600762c86fb327621802d26ce54bd439a603c66cef6421cfd74cc", check.baseline_digest(False, True))
         self.assertEqual(check.BASE, check.baseline_digest(False, False))

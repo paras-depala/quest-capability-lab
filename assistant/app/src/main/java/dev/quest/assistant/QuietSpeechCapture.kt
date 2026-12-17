@@ -20,6 +20,7 @@ import kotlin.math.sqrt
 internal object QuietNative {
     init{System.loadLibrary("questquiet")}
     external fun prepare(path:String):Boolean
+    external fun decodeTrack(pcm:ShortArray,metrics:FloatArray,context:Int):String?
     external fun decodeFast(pcm:ShortArray,metrics:FloatArray,context:Int):String?
     external fun decode(pcm:ShortArray,metrics:FloatArray,shortCommand:Boolean,decision:Boolean):String?
 }
@@ -105,8 +106,8 @@ internal class QuietSpeechCapture(private val context:Context,
     }
     /** Capture stays live while the current clip is decoded. Only two pending clips may
      * exist and a change of owner or operation invalidates the whole capture. */
-    private val acceptEarly:((QuietTranscript?)->Boolean)?=if(continuous)
-        ({v->ContinuousVoice.finishEarly(v,pausedPlayer)}) else null
+    private val acceptEarly:((QuietTranscript?,Int)->Boolean)?=if(continuous)
+        ({v,n->ContinuousVoice.retainPreview(v,pausedPlayer,stremioPicker,n)}) else null
 
     // Keep the recording worker free while a bounded Stop-only clip is decoded.
     // A completed media task invalidates this owner even during native inference.
@@ -153,17 +154,16 @@ internal class QuietSpeechCapture(private val context:Context,
                         mediaNearby&&!fallback&&clip.size<=40_000&&first>=nextStatusRetry&&
                         slots.availablePermits()>0&&first-lastVoice<=4000L)
                     val useful=pass!=null
-                    val retry=useful&&!stale()&&ContinuousVoice.recoveryBudget(first-lastVoice,slots.availablePermits()==0,fallback)
+                    val retry=useful&&!stale()&&ContinuousVoice.recoveryBudget(first-lastVoice,slots.availablePermits()==0,fallback,pass)
                     if(useful&&!retry)android.util.Log.i("QuestContinuous","recovery_budget id="+id)
                     val answer=if(retry&&pass!=null){
                         if(pass==ContinuousVoice.Retry.STATUS)nextStatusRetry=first+8000L
-                        val second=QuietDecoder.decode(clip,true,pass==ContinuousVoice.Retry.PAUSED,false,stale)
-                        ContinuousVoice.resolveRetry(pass,value,second)
-                    }else value
+                        QuietDecoder.retry(clip,pass,value,stale)
+                    }else if(ContinuousVoice.trackCheck(pass))null else value
                     if(!stale()){
                         val kind=ContinuousVoice.kind(answer)
                         android.util.Log.i("QuestContinuous","decoded="+kind+" retry="+retry+
-                            " pass="+(pass?.name?:"NONE")+" id="+id+" endpoint_ms="+(queued-lastVoice)+" queue_ms="+(began-queued)+
+                            " pass="+(pass?.name?:"NONE")+" initial="+ContinuousVoice.kind(value)+" id="+id+" endpoint_ms="+(queued-lastVoice)+" queue_ms="+(began-queued)+
                             " first_ms="+(first-began)+" fallback="+fallback+" retry_ms="+(android.os.SystemClock.elapsedRealtime()-first)+
                             " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
                         val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer))answer else null

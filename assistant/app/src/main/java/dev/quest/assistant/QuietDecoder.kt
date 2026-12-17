@@ -18,7 +18,7 @@ internal object QuietDecoder {
     }
 
     fun decode(clip:ShortArray,short:Boolean,decision:Boolean,fast:Boolean,
-               cancelled:()->Boolean,accept:((QuietTranscript?)->Boolean)?=null,measureFallback:()->Unit={}):QuietTranscript? {
+               cancelled:()->Boolean,accept:((QuietTranscript?,Int)->Boolean)?=null,measureFallback:()->Unit={}):QuietTranscript? {
         fun pass(window:Int):QuietTranscript? {
             if(cancelled())return null
             val metrics=FloatArray(2)
@@ -30,11 +30,30 @@ internal object QuietDecoder {
         val window=if(fast&&!short&&!decision)context(clip.size) else 0
         if(window!=0){
             val first=pass(window)
-            if(first?.usableForControl()==true||accept?.invoke(first)==true)return first
+            if(first?.usableForControl()==true||accept?.invoke(first,clip.size)==true)return first
             if(cancelled())return null
             measureFallback()
         }
         return pass(0)
+    }
+
+    // Unlike repeating a full greedy pass, use beam search with a second
+    // encoder window. Nothing is cropped or prompted. Only typed agreement
+    // can release a result. Recheck cancellation after native inference.
+    fun retry(clip:ShortArray,pass:ContinuousVoice.Retry,first:QuietTranscript?,
+              cancelled:()->Boolean):QuietTranscript? {
+        if(cancelled())return null
+        val second=if(ContinuousVoice.trackCheck(pass)){
+            if(clip.size !in 32_000..64_000)return null
+            val metrics=FloatArray(2)
+            val text=QuietNative.decodeTrack(clip,metrics,512)
+            if(text.isNullOrBlank()||text.length>4000||metrics.any{!it.isFinite()})null
+                else QuietTranscript(text.trim(),metrics[0],metrics[1])
+        }else decode(clip,true,pass==ContinuousVoice.Retry.PAUSED,false,cancelled)
+        if(cancelled())return null
+        val result=ContinuousVoice.resolveRetry(pass,first,second)?:return null
+        if(!ContinuousVoice.trackCheck(pass)||AbortWords.recognized(result)!=null)return result
+        return result.copy(recoveredTrack=PlayerWords.parse(result.text)?:return null)
     }
 
     class Preview {
@@ -47,7 +66,7 @@ internal object QuietDecoder {
             pending=null
             ticket=null
         }
-        fun start(samples:ShortArray,count:Int,stopped:AtomicBoolean,accept:((QuietTranscript?)->Boolean)?=null){
+        fun start(samples:ShortArray,count:Int,stopped:AtomicBoolean,accept:((QuietTranscript?,Int)->Boolean)?=null){
             if(stopped.get()||pending!=null||!occupied.compareAndSet(false,true))return
             val stale=AtomicBoolean()
             retried=false

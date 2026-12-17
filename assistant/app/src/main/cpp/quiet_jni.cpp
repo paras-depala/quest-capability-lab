@@ -58,8 +58,8 @@ static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool s
         std::vector<float> audio(n);
         for(jsize i=0;i<n;i++)audio[i]=shorts[i]/32768.0f;
         std::fill(shorts.begin(),shorts.end(),0);
-        // Search several unprompted transcripts for a decision. Never provide
-        // approval words, restrict the vocabulary or force a command to fit.
+        // For decisions or a second track decode search several unprompted
+        // transcripts. Never restrict the vocabulary or force a command to fit.
         auto p=whisper_full_default_params(decision ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
         if(decision)p.beam_search.beam_size=3;
         // One encoder position per 20 ms. Never crop any recorded speech.
@@ -111,6 +111,12 @@ static jstring transcribe(JNIEnv *env,jshortArray pcm,jfloatArray metrics,bool s
 extern "C" JNIEXPORT jstring JNICALL
 Java_dev_quest_assistant_QuietNative_decode(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jboolean short_command,jboolean decision) {
     return transcribe(env,pcm,metrics,short_command,decision,0);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_quest_assistant_QuietNative_decodeTrack(JNIEnv *env,jobject,jshortArray pcm,jfloatArray metrics,jint context) {
+    if(!pcm||env->GetArrayLength(pcm)>64000||context!=512)return nullptr;
+    return transcribe(env,pcm,metrics,true,true,context);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

@@ -11,7 +11,7 @@ python -m unittest discover -s assistant/tests
 git diff --check
 ```
 
-The case filter matches a substring. Failures show the scenario, virtual time, dispatched actions and last anonymous stage. A nonzero exit means the replay failed or the requested scenario was missing. Source changes invalidate the local cache in assistant/build/replay. A cached run on the original PC took 0.76 seconds for 52 cases. Compiling changed Kotlin took about six seconds.
+The case filter matches a substring. Failures show the scenario, virtual time, dispatched actions and last anonymous stage. A nonzero exit means the replay failed or the requested scenario was missing. Source changes invalidate the local cache in assistant/build/replay. A cached run on the original PC took about 0.8 seconds for 59 cases. Compiling changed Kotlin took about six seconds.
 
 ## How to use this during development
 
@@ -22,8 +22,10 @@ The case filter matches a substring. Failures show the scenario, virtual time, d
 
 ## Test boundary
 
-The script compiles the production StremioRunner, PlayerPlan, PlayerView, PlayerWords, StremioPlayer, MediaConversation, voice gates, retry policy and endpoint directly. The host supplies synthetic Android nodes, an advancing playback clock, virtual Handler, controlled audio state, fixture title and a minimal command adapter. Stubs for unrelated integrations stop on unexpected use. No replay classes enter the APK.
+The script compiles the production QuietDecoder (with synthetic native returns), StremioRunner, PlayerPlan, PlayerView, PlayerWords, StremioPlayer, MediaConversation, voice gates, retry policy and endpoint directly. The host supplies synthetic Android nodes, an advancing playback clock, virtual Handler, controlled audio state, fixture title and a minimal command adapter. Stubs for unrelated integrations stop on unexpected use. No replay classes enter the APK.
 
 The fixtures cover the observed paired episode controls, single movie action, compact and expanded menus, unmarked sources, alternate disabled state, navigation anchors and nested season tabs. Marked tracks, long pages, delayed owners and injected failures also exercise supported or adverse conditions. The test clock skips real delays. CPU replay time does not predict headset latency.
+
+For a signed candidate, the separate `check-voice-latency.py --stremio` job runs synthetic speech in the actual Quest recognizer. Supply the verified APK, SHA-256, ADB and authorized USB serial using the same flags as the existing latency job, omitting the baseline. It compares fast and full recognition on Audio tracks, Subtitles, English subtitles, Japanese subtitles, Pause and Carry on (IDs 0–5) in quiet and mixed with a second artificial voice. It also checks the independent beam pass for IDs 0–3. The report counts exact typed commands and the subset meeting control thresholds. It does not use the microphone or dispatch actions.
 
 Android service lifecycle, AssistantSession, microphone capture, native transcription accuracy, speaker bleed, TTS, ChatGPT tool calls, actual Stremio accessibility trees and rendered media still require separate verification. Distinguish a recognized phrase, a routed command, an accepted action, confirmed UI state and what the wearer heard or saw.

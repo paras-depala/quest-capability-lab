@@ -67,27 +67,69 @@ internal object ContinuousVoice {
             MediaConversation.control(v.text)==if(paused)PlaybackControl.RESUME else PlaybackControl.PAUSE
     }
     // Never spend a third native pass on a stale clip when a newer turn is waiting.
-    fun recoveryBudget(age:Long,queued:Boolean,fallback:Boolean)=
-        age in 0L..9500L&&(!fallback||!queued&&age<4500L)
+    fun recoveryBudget(age:Long,queued:Boolean,fallback:Boolean,pass:Retry?=null):Boolean {
+        // A short 512-frame check can still fit after a cold full fallback.
+        // Never delay a newer turn for a third decode or extend the owner deadline.
+        val cutoff=if(trackCheck(pass))6500L else 4500L
+        return age in 0L..9500L&&(!fallback||!queued&&age<cutoff)
+    }
     fun finishEarly(value:QuietTranscript?,paused:Boolean):Boolean {
         if(value==null)return false
         if(statusRequest(value)||paused&&resumeMatch(value))return true
         return value.usableForPrompt()&&value.confidence in .70f..1f&&value.noSpeech in 0f..0.35f&&
             MediaConversation.searchOnly(value.text)
     }
-    enum class Retry { STATUS, PAUSED, PICKER, SEARCH }
-    fun retryMode(first:QuietTranscript?,stremio:Boolean,samples:Int,paused:Boolean,brief:Boolean,statusBudget:Boolean):Retry?=when{
-        stremio&&clearPicker(first)->null
-        stremio&&samples<=64_000&&retryPicker(first)->Retry.PICKER
-        paused->if(retryPaused(first))Retry.PAUSED else null
-        statusBudget&&retryLocalStatus(first)->Retry.STATUS
-        !brief&&needsSearchRetry(first)->Retry.SEARCH
+    enum class Retry { STATUS, PAUSED, PICKER, LANGUAGE, SEARCH }
+
+    // An early weak match is only a candidate for a second, independent decode.
+    // It must never become a command without confirmation by the local decoder.
+    fun retainPreview(value:QuietTranscript?,paused:Boolean,stremio:Boolean,samples:Int)=
+        finishEarly(value,paused)||stremio&&samples in 32_000..64_000&&trackRetry(value)!=null
+
+    private fun language(v:QuietTranscript?):PlayerCommand?{
+        if(v==null||v.confidence !in 0f..1f||v.noSpeech !in 0f..0.70f)return null
+        val step=PlayerWords.parse(v.text)?:return null
+        val track=step.track?:return null
+        val words=MediaRules.normalized(v.text)
+        // Two-letter ISO codes include ordinary speech such as "no" and "it".
+        if(track.code in words.split(" ")||"turn off" in words)return null
+        return step.takeIf{it.op==PlayerOp.SET&&it.kind!=null&&it.other==null&&
+            track.code !in setOf("on","off","original")}
+    }
+    private fun trackRetry(v:QuietTranscript?):Retry?=when{
+        retryPicker(v)->Retry.PICKER
+        v!=null&&(!v.usableForControl()||v.noSpeech>.35f)&&language(v)!=null->Retry.LANGUAGE
         else->null
+    }
+    fun trackCheck(pass:Retry?)=pass==Retry.PICKER||pass==Retry.LANGUAGE
+    fun recoveryInScope(v:QuietTranscript,armed:PlaybackTarget?,current:PlaybackTarget?,
+                        clarification:PlayerCommand?):Boolean {
+        val wanted=v.recoveredTrack?:return false
+        return armed?.packageName=="com.stremio.twod"&&armed.app==MediaApp.STREMIO&&armed==current&&
+            clarification==null&&MediaConversation.parse(clean(v.text))==wanted
+    }
+    fun retryMode(first:QuietTranscript?,stremio:Boolean,samples:Int,paused:Boolean,brief:Boolean,statusBudget:Boolean):Retry?{
+        if(stremio&&samples<=64_000){
+            if(clearPicker(first))return null
+            trackRetry(first)?.let{return it.takeUnless{brief&&it==Retry.LANGUAGE}}
+        }
+        return when{
+            paused->if(retryPaused(first))Retry.PAUSED else null
+            statusBudget&&retryLocalStatus(first)->Retry.STATUS
+            !brief&&needsSearchRetry(first)->Retry.SEARCH
+            else->null
+        }
     }
     fun resolveRetry(pass:Retry,first:QuietTranscript?,second:QuietTranscript?)=when(pass){
         Retry.STATUS->recoverStatus(first,second)
         Retry.PAUSED->recoverPaused(first,second)
         Retry.PICKER->recoverPicker(first,second)
+        Retry.LANGUAGE->when{
+            AbortWords.recognized(second)!=null->second
+            second!=null&&second.usableForControl()&&second.noSpeech in 0f..0.35f&&
+                trackRetry(first)==Retry.LANGUAGE&&language(first)==language(second)->second
+            else->null
+        }
         Retry.SEARCH->recover(first,second)
     }
     // Recovery may show a named picker only when two independent passes agree.
@@ -103,7 +145,7 @@ internal object ContinuousVoice {
         picker(v)!=null&&!clearPicker(v)
     fun recoverPicker(first:QuietTranscript?,second:QuietTranscript?):QuietTranscript?{
         if(AbortWords.recognized(second)!=null)return second
-        return if(retryPicker(first)&&clearPicker(second)&&picker(first)==picker(second))second else first
+        return if(retryPicker(first)&&clearPicker(second)&&picker(first)==picker(second))second else null
     }
     fun retryPaused(v:QuietTranscript?)=needsSearchRetry(v)||v!=null&&
         (MediaRules.normalized(v.text).isBlank()||resumeWords(v)&&!resumeMatch(v))

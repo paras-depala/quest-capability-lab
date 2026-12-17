@@ -182,6 +182,82 @@ private fun interruptions(){
 }
 
 private fun speech(){
+    scenario("decoder first weak menu survives for verification"){
+        val low=QuietTranscript("Audio tracks",.61f,.1f)
+        QuietNative.reset(low,null,low.copy(confidence=.91f))
+        val first=QuietDecoder.decode(ShortArray(32000),false,false,true,{false},
+            {v,n->ContinuousVoice.retainPreview(v,false,true,n)})
+        check(first==low&&QuietNative.calls==listOf("fast")){"First candidate lost: "+QuietNative.calls}
+    }
+    for(phrase in listOf("Audio tracks","Subtitles","Japanese subtitles","English subtitles")){
+        scenario("decoder checks weak $phrase before slow fallback"){
+            val low=QuietTranscript(phrase,.61f,.1f)
+            val high=low.copy(confidence=.91f)
+            val clip=ShortArray(32_000)
+            QuietNative.reset(low,null,high)
+            val first=QuietDecoder.decode(clip,false,false,true,{false},
+                {v,n->ContinuousVoice.retainPreview(v,false,true,n)})
+            val pass=requireNotNull(ContinuousVoice.retryMode(first,true,clip.size,false,false,false))
+            val checked=requireNotNull(QuietDecoder.retry(clip,pass,first,{false}))
+            check(QuietNative.calls==listOf("fast","beam"))
+            check(checked.recoveredTrack==PlayerWords.parse(phrase))
+            val target=PlaybackTarget(MediaApp.STREMIO,"com.stremio.twod",10)
+            check(ContinuousVoice.recoveryInScope(checked,target,target,null))
+            check(!ContinuousVoice.recoveryInScope(checked,target,target.copy(windowId=11),null))
+            check(!ContinuousVoice.recoveryInScope(checked,target,target,PlayerWords.parse("French subtitles")))
+            check(!ContinuousVoice.recoveryInScope(checked,null,null,null))
+            if(pass==ContinuousVoice.Retry.PICKER)
+                say(checked,MENU,"reveal",if(phrase=="Audio tracks")"audio" else "subs")
+            else{
+                screen=Screen.SUBS
+                subtitle=if(phrase.startsWith("English"))"Japanese" else "English"
+                say(checked,UNVERIFIED,"subtitle-"+phrase.substringBefore(" "))
+            }
+        }
+    }
+    scenario("decoder second pass can only confirm or stop"){
+        val a=QuietTranscript("Japanese subtitles",.65f,.12f)
+        val clip=ShortArray(32000)
+        val pass=ContinuousVoice.Retry.LANGUAGE
+        for(s in listOf("English subtitles","Japanese audio","Japanese forced subtitles",
+            "Subtitles","Japanese audio with English subtitles","turn subtitles off","approve","go back")){
+            QuietNative.reset(a,null,a.copy(text=s,confidence=.96f))
+            check(QuietDecoder.retry(clip,pass,a,{false})==null)
+        }
+        QuietNative.reset(a,null,QuietTranscript("Stop",.91f,.1f))
+        check(AbortWords.recognized(QuietDecoder.retry(clip,pass,a,{false}))?.verb=="stop")
+        var stale=false
+        QuietNative.reset(a,null,a.copy(confidence=.94f))
+        check(QuietDecoder.retry(clip,pass,a,{val prior=stale;stale=true;prior})==null)
+        check(QuietDecoder.retry(clip,pass,a,{true})==null)
+        check(QuietNative.calls==listOf("beam"))
+    }
+    scenario("decoder stays scoped and respects fallback budget"){
+        val low=QuietTranscript("Audio tracks",.61f,.1f)
+        val clip=ShortArray(32_000)
+        QuietNative.reset(low,null,null)
+        check(QuietDecoder.decode(clip,false,false,true,{false},
+            {v,n->ContinuousVoice.retainPreview(v,false,false,n)})==null)
+        check(QuietNative.calls==listOf("fast","full"))
+        check(!ContinuousVoice.retainPreview(low,false,true,64_001))
+        check(!ContinuousVoice.recoveryBudget(6001,false,true))
+        check(ContinuousVoice.recoveryBudget(6001,false,true,ContinuousVoice.Retry.PICKER))
+        check(!ContinuousVoice.recoveryBudget(6001,true,true,ContinuousVoice.Retry.PICKER))
+        check(!ContinuousVoice.recoveryBudget(6500,false,true,ContinuousVoice.Retry.LANGUAGE))
+        QuietNative.reset(null,low,low.copy(confidence=.95f))
+        var fallback=false
+        val full=QuietDecoder.decode(clip,false,false,true,{false},
+            {v,n->ContinuousVoice.retainPreview(v,false,true,n)}){fallback=true}
+        check(fallback&&full==low)
+        val pass=requireNotNull(ContinuousVoice.retryMode(full,true,clip.size,false,false,false))
+        val result=requireNotNull(QuietDecoder.retry(clip,pass,full,{false}))
+        check(QuietNative.calls==listOf("fast","full","beam"))
+        say(result,MENU,"reveal","audio")
+        check(ContinuousVoice.recoveryBudget(6001,false,false))
+        val a=low.copy(text="Japanese subtitles")
+        check(ContinuousVoice.retryMode(a,true,clip.size,false,true,false)==null)
+        check(ContinuousVoice.retryMode(a,false,clip.size,false,false,false)==null)
+    }
     scenario("speech endpoint and brief controls"){
         val e=QuietEndpoint(32,5,adaptive=true)
         repeat(8){e.accept(true)}
@@ -198,7 +274,7 @@ private fun speech(){
         check(recovered==second)
         say(recovered,MENU,"reveal","audio")
         for(other in listOf("Japanese audio","Go back","Subtitles","Play","Turn them on")){
-            check(ContinuousVoice.recoverPicker(first,second.copy(text=other))==first)
+            check(ContinuousVoice.recoverPicker(first,second.copy(text=other))==null)
         }
     }
     for(same in listOf(true,false)){
