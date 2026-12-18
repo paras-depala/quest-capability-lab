@@ -278,6 +278,16 @@ class SyntheticVoiceCheck : Instrumentation() {
             stage = "idle"
             check(outputAvailable() && !media("initial"))
             if (immersive) enterRoom()
+            else {
+                // An existing account opens its encrypted history on a worker.
+                // Standalone instrumentation has no activity startup to wait for it.
+                val deadline = SystemClock.elapsedRealtime() + 5_000L
+                while (main { session.busy }) {
+                    check(SystemClock.elapsedRealtime() < deadline && outputAvailable())
+                    SystemClock.sleep(40)
+                }
+                check(outputAvailable() && !media("initial"))
+            }
             stage = "scope"
             val operation = main {
                 check(idle())
