@@ -24,7 +24,7 @@ internal object ForegroundMedia {
         // Let the shared router validate local actions and explain any failure.
         // A weak player parser or pending track answer must never consume them.
         if (!resuming && value.recoveredTrack == null && (RoutineControls.mediaAction(value.text) ||
-            bound && PlayerWindowRequest.scroll(value.text, current) != null)) return Ordinary
+            bound && PlayerWindowRequest.focused(value.text, current) != null)) return Ordinary
         val clarification = answer(text)
         val weak = ContinuousVoice.localPlayer(value)
         val scoped = if (weak != null && bound) ForegroundTurns.player(value, armed, current) { clarification } else null

@@ -125,6 +125,13 @@ internal object AssistantSession {
     }
     private var playbackQuestion:PlaybackClarification?=null
     private var movieFollowUp:((String)->MediaRequest?)?=null
+    fun browseChoice(text:String,target:PlaybackTarget?):YouTubeBrowse? {
+        val choice=PlayerWindowRequest.focused(text,target)?:return null
+        if(choice is YouTubeBrowse.Play&&choice.surface==YouTubeBrowse.Surface.VISIBLE&&
+            !MediaRules.normalized(text).split(" ").contains("video")&&
+            (playerAnswer(text)!=null||movieFollowUp?.invoke(text)!=null))return null
+        return choice
+    }
     fun movieChoice(text:String):MediaRequest? {
         val choose=movieFollowUp?:return null
         movieFollowUp=null
@@ -921,7 +928,7 @@ internal object AssistantSession {
     /** Foreground, room and background use the same scoped local action.
      * The window is expected to change on success, so keep the grants and
      * original conversation bound without requiring Rosie to retain focus. */
-    fun runPlayerWindow(command:PlayerWindowRequest,scope:()->Boolean){
+    fun runPlayerWindow(command:PlayerWindowRequest,expected:PlaybackTarget?=null,scope:()->Boolean){
         if(busy||!scope())return
         if(!appsPreauthorized){reportLocalReply("App access is off in Custom access.");return}
         if(!mediaPreauthorized){reportLocalReply("Media control is off in Custom access.");return}
@@ -941,28 +948,30 @@ internal object AssistantSession {
                     MediaWindowClose.run(app,command.app,epoch,token,elevated,wireless,check)
                 }
             }
-            is YouTubeSidebar->{
+            is YouTubeListRequest->{
                 if(!MediaNavigation.available()){
-                    reportLocalReply("Enable media accessibility to use the YouTube sidebar.");return
+                    reportLocalReply("Enable media accessibility to control YouTube.");return
                 }
-                val target=MediaNavigation.playbackTarget()?.takeIf{it.app==MediaApp.YOUTUBE}
-                if(target==null){reportLocalReply("Bring YouTube to the front so I can see its sidebar.");return}
+                val target=MediaNavigation.playbackTarget()?.takeIf{PlayerWindowRequest.youtube(it)}
+                if(target==null||expected!=null&&target!=expected){
+                    reportLocalReply("Bring the YouTube VR window to the front and try again.");return
+                }
                 val op=++operation
-                if(command is YouTubeSidebar.Play){mediaRevision++;pausedPlayer=null}
+                if(command is YouTubeSidebar.Play||command is YouTubeBrowse.Play){mediaRevision++;pausedPlayer=null}
                 busy=true
-                notice("Checking the YouTube sidebar…")
+                notice(if(command is YouTubeSidebar)"Checking the YouTube sidebar…" else "Checking the visible YouTube videos…")
                 val valid={operation==op&&busy&&allowed()}
-                if(!MediaNavigation.sidebar(target,command,valid){ result ->
-                    if(operation!=op)return@sidebar
+                if(!MediaNavigation.youtubeList(target,command,valid){ result ->
+                    if(operation!=op)return@youtubeList
                     busy=false
-                    if(!allowed()){notice("Sidebar request ended. Change unconfirmed.");return@sidebar}
+                    if(!allowed()){notice("YouTube request ended. Change unconfirmed.");return@youtubeList}
                     checkEvidence=result.evidence
                     if(result.episodePlaying)rememberMediaApp(MediaApp.YOUTUBE)
                     publishReply(result.detail,episodePlaying=result.episodePlaying)
                     notice(result.detail)
                 }&&operation==op&&busy){
                     busy=false
-                    reportLocalReply("YouTube’s sidebar is unavailable. Check that the video is in front.")
+                    reportLocalReply("YouTube controls are unavailable. Check the active window.")
                 }
             }
         }

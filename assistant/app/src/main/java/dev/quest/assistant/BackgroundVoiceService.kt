@@ -316,19 +316,19 @@ class BackgroundVoiceService : Service() {
                         val current=if(players!=null&&!abort&&value!=null)MediaNavigation.playbackTarget() else null
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         val local=if(armedTarget?.packageName=="com.stremio.twod")ContinuousVoice.localPlayer(value) else null
-                        val scroll=if(value!=null&&RoutineControls.clear(value,true)&&current!=null&&current==armedTarget)
-                            PlayerWindowRequest.scroll(value.text,current) else null
+                        val browse=if(value!=null&&RoutineControls.clear(value,true)&&current!=null&&current==armedTarget)
+                            session.browseChoice(value.text,current) else null
                         if(abort)acceptTurn(value,interruptOnly)
                         else if(players?.stale(value,current){session.playerAnswer(it)!=null}==true){
                             trace("ignored kind=stale_owner")
                         }
-                        else if(scroll!=null){
+                        else if(browse!=null){
                             if(!echo&&!session.busy&&!interruptOnly&&(!barge||cut)&&
                                 window.awake(SystemClock.elapsedRealtime())&&session.mediaPreauthorized&&
                                 MediaNavigation.playbackTarget()==current){
                                 if(barge)stopSpeech()
                                 ContinuousChecks.stop()
-                                session.runPlayerWindow(scroll,::canListen)
+                                session.runPlayerWindow(browse,current,::canListen)
                             }
                         }
                         else if(local!=null&&value!=null){
@@ -400,6 +400,7 @@ class BackgroundVoiceService : Service() {
                 backgroundCommands = false,
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
                 stremioPicker=players?.target?.packageName=="com.stremio.twod",
+                youtubePicker=PlayerWindowRequest.youtube(players?.target),
                 queuedTurn={id->
                     if(continuous&&canListen()&&session.mediaPreauthorized)players?.queue(id,MediaNavigation.playbackTarget())
                 },

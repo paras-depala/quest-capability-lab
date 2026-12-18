@@ -2,7 +2,9 @@ package dev.quest.assistant
 
 import java.util.Locale
 
-internal sealed interface YouTubeSidebar : PlayerWindowRequest {
+internal sealed interface YouTubeListRequest : PlayerWindowRequest
+
+internal sealed interface YouTubeSidebar : YouTubeListRequest {
     data object Close : YouTubeSidebar
     data class Play(val index: Int) : YouTubeSidebar
     data class Scroll(val down: Boolean) : YouTubeSidebar
@@ -26,7 +28,7 @@ internal sealed interface PlayerWindowRequest {
         private val cardinal = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(' ')
         private val number = Regex("([1-9][0-9]{0,2})(st|nd|rd|th)?")
 
-        private fun index(word: String): Int? {
+        fun index(word: String): Int? {
             ordinal.indexOf(word).takeIf { it >= 0 }?.let { return it + 1 }
             cardinal.indexOf(word).takeIf { it >= 0 }?.let { return it + 1 }
             val match = number.matchEntire(word) ?: return null
@@ -40,27 +42,24 @@ internal sealed interface PlayerWindowRequest {
             return n.takeIf { match.groupValues[2].isEmpty() || match.groupValues[2] == suffix }
         }
 
-        // A short scroll is meaningful only while YouTube owns this turn.
-        // Never send it to YouTube from another app, a modal, or a stale clip.
-        fun scroll(text: String, target: PlaybackTarget?): YouTubeSidebar.Scroll? {
-            if (target?.app != MediaApp.YOUTUBE || text.length > 80 || text.any(Char::isISOControl)) return null
-            val words = text.trim().lowercase(Locale.ROOT).replace(spaces, " ")
+        // Short selections and scrolls belong to the exact player bound to this turn.
+        fun youtube(target: PlaybackTarget?) = target?.app == MediaApp.YOUTUBE &&
+            target.packageName == "com.google.android.apps.youtube.vr.oculus"
+
+        fun focused(text: String, target: PlaybackTarget?): YouTubeBrowse? =
+            if (youtube(target)) YouTubeBrowse.parse(text, focused = true) else null
+
+        fun normalize(text: String): String = text.trim().lowercase(Locale.ROOT).replace('’', '\'').replace(spaces, " ")
                 .trimEnd('.', '!', '?').replaceFirst(lead, "").replace(tail, "")
-            return when (words) {
-                "scroll down" -> YouTubeSidebar.Scroll(true)
-                "scroll up" -> YouTubeSidebar.Scroll(false)
-                else -> null
-            }
-        }
 
         fun parse(text: String): PlayerWindowRequest? {
             if (text.length !in 5..160 || text.any(Char::isISOControl)) return null
-            val request = text.trim().lowercase(Locale.ROOT).replace('’', '\'').replace(spaces, " ")
-                .trimEnd('.', '!', '?').replaceFirst(lead, "").replace(tail, "")
+            val request = normalize(text)
             val words = request.replace(Regex("^in (?:the )?$yt(?: app)?,? "), "")
             if (closePanel.matches(words)) return YouTubeSidebar.Close
             scroll.matchEntire(words)?.let { return YouTubeSidebar.Scroll("down" in it.groupValues) }
             play.matchEntire(words)?.let { return index(it.groupValues[1])?.let(YouTubeSidebar::Play) }
+            YouTubeBrowse.parse(text)?.let { return it }
             val name = closeApp.matchEntire(request)?.groupValues?.get(1) ?: return null
             val target = name.removeSuffix(" window").replace(Regex("^((?:the )?you ?tube) vr(?= app$|$)"), "$1")
             if (target.endsWith(" up")) return null

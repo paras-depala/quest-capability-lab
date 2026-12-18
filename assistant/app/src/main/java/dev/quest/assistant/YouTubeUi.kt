@@ -13,7 +13,9 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         val password: Boolean = false,
         val collection: Boolean = false,
         val viewClass: String = "",
-        val bounds: Bounds? = null
+        val bounds: Bounds? = null,
+        val scrollable: Boolean = false,
+        val selected: Boolean = false
     ) {
         val safe get() = enabled && !editable && !password && !MediaRules.unsafe(labels.joinToString(" "), id)
     }
@@ -105,13 +107,158 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return Video(title,index,index)
     }
 
-    fun grid():List<Video> = nodes.indices.mapNotNull { index->
+    /** This viewport is live, not a claim that a prior search succeeded. */
+    data class Browse(
+        val videos:List<Video>, val identities:List<Pair<String,String>>,
+        val scroll:Int?, val results:Boolean, private val surface:List<String>,
+        private val viewport:Bounds?, private val positions:List<Bounds?>
+    ) {
+        private fun samePage(before:Browse)=results==before.results&&surface==before.surface&&
+            viewport==before.viewport&&before.scroll!=null
+
+        fun changedFrom(before:Browse)=samePage(before)&&identities!=before.identities
+
+        fun movedFrom(before:Browse,down:Boolean):Boolean {
+            if(!samePage(before))return false
+            // A completely new page can prove a change, not its direction.
+            val deltas=before.identities.mapIndexedNotNull { i,id ->
+                if(before.identities.count{it==id}!=1)return@mapIndexedNotNull null
+                val j=identities.indices.singleOrNull{identities[it]==id}?:return@mapIndexedNotNull null
+                val start=before.positions[i]?:return@mapIndexedNotNull null
+                val end=positions[j]?:return@mapIndexedNotNull null
+                if(start.left!=end.left||start.right!=end.right)return@mapIndexedNotNull null
+                start.top-end.top
+            }
+            return if(down)deltas.any{it>2}&&deltas.none{it< -2} else deltas.any{it< -2}&&deltas.none{it>2}
+        }
+    }
+
+    private fun visibleOrder(videos:List<Video>):List<Video> {
+        val visible=videos.filter{video->
+            val box=nodes[video.card].bounds?:return@filter true
+            box.left<box.right&&box.top<box.bottom&&ancestors(video.card,nodes.size).drop(1).all{i->
+                val owner=nodes[i]
+                !owner.collection||owner.bounds?.overlaps(box)!=false
+            }
+        }
+        // Keep the old accessibility order if Android omitted *all* geometry.
+        if(visible.none{nodes[it.card].bounds!=null})return visible
+        if(visible.any{nodes[it.card].bounds==null})return emptyList()
+        fun box(v:Video)=requireNotNull(nodes[v.card].bounds)
+        val byTop=visible.sortedBy{box(it).top}
+        val ordered=mutableListOf<Video>()
+        var first=0
+        while(first<byTop.size){
+            val anchor=box(byTop[first])
+            var end=first+1
+            while(end<byTop.size){
+                val next=box(byTop[end])
+                // Allow small baseline offsets between cards in the same visual row.
+                if(next.top-anchor.top>minOf(anchor.bottom-anchor.top,next.bottom-next.top)/4)break
+                end++
+            }
+            val row=byTop.subList(first,end).sortedBy{box(it).left}
+            if(row.zipWithNext().any{(a,b)->box(a).overlaps(box(b))})return emptyList()
+            ordered.addAll(row)
+            first=end
+        }
+        return ordered
+    }
+
+    private val otherFeed=Regex("""\b(?:player|sidebar|engagement|panel2|comments?|dialog|overlay|playlist|queue|history|library|account|settings|notifications?|suggestions?|autocomplete|search|results|menu)\b""")
+    private val homeCards=videoIds+setOf("video_container","video_item","compact_video")
+    private val destinations=setOf("home","youtube home","search","search results","shorts","explore","subscriptions",
+        "library","history","you","watch later","playlists","downloads","purchases","movies","settings","account")
+    private val navigation=Regex("""\b(?:tab|navigation|nav|rail|destination|pivot)\b""")
+    private fun conflictingTab(n:Node,results:Boolean):Boolean {
+        if(!n.selected)return false
+        val id=key(resource(n.id))
+        val names=n.labels.map{key(it).removeSuffix(" selected").removeSuffix(" button").removeSuffix(" tab")}
+        val tabs=names.filter{it in destinations}
+        val permitted=if(results)setOf("search","search results") else setOf("home","youtube home")
+        if(tabs.isNotEmpty())return tabs.any{it !in permitted}
+        return navigation.containsMatchIn(id)&&permitted.none{" $it " in " $id "}
+    }
+    private fun horizontal(node:Node):Boolean {
+        val id=resource(node.id)
+        return node.viewClass.endsWith("HorizontalScrollView")||id.contains("carousel")||
+            id.contains("horizontal")||id.contains("shorts")
+    }
+    private fun verticalFeed(index:Int):Boolean {
+        val node=nodes[index]
+        val name=resource(node.id)
+        if(!node.safe||node.clickable||!node.collection&&!node.scrollable||horizontal(node))return false
+        return name==questResultGrid||node.viewClass.substringAfterLast('.') in setOf("RecyclerView","GridView","ScrollView","ListView")||
+                Regex("""\b(?:home|feed|browse|grid|recycler)\b""").containsMatchIn(key(name))
+    }
+
+    /** No title-only fallback. Require an exact Play video description, or a
+     * dedicated video tile with both a title and a runtime in the same subtree. */
+    private fun homeVideo(index:Int):Video? {
+        val node=nodes[index]
+        if(!node.safe||node.collection||isSensitiveResult(node))return null
+        val id=resource(node.id)
+        if(otherFeed.containsMatchIn(key(id))||!node.clickable&&id !in homeCards)return null
+        val group=branch(index,24)?:return null
+        if(group.any{nodes[it].collection||nodes[it].editable||nodes[it].password||
+                isSensitiveResult(nodes[it])||MediaRules.suggestion(nodes[it].id)})return null
+        val action=if(node.clickable)index else group.singleOrNull{thumbnail(nodes[it])}?:return null
+        val descriptions=node.labels.mapNotNull{videoDescription(it,allowMissingAge=true)}.distinct()
+        if(descriptions.size>1)return null
+        if(descriptions.isNotEmpty())return Video(descriptions.single().first,index,action)
+        if(id !in homeCards&&!(id.isEmpty()&&node.labels.any{key(it)=="play video"}))return null
+        val field=group.singleOrNull{resource(nodes[it].id)=="video_title"}?:return null
+        val title=nodes[field].labels.firstOrNull(String::isNotBlank)?:return null
+        if(node.labels.any{key(it)!=key(title)&&key(it)!="play video"})return null
+        if(group.flatMap{nodes[it].labels}.filter{duration.matches(it.trim())}.distinct().size!=1)return null
+        return Video(title,index,action)
+    }
+
+    fun browse():Browse? {
+        val resultLists=nodes.indices.filter{nodes[it].collection&&resource(nodes[it].id)==questResultGrid}
+        val results=resultLists.isNotEmpty()
+        if(resultLists.size>1||prompt()!=Prompt.Absent||nodes.any{n->
+            n.password||conflictingTab(n,results)||n.editable&&(!results||resource(n.id)!="search_input_field")||
+                resource(n.id) in setOf("player_ui_container","video_player","player_controls","engagement_panel_top_level_container",
+                    "panel2_content_section_list","skip_ad_button_container")||
+                n.labels.any{playerAd.matches(key(it))||key(it) in setOf("skip ad","skip ads","about this ad")}
+        })return null
+        val videos=if(results)grid() else visibleOrder(nodes.indices.mapNotNull{index->
+            val video=homeVideo(index)?:return@mapNotNull null
+            val path=ancestors(index,nodes.size).drop(1)
+            if(path.none(::verticalFeed)||path.any{!nodes[it].safe||isSensitiveResult(nodes[it])||
+                    horizontal(nodes[it])||otherFeed.containsMatchIn(key(resource(nodes[it].id)))})return@mapNotNull null
+            // A child bearing a video description may still be an ad creative.
+            val wrapper=path.takeWhile{!nodes[it].collection&&!nodes[it].scrollable}.lastOrNull()
+            if(wrapper!=null&&branch(wrapper,36)?.none{isSensitiveResult(nodes[it])}!=true)return@mapNotNull null
+            video
+        }.distinctBy{it.click})
+        if(videos.isEmpty())return null
+        val paths=videos.map{ancestors(it.card,nodes.size).drop(1)}
+        val common=paths.first().filter{i->paths.all{i in it}}
+        val owner=resultLists.singleOrNull()?:common.firstOrNull(::verticalFeed)?:return null
+        if(owner !in common||common.any{i->
+            !nodes[i].safe||i!=owner&&otherFeed.findAll(key(resource(nodes[i].id))).any{
+                !results||it.value !in setOf("search","results")
+            }
+        })return null
+        val scroll=common.firstOrNull{nodes[it].scrollable&&verticalFeed(it)}
+        val fields=nodes.filter{resource(it.id)=="search_input_field"}.flatMap{it.labels}
+        val surface=listOf(nodes[owner].id,nodes[owner].viewClass,scroll?.let{nodes[it].id}.orEmpty())+fields
+        return Browse(videos,videos.map(::identity),scroll,results,surface,nodes[owner].bounds,
+            videos.map{nodes[it.card].bounds})
+    }
+
+    // Saved search follow-ups must never silently switch to the Home feed.
+    fun grid():List<Video> = visibleOrder(nodes.indices.mapNotNull { index->
         val n=nodes[index]
         if(!n.safe||n.collection||MediaRules.suggestion(n.id))null
         else questVideo(index,null)?.takeIf{it.click!=null}?:short(index)
-    }
+    })
     fun identity(video:Video):Pair<String,String> {
-        val creator=nodes[video.card].labels.mapNotNull(::questVideoTitle).distinct().singleOrNull()?.second
+        val creator=nodes[video.card].labels.mapNotNull{videoDescription(it,allowMissingAge=true)}.distinct().singleOrNull()?.second
+            ?:branch(video.card,24)?.filter{resource(nodes[it].id) in setOf("channel_name","video_channel","creator_name")}
+                ?.mapNotNull{nodes[it].labels.firstOrNull(String::isNotBlank)}?.distinct()?.singleOrNull()
         return video.title to creator.orEmpty()
     }
     fun searchMatches(query:String):Boolean {
@@ -138,11 +285,15 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     }
 
     // Quest's native result tile exposes one title/duration/channel/views/age/Play video description.
-    private fun questVideoTitle(label: String): Pair<String,String>? {
+    private fun questVideoTitle(label: String) = videoDescription(label,allowMissingAge=false)
+
+    private fun videoDescription(label: String, allowMissingAge:Boolean): Pair<String,String>? {
         val parts = label.split(" - ").map(String::trim)
-        if (parts.size < 6 || key(parts.last()) != "play video") return null
-        val views = parts.lastIndex - 2
-        if (!questViews.matches(parts[views]) || !questAge.matches(parts[views + 1])) return null
+        if (parts.size < 5 || key(parts.last()) != "play video") return null
+        val age=questAge.matches(parts[parts.lastIndex-1])
+        if(!age&&!allowMissingAge)return null
+        val views=parts.lastIndex-(if(age)2 else 1)
+        if (views<3||!questViews.matches(parts[views])) return null
         val runtime = (1 until views - 1).filter { duration.matches(parts[it]) }.singleOrNull() ?: return null
         val title=parts.take(runtime).joinToString(" - ").takeIf { it.isNotBlank() }?:return null
         // YouTube VR can insert a separate label between the duration and the creator.

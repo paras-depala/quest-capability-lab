@@ -108,6 +108,69 @@ internal fun questScenarios() {
         }
         check(effects.isEmpty())
     }
+    scenario("YouTube six visible results after an unverified query") {
+        val player=PlaybackTarget(MediaApp.YOUTUBE,MediaApp.YOUTUBE.packages.first(),37)
+        val query="Seaside walks"
+        val list=YouTubeUi.Node(collection=true,id="results_recycler_view",scrollable=true)
+        val field=YouTubeUi.Node(id="search_input_field",editable=true,labels=listOf(query))
+        val tiles=(6 downTo 1).map{i->
+            val x=(i-1)%3*110
+            val y=(i-1)/3*60
+            YouTubeUi.Node(parent=0,clickable=true,bounds=YouTubeUi.Bounds(x,y,x+100,y+50),
+                labels=listOf("Coast $i - 1:02 - Example - 1K views - today - Play video"))
+        }
+        val view=YouTubeUi(listOf(list,field)+tiles)
+        check(!view.searchMatches(query))
+        val page=checkNotNull(view.browse())
+        check(page.results&&page.videos.size==6)
+        val clip=QuietTranscript("Select the first video.",.45f,.15f)
+        val command=checkNotNull(PlayerWindowRequest.focused(clip.text,player))
+        check(ContinuousVoice.briefAllowed(clip,false,youtube=true))
+        check(QuietDecoder.retain(clip,32000,false,false,false,true,youtube=true))
+        check(ForegroundRequest.resolve(clip.text,browse=command)==ForegroundRequest.Window(command))
+        check(command.choose(page)==YouTubeBrowse.Choice.Ready(7,"Coast 1"))
+        check(YouTubeBrowse.Play(7).choose(page) is YouTubeBrowse.Choice.Missing)
+        check(YouTubeBrowse.Play(1,YouTubeBrowse.Surface.HOME).choose(page) is YouTubeBrowse.Choice.Missing)
+        check(effects.isEmpty())
+    }
+    scenario("YouTube Home by icon or voice scroll then choose the current second card") {
+        val player=PlaybackTarget(MediaApp.YOUTUBE,MediaApp.YOUTUBE.packages.first(),38)
+        val home=YouTubeUi.Node(collection=true,id="home_feed",scrollable=true)
+        fun row(index:Int,y:Int)=YouTubeUi.Node(parent=0,clickable=true,bounds=YouTubeUi.Bounds(0,y,100,y+80),
+            labels=listOf("Nature $index - 4:18 - Example - 32 views - yesterday - Play video"))
+        fun page(first:Int)=checkNotNull(YouTubeUi(listOf(home,row(first,0),row(first+1,90),row(first+2,180))).browse())
+        val first=page(1)
+        val next=page(2)
+        check(!first.results&&first!=next)
+        for((words,down) in listOf("Scroll down" to true,"Scroll up" to false)){
+            val cmd=checkNotNull(PlayerWindowRequest.focused(words,player))
+            check(cmd==YouTubeBrowse.Scroll(down))
+            check(cmd.choose(first)==YouTubeBrowse.Choice.Ready(0))
+            check(if(down)next.movedFrom(first,down) else first.movedFrom(next,down))
+            check(cmd.inSidebar()==YouTubeSidebar.Scroll(down))
+        }
+        val pick=checkNotNull(PlayerWindowRequest.focused("Play the 2nd video",player))
+        check(pick.choose(next)==YouTubeBrowse.Choice.Ready(2,"Nature 3"))
+        check(pick.choose(first)!=pick.choose(next))
+        check(effects.isEmpty())
+    }
+    scenario("YouTube list controls keep focus and the media score boundary") {
+        val player=PlaybackTarget(MediaApp.YOUTUBE,MediaApp.YOUTUBE.packages.first(),38)
+        val other=PlaybackTarget(MediaApp.STREMIO,"com.stremio.twod",39)
+        for(words in listOf("Scroll down","Scroll up","Select the first video","Play video number 4")){
+            val turn=ContinuousVoice.TurnPlayers(player)
+            val clip=QuietTranscript(words,.45f,.15f)
+            check(!turn.stale(clip,player))
+            check(turn.stale(clip,other)&&turn.stale(clip,null)&&turn.stale(clip,player.copy(windowId=40)))
+            check(PlayerWindowRequest.focused(words,other)==null)
+            check(ContinuousVoice.briefAllowed(clip,false,youtube=true))
+            check(!ContinuousVoice.briefAllowed(clip.copy(confidence=.44f),false,youtube=true))
+            check(!ContinuousVoice.briefAllowed(clip.copy(noSpeech=.36f),false,youtube=true))
+        }
+        check(YouTubeBrowse.Scroll(true,YouTubeBrowse.Surface.HOME).inSidebar()==null)
+        check(YouTubeBrowse.Play(1,YouTubeBrowse.Surface.RESULTS).inSidebar()==null)
+        check(effects.isEmpty())
+    }
     scenario("sidebar selection cannot cross a window or become a search result") {
         val player = PlaybackTarget(MediaApp.YOUTUBE, MediaApp.YOUTUBE.packages.first(), 101)
         for ((phrase, action) in listOf("Close the sidebar" to YouTubeSidebar.Close,

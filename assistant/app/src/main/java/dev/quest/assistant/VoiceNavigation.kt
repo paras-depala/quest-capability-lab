@@ -246,9 +246,9 @@ internal class VoiceNavigation(private val activity:Activity,
                     return@QuietSpeechCapture
                 }
                 val scoped=(decision as? ForegroundMedia.Local)?.step
-                val scroll=if(!modal&&!busy()&&!stopOnly&&current!=null&&binding?.target==current&&
-                    value!=null&&RoutineControls.clear(value,true))PlayerWindowRequest.scroll(value.text,current) else null
-                val route=if(scroll!=null)VoiceTurn.Prompt(if(scroll.down)"Scroll down in the YouTube sidebar" else "Scroll up in the YouTube sidebar")
+                val browse=if(!modal&&!busy()&&!stopOnly&&current!=null&&binding?.target==current&&
+                    value!=null&&RoutineControls.clear(value,true))session.browseChoice(value.text,current) else null
+                val route=if(browse!=null)VoiceTurn.Prompt(requireNotNull(value).text)
                     else if(decision==ForegroundMedia.Status)VoiceTurn.Control(UiSpeech("local status"))
                     else VoiceTurnRouter.route(value,modal,busy(),canConverse(),stopOnly||playing&&!talkOver,media=mediaNow||talkOver)
                 val cut=talkOver&&(holding||abort)&&(scoped!=null||route !is VoiceTurn.Ignored)
@@ -263,6 +263,12 @@ internal class VoiceNavigation(private val activity:Activity,
                     if(cut){
                         cutReply()
                         android.util.Log.i("QuestBarge","cut "+route.javaClass.simpleName)
+                    }
+                    if(browse!=null){
+                        if(focused()&&session.mediaPreauthorized&&current!=null)
+                            session.runPlayerWindow(browse,current){session.voiceModeActive&&session.microphoneAllowed&&
+                                activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED}
+                        return@QuietSpeechCapture
                     }
                     if(scoped!=null&&value!=null){
                         if(focused()&&session.mediaPreauthorized&&current!=null&&MediaNavigation.playbackTarget()==current)
@@ -290,6 +296,7 @@ internal class VoiceNavigation(private val activity:Activity,
             level={rms,threshold->if(valid())audioLevel(rms,threshold)},
             interruptOnly=stopOnly&&!resuming||playing&&!talkOver,playback=playing,mediaNearby=nearby,
             continuous=continuous,pausedPlayer=paused!=null,stremioPicker=stremio,
+            youtubePicker=PlayerWindowRequest.youtube(player),
             queuedTurn={id->
                 if(continuous&&valid()&&session.mediaPreauthorized){
                     // A missing entry makes select() reject player commands from

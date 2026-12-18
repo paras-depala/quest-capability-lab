@@ -40,8 +40,8 @@ internal object MediaNavigation{
         service?.beginStremioDiscovery(target,allowed,finished)==true
     fun leavePlayer(target:PlaybackTarget,allowed:()->Boolean)=service?.leavePlayer(target,allowed)==true
     fun checkedTitlePick()=service?.checkedTitlePick()
-    fun sidebar(target:PlaybackTarget,command:YouTubeSidebar,allowed:()->Boolean,done:(MediaOutcome)->Unit):Boolean =
-        service?.beginSidebar(target,command,allowed,done)==true
+    fun youtubeList(target:PlaybackTarget,command:YouTubeListRequest,allowed:()->Boolean,done:(MediaOutcome)->Unit):Boolean =
+        service?.beginYouTubeList(target,command,allowed,done)==true
     fun player(command:PlayerCommand,target:PlaybackTarget,permitted:()->Boolean,identity:PlayerIdentity?,
                paused:Boolean,prior:TrackSpec?,complete:(MediaOutcome)->Unit):Boolean=
         service?.beginPlayer(command,target,permitted,identity,paused,prior,complete)==true
@@ -71,7 +71,7 @@ class MediaNavigationService:AccessibilityService(){
         val request:MediaRequest,val target:String,val permitted:()->Boolean,
         val status:(String)->Unit,val complete:(MediaOutcome)->Unit,val deadline:Long,
         var stage:Stage=Stage.SEARCH,var stageAt:Long=SystemClock.elapsedRealtime(),
-        val sidebar:SidebarRun?=null,
+        var listRun:ListRun?=null,var observedResults:List<Pair<String,String>>?=null,
         var actions:Int=0,var activeSeen:Boolean=false,var missingSince:Long=0L,
         var openedSearch:Boolean=false,var selected:Boolean=false,var fingerprint:Int=0,
         var waitUntil:Long=0L,var selectedTitle:String="",var launchAccepted:Boolean=false,
@@ -287,11 +287,11 @@ class MediaNavigationService:AccessibilityService(){
         stremioDiscovery.cancel(reason)
         playback?.let{p->finishPlayback(p,reason+if(p.dispatched)" Android accepted the playback command before stopping." else "",evidence)}
         val t=task?:return
-        if(t.request.pick!=null&&evidence==MediaEvidence.PLAYER_CONTROL)gridMemory?.selected=t.selectedTitle
+        if((t.request.pick!=null||t.listRun?.page!=null)&&evidence==MediaEvidence.PLAYER_CONTROL)gridMemory?.selected=t.selectedTitle
         task=null;ui.removeCallbacks(tick);filter(null)
-        if(t.sidebar==null)HeadsetAcceptance.noteMedia(t.request,evidence)
-        val accepted=t.sidebar?.accepted!=null&&evidence in setOf(MediaEvidence.UNVERIFIED,MediaEvidence.STOPPED,MediaEvidence.INTERRUPTED)
-        val detail=if(accepted)"Android accepted the sidebar action. "+reason else reason
+        if(t.listRun==null)HeadsetAcceptance.noteMedia(t.request,evidence)
+        val accepted=t.listRun?.dispatched==true&&evidence in setOf(MediaEvidence.UNVERIFIED,MediaEvidence.STOPPED,MediaEvidence.INTERRUPTED)
+        val detail=if(accepted)"Android accepted the YouTube action. "+reason else reason
         t.complete(MediaOutcome(detail,evidence,player,t.searchObserved,t.stremio?.observed,
             moviePlaying=t.stremio?.check?.let{it.movie&&it.movieConfirmed&&it.playbackObserved}==true,clock=clock))
     }
@@ -357,7 +357,7 @@ class MediaNavigationService:AccessibilityService(){
         }
         val t=task?:return
         val evidence=when {
-            t.sidebar!=null -> ""
+            t.listRun!=null -> ""
             t.stremio?.chosenStream!=null -> " Android accepted a stream selection before Stop."
             t.stremio?.observed!=null -> " The episode was identified in Stremio."
             t.stage==Stage.VERIFY -> " Play was requested. Playback state is unverified."
@@ -385,15 +385,116 @@ class MediaNavigationService:AccessibilityService(){
         val app=MediaApp.entries.firstOrNull{target in it.packages}?:return null
         PlaybackTarget(app,target,root.windowId)
     }.getOrNull()
-    private class SidebarRun(val command:YouTubeSidebar) {
+    private class ListRun(val command:YouTubeListRequest) {
+        var panel=command as? YouTubeSidebar
         var accepted:YouTubeUi.Sidebar.Ready?=null
+        var page:YouTubeUi.Browse?=null
+        val dispatched get()=page!=null||accepted!=null
     }
-    internal fun beginSidebar(target:PlaybackTarget,command:YouTubeSidebar,allowed:()->Boolean,
+    private fun scrollAction(node:AccessibilityNodeInfo,down:Boolean):Int? {
+        val direction=if(down)AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+            else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+        val page=if(down)AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_DOWN.id
+            else AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_UP.id
+        val forward=if(down)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        return listOf(direction,page,forward).firstOrNull{supports(node,it)}
+    }
+
+    private fun advanceList(t:Task,run:ListRun,nodes:List<Node>,now:Long) {
+        val view=youtubeUi(nodes)
+        // Resolve once. A replacement screen after a click is evidence only,
+        // never a new destination for the same command.
+        if(!run.dispatched&&run.panel==null&&nodes.any{it.id.endsWith("/engagement_panel_top_level_container")}&&
+            nodes.any{it.id.endsWith("/panel2_content_section_list")})
+            run.panel=(run.command as? YouTubeBrowse)?.inSidebar()
+        run.panel?.let{return advanceSidebar(t,run,it,view,nodes,now)}
+        val command=run.command as YouTubeBrowse
+        val before=run.page
+        if(before!=null){
+            if(command is YouTubeBrowse.Play){
+                if(view.prompt()!=YouTubeUi.Prompt.Absent)return cancelTask("A YouTube prompt interrupted playback verification.")
+                advance(t,nodes,now)
+            }else if(command is YouTubeBrowse.Scroll){
+                val after=view.browse()
+                if(after!=null&&after.movedFrom(before,command.down)){
+                    val direction=if(command.down)"down" else "up"
+                    cancelTask("Scrolled $direction on "+before.location()+".",MediaEvidence.MOVED)
+                }else if(after!=null&&after.changedFrom(before)&&now-t.stageAt>=1000L)
+                    cancelTask("The visible videos changed. I couldn't verify the direction.")
+                else if(now-t.stageAt>=2300L)
+                    cancelTask("I couldn't confirm movement. You may be at the edge of the list.")
+            }
+            return
+        }
+        val page=view.browse()
+        if(page==null){
+            // Retain the existing Back-and-restore flow only on a verified
+            // player. A live list never needs to belong to a previous search.
+            val g=gridMemory
+            if(t.request.pick!=null&&g?.selected!=null&&sameGrid(t,nodes,g.titles)&&
+                nodes.any{it.id.endsWith("/player_ui_container")}&&view.samePlayer(requireNotNull(g.selected))&&
+                !view.adVisible()&&view.prompt()==YouTubeUi.Prompt.Absent){
+                t.listRun=null
+                t.stage=Stage.RESULT
+                advance(t,nodes,now)
+                return
+            }
+            if(now-t.stageAt<1200L&&nodes.none{it.info.isEditable||it.id.endsWith("/player_ui_container")})return
+            android.util.Log.i("QuestYouTube","list_unavailable nodes="+nodes.size+" collections="+
+                nodes.count{it.info.collectionInfo!=null}+" scrollable="+nodes.count{it.info.isScrollable}+
+                " play_labels="+nodes.count{it.labels.any{l->l.endsWith("Play video",true)}}+
+                " results="+nodes.any{it.id.endsWith("/results_recycler_view")})
+            return cancelTask("I can't identify a video list here. Bring up YouTube Home, search results or the video sidebar.")
+        }
+        val choice=command.choose(page)
+        if(choice is YouTubeBrowse.Choice.Missing)return cancelTask(choice.reason)
+        choice as YouTubeBrowse.Choice.Ready
+        clearCache()
+        val root=getRootInActiveWindow(0)
+        if(root==null||root.windowId!=t.request.contextWindow||root.packageName?.toString()!=vr||!t.permitted())
+            return cancelTask("YouTube lost focus before I could act.",MediaEvidence.INTERRUPTED)
+        val fresh=collect(root,vr)
+        val current=youtubeUi(fresh)
+        if(current.browse()!=page||fresh[choice.node].info!=nodes[choice.node].info)
+            return cancelTask("The YouTube list changed. Please repeat the request.")
+        val node=fresh[choice.node].info
+        val action=when(command){
+            is YouTubeBrowse.Play->AccessibilityNodeInfo.ACTION_CLICK
+            is YouTubeBrowse.Scroll->scrollAction(node,command.down)
+                ?:return cancelTask("YouTube doesn't offer scrolling in that direction here.")
+        }
+        if(!act(t,node,action))return
+        run.page=page
+        t.stageAt=SystemClock.elapsedRealtime()
+        if(command is YouTubeBrowse.Play){
+            t.selected=true
+            t.selectedTitle=requireNotNull(choice.title)
+            t.fingerprint=fingerprint(fresh)
+            t.stage=Stage.VERIFY
+            t.waitUntil=t.stageAt+300L
+            // Save exactly what was chosen. Without a confirmed query, only
+            // an identical result set can be restored after a verified player.
+            val prior=gridMemory
+            val query=prior?.takeIf{sameGrid(t,fresh,it.titles)&&it.identities==page.identities&&
+                current.searchMatches(it.query)}?.query.orEmpty()
+            gridMemory=if(page.results)Grid(vr,root.windowId,page.videos.map{it.title},page.identities,query,
+                AssistantSession.account?.id,AssistantSession.nativePermissionEpoch,AssistantSession.activeThreadId(),now) else null
+        }else{
+            gridMemory=null
+            t.waitUntil=t.stageAt+400L
+        }
+        android.util.Log.i("QuestYouTube","list_accepted="+command.javaClass.simpleName+" results="+page.results+
+            " count="+page.videos.size)
+    }
+
+    internal fun beginYouTubeList(target:PlaybackTarget,command:YouTubeListRequest,allowed:()->Boolean,
                               done:(MediaOutcome)->Unit):Boolean {
         if(target.app!=MediaApp.YOUTUBE||target.packageName!=vr||task!=null||playerJob!=null||
             playback!=null||stremioDiscovery.active||!allowed())return false
-        val playing=command is YouTubeSidebar.Play
-        val request=MediaRequest(MediaApp.YOUTUBE,"",playing,false,contextWindow=target.windowId)
+        val playing=command is YouTubeSidebar.Play||command is YouTubeBrowse.Play
+        val pick=(command as? YouTubeBrowse.Play)?.takeIf{it.surface==YouTubeBrowse.Surface.VISIBLE}
+            ?.let{MediaConversation.Pick(index=it.index-1)}
+        val request=MediaRequest(MediaApp.YOUTUBE,"",playing,false,pick=pick,contextWindow=target.windowId)
         val previous=adWatch?.takeIf{!playing&&it.window==target.windowId}
         endAds()
         val finish:(MediaOutcome)->Unit={result->
@@ -407,17 +508,16 @@ class MediaNavigationService:AccessibilityService(){
         }
         val now=SystemClock.elapsedRealtime()
         task=Task(request,vr,allowed,{},finish,now+if(playing)110_000L else 5_000L,
-            stage=Stage.VERIFY,stageAt=now,activeSeen=true,sidebar=SidebarRun(command))
+            stage=Stage.VERIFY,stageAt=now,activeSeen=true,listRun=ListRun(command))
         filter(vr)
         ui.post(tick)
         return true
     }
 
-    private fun advanceSidebar(t:Task,run:SidebarRun,nodes:List<Node>,now:Long) {
-        val view=youtubeUi(nodes)
+    private fun advanceSidebar(t:Task,run:ListRun,request:YouTubeSidebar,view:YouTubeUi,nodes:List<Node>,now:Long) {
         val before=run.accepted
         if(before!=null){
-            when(val command=run.command){
+            when(val command=request){
                 YouTubeSidebar.Close->if(view.sidebarClosed(before.heading))
                     cancelTask("The YouTube sidebar is closed.",MediaEvidence.MENU)
                 is YouTubeSidebar.Scroll->if(view.sidebarMoved(before))
@@ -431,7 +531,7 @@ class MediaNavigationService:AccessibilityService(){
             }
             return
         }
-        val chosen=when(val choice=view.sidebar(run.command)){
+        val chosen=when(val choice=view.sidebar(request)){
             is YouTubeUi.Sidebar.Missing->return cancelTask(choice.reason)
             is YouTubeUi.Sidebar.Ready->choice
         }
@@ -440,7 +540,7 @@ class MediaNavigationService:AccessibilityService(){
         if(root==null||root.packageName?.toString()!=vr||root.windowId!=t.request.contextWindow||!t.permitted())
             return cancelTask("YouTube lost focus before the sidebar action.",MediaEvidence.INTERRUPTED)
         val fresh=collect(root,vr)
-        if(youtubeUi(fresh).sidebar(run.command)!=chosen||fresh[chosen.node].info!=nodes[chosen.node].info)
+        if(youtubeUi(fresh).sidebar(request)!=chosen||fresh[chosen.node].info!=nodes[chosen.node].info)
             return cancelTask("The YouTube sidebar changed. Please repeat the request.")
         val node=fresh[chosen.node].info
         val action=when(chosen.action){
@@ -448,17 +548,13 @@ class MediaNavigationService:AccessibilityService(){
             YouTubeUi.SidebarAction.CLOSE,YouTubeUi.SidebarAction.PLAYER,YouTubeUi.SidebarAction.PLAY->AccessibilityNodeInfo.ACTION_CLICK
             YouTubeUi.SidebarAction.DOWN,YouTubeUi.SidebarAction.UP->{
                 val down=chosen.action==YouTubeUi.SidebarAction.DOWN
-                val directional=if(down)AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
-                    else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
-                val page=if(down)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                if(supports(node,directional))directional else if(node.isScrollable&&supports(node,page))page
-                    else return cancelTask("YouTube didn't expose an available scroll action in that direction.")
+                scrollAction(node,down)?:return cancelTask("YouTube didn't expose an available scroll action in that direction.")
             }
         }
         if(!act(t,node,action))return
         run.accepted=chosen
         t.stageAt=SystemClock.elapsedRealtime()
-        t.waitUntil=t.stageAt+when(run.command){
+        t.waitUntil=t.stageAt+when(request){
             YouTubeSidebar.Close->1350L
             is YouTubeSidebar.Scroll->500L
             is YouTubeSidebar.Play->{
@@ -662,7 +758,7 @@ class MediaNavigationService:AccessibilityService(){
             // Password fields are detected but their text is never read.
             val password=node.isPassword
             val searchField=target=="com.google.android.apps.youtube.vr.oculus"&&
-                task?.stage==Stage.RESULT&&node.viewIdResourceName?.endsWith("/search_input_field")==true
+                (task?.stage==Stage.RESULT||task?.listRun!=null)&&node.viewIdResourceName?.endsWith("/search_input_field")==true
             val text=if(password||node.isEditable&&!node.isFocused&&!searchField)"" else node.text?.toString().orEmpty().take(240)
             val description=if(password)"" else node.contentDescription?.toString().orEmpty().take(240)
             val hint=if(password)"" else node.hintText?.toString().orEmpty().take(160)
@@ -696,7 +792,7 @@ class MediaNavigationService:AccessibilityService(){
         nodes.mapNotNull{clickTarget(it,t.target)}.distinct().singleOrNull()
     private fun guard(t:Task,node:AccessibilityNodeInfo):Boolean{
         if(task!==t||!t.permitted()||SystemClock.elapsedRealtime()>=t.deadline||t.actions>=7)return false
-        if(!eligible(node,t.target)||t.sidebar!=null&&node.windowId!=t.request.contextWindow)return false
+        if(!eligible(node,t.target)||t.listRun!=null&&node.windowId!=t.request.contextWindow)return false
         // Recheck the active app and exact window immediately before any effect.
         val active=getRootInActiveWindow(0)?:return false
         return active.packageName?.toString()==t.target&&active.windowId==node.windowId
@@ -723,12 +819,15 @@ class MediaNavigationService:AccessibilityService(){
     private fun youtubeUi(nodes:List<Node>):YouTubeUi=YouTubeUi(nodes.map{n->
         val info=n.info
         val pane=if(info.isPassword)"" else info.paneTitle?.toString().orEmpty().take(160)
+        val scroll=info.isScrollable||scrollAction(info,true)!=null||scrollAction(info,false)!=null
         YouTubeUi.Node(n.parent,n.labels+listOf(pane).filter{it.isNotBlank()},n.id,
             info.isClickable&&supports(info,AccessibilityNodeInfo.ACTION_CLICK),
             supports(info,AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS.id),
-            info.isEnabled,info.isEditable,info.isPassword,info.isScrollable||info.collectionInfo!=null,info.className?.toString().orEmpty(),
-            if(task?.sidebar==null)null else Rect().also{info.getBoundsInScreen(it)}.takeUnless{it.isEmpty}
-                ?.let{YouTubeUi.Bounds(it.left,it.top,it.right,it.bottom)})
+            info.isEnabled,info.isEditable,info.isPassword,scroll||info.collectionInfo!=null,info.className?.toString().orEmpty(),
+            Rect().also{info.getBoundsInScreen(it)}.takeUnless{it.isEmpty}
+                ?.let{YouTubeUi.Bounds(it.left,it.top,it.right,it.bottom)},
+            scrollable=scroll,
+            selected=info.isSelected)
     })
     private fun handleYouTubePrompt(t:Task,window:Int,nodes:List<Node>,now:Long):Boolean{
         if(t.request.app!=MediaApp.YOUTUBE)return false
@@ -807,15 +906,16 @@ class MediaNavigationService:AccessibilityService(){
         val now=SystemClock.elapsedRealtime()
         if(!t.permitted()){cancelTask("Media navigation ended: session permission changed.",MediaEvidence.INTERRUPTED);return}
         if(now>=t.deadline){
-            cancelTask(if(t.sidebar!=null)"I couldn't verify the YouTube sidebar result."
+            cancelTask(if(t.listRun!=null)"I couldn't verify the YouTube action."
                 else "Media navigation timed out at "+t.stage.name.lowercase()+". No further actions were taken.")
             return
         }
         try{
             // Both players replace control subtrees without reliable content events.
-            if(t.stage==Stage.STREMIO_PLAYER||t.stage==Stage.SEEK||watchingYouTubePlayer(t))clearCache()
+            if(t.stage==Stage.STREMIO_PLAYER||t.stage==Stage.SEEK||watchingYouTubePlayer(t)||
+                t.target==vr&&t.stage==Stage.RESULT)clearCache()
             val root=getRootInActiveWindow(0)
-            if(t.sidebar!=null&&(root==null||root.windowId!=t.request.contextWindow||root.packageName?.toString()!=vr)){
+            if(t.listRun!=null&&(root==null||root.windowId!=t.request.contextWindow||root.packageName?.toString()!=vr)){
                 cancelTask("The YouTube window changed.",MediaEvidence.INTERRUPTED)
                 return
             }
@@ -834,14 +934,15 @@ class MediaNavigationService:AccessibilityService(){
                         cancelTask("Stopped at a protected or account-related form. Complete it yourself if appropriate.");return
                     }
                     if(t.stage==Stage.SEARCH&&t.searchWindowAt==0L)t.searchWindowAt=now
+                    val listRun=t.listRun
                     if(nodes.isEmpty()){
-                        if(t.sidebar!=null&&(t.sidebar.accepted==null||now-t.stageAt>=4_000L)){
-                            cancelTask("YouTube exposed no readable controls for the sidebar request.")
+                        if(listRun!=null&&now-t.stageAt>=(if(listRun.dispatched)4000L else 1200L)){
+                            cancelTask("YouTube exposed no readable controls for this request.")
                             return
                         }
                         if(t.stage==Stage.SEARCH&&now-t.searchWindowAt>=20_000L)
                             cancelTask(t.request.app.title+" became active, but Android exposed no readable controls.")
-                    }else if(t.sidebar!=null)advanceSidebar(t,t.sidebar,nodes,now)
+                    }else if(listRun!=null)advanceList(t,listRun,nodes,now)
                     else if(!handleYouTubePrompt(t,root.windowId,nodes,now))advance(t,nodes,now)
                 }
             }
@@ -1415,6 +1516,18 @@ class MediaNavigationService:AccessibilityService(){
                 val pick=t.request.pick
                 if(pick!=null){
                     val view=youtubeUi(nodes)
+                    if(!t.backedOut&&!pick.back&&!pick.another&&t.target==vr&&
+                        nodes.first().info.windowId==t.request.contextWindow){
+                        val page=view.browse()
+                        if(page!=null){
+                            val index=pick.index?:MediaConversation.choose(page.videos.map{it.title},pick)
+                                ?:return cancelTask("I couldn't identify a unique visible video by that title.")
+                            val live=ListRun(YouTubeBrowse.Play(index+1))
+                            t.listRun=live
+                            advanceList(t,live,nodes,now)
+                            return
+                        }
+                    }
                     val grid=view.grid()
                     val g=gridMemory
                     val shape="return_grid="+grid.size+" back="+t.backedOut+" owner="+(g!=null&&sameGrid(t,nodes,g.titles))+
@@ -1446,8 +1559,10 @@ class MediaNavigationService:AccessibilityService(){
                         else t.waitUntil=now+450L
                         return
                     }
+                    fun matchesSaved(snapshot:YouTubeUi)=if(g.query.isNotEmpty())snapshot.searchMatches(g.query)
+                        else snapshot.browse()?.let{it.results&&it.identities==g.identities}==true
                     if(pick.back){
-                        if(sameGrid(t,nodes,grid.map{it.title})&&view.searchMatches(g.query))
+                        if(sameGrid(t,nodes,grid.map{it.title})&&matchesSaved(view))
                             cancelTask("Your search results are visible.",MediaEvidence.MATCHING_RESULTS)
                         else cancelTask("The results changed. Please name the video.")
                         return
@@ -1459,7 +1574,7 @@ class MediaNavigationService:AccessibilityService(){
                     }else pick
                     val identities=grid.map(view::identity)
                     val i=MediaConversation.restore(g.identities,identities,desired)
-                    if(!view.searchMatches(g.query)||i==null){
+                    if(!matchesSaved(view)||i==null){
                         if(t.backedOut&&now-t.waitUntil<2800L)return
                         cancelTask("The results changed or that video wasn't unique. Search again or name the exact video.")
                         return
@@ -1471,10 +1586,10 @@ class MediaNavigationService:AccessibilityService(){
                     val fresh=collect(current,t.target)
                     val currentView=youtubeUi(fresh)
                     val cards=currentView.grid()
-                    if(!sameGrid(t,fresh,g.titles)||!currentView.searchMatches(g.query)||cards.map(currentView::identity)!=identities){cancelTask("The YouTube results changed.");return}
+                    if(!sameGrid(t,fresh,g.titles)||!matchesSaved(currentView)||cards.map(currentView::identity)!=identities){cancelTask("The YouTube results changed.");return}
                     t.searchObserved=true
                     t.fingerprint=fingerprint(fresh)
-                    if(act(t,fresh[cards[i].card].info,AccessibilityNodeInfo.ACTION_CLICK)){
+                    if(act(t,fresh[requireNotNull(cards[i].click)].info,AccessibilityNodeInfo.ACTION_CLICK)){
                         t.selected=true
                         t.selectedTitle=cards[i].title
                         move(t,Stage.PLAYER,"selected video. Checking playback.",300L)
@@ -1493,6 +1608,15 @@ class MediaNavigationService:AccessibilityService(){
                         cancelTask("Found "+cards.size+(if(cards.size==1)" video." else " videos."),MediaEvidence.MATCHING_RESULTS)
                         return
                     }
+                    // A stable grid can accept a fresh choice even when no single
+                    // title contains the entire query. Don't claim a search match.
+                    val visible=view.browse()?.takeIf{it.results}?.identities
+                    if(visible!=null&&visible==t.observedResults&&now-t.stageAt>=2500L){
+                        cancelTask("I see "+visible.size+(if(visible.size==1)" video." else " videos.")+
+                            " I couldn't confirm the search. You can choose by number.")
+                        return
+                    }
+                    t.observedResults=visible
                 }
                 if(t.request.youtube!=null&&!t.youtubeCardsLogged&&now-t.stageAt>=2000L){
                     val cards=nodes.count{n->n.labels.any{it.endsWith("play video",true)}}
@@ -1534,7 +1658,7 @@ class MediaNavigationService:AccessibilityService(){
                     val n=nodes[i]
                     youtube?.inEngagementPanel(i)!=true&&n.safe&&n.info.isEnabled&&n.labels.any(MediaRules::pauseButton)&&clickTarget(n,t.target)!=null
                 }
-                val titlePresent=if(t.sidebar!=null)youtube?.playerHeading()==t.selectedTitle
+                val titlePresent=if(t.listRun!=null)youtube?.playerHeading()==MediaRules.normalized(t.selectedTitle)
                     else if(youtube!=null)youtube.hasSelectedTitle(t.selectedTitle)
                     else nodes.any{n->!n.info.isEditable&&n.safe&&n.labels.any{MediaRules.matches(t.request,it)||it==t.selectedTitle}}
                 if(youtube!=null){

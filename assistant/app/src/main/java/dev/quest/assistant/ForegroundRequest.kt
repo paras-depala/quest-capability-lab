@@ -15,9 +15,10 @@ internal sealed interface ForegroundRequest {
     companion object {
         fun resolve(text: String, recognized: MediaRequest? = null, review: Boolean = false,
                     player: (String) -> PlayerCommand? = { null },
-                    movie: (String) -> MediaRequest? = { null }): ForegroundRequest {
+                    movie: (String) -> MediaRequest? = { null },
+                    browse: YouTubeBrowse? = null): ForegroundRequest {
             if (review || recognized?.confirmAppName == true) return Unclear
-            PlayerWindowRequest.parse(text)?.let { return Window(it) }
+            (PlayerWindowRequest.parse(text) ?: browse)?.let { return Window(it) }
             PanelRoute.spoken(text)?.let { return Navigate(it) }
             QuestCommand.parse(text)?.let { return Device(it) }
             MediaLaunch.parse(text)?.let { return Launch(it) }

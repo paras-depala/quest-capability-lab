@@ -60,8 +60,8 @@ internal object ContinuousVoice {
         fun stale(value:QuietTranscript?,current:PlaybackTarget?,answer:(String)->Boolean={false}):Boolean {
             if(value==null||(!missing&&target==current)||AbortWords.recognized(value)!=null)return false
             val text=clean(value.text)
-            if(PlayerWindowRequest.parse(text)!=null||PlayerWindowRequest.scroll(text,current)!=null||
-                PlayerWindowRequest.scroll(text,target)!=null||value.recoveredTrack!=null||resumeWords(value)||answer(text))return true
+            if(PlayerWindowRequest.parse(text)!=null||PlayerWindowRequest.focused(text,current)!=null||
+                PlayerWindowRequest.focused(text,target)!=null||value.recoveredTrack!=null||resumeWords(value)||answer(text))return true
             // Include model-assisted follow-ups, but leave independent requests
             // such as an explicit YouTube search, Status or a new chat alone.
             return when(val step=MediaConversation.parse(text)?:MediaConversation.proposal(text)?.second){
@@ -135,7 +135,8 @@ internal object ContinuousVoice {
     fun recoverStatus(first:QuietTranscript?,second:QuietTranscript?)=
         if(second!=null&&second.usableForControl()&&second.noSpeech<=.35f&&statusRequest(second))second else first
 
-    fun briefAllowed(v:QuietTranscript?,paused:Boolean,stremio:Boolean=false):Boolean {
+    fun briefAllowed(v:QuietTranscript?,paused:Boolean,stremio:Boolean=false,youtube:Boolean=false):Boolean {
+        if(youtube&&v!=null&&RoutineControls.clear(v,true)&&YouTubeBrowse.parse(v.text,focused=true)!=null)return true
         if(RoutineControls.retain(v,true)||QuestControl.spoken(v,media=true)!=null)return true
         if(stremio&&v!=null&&v.noSpeech in 0f..0.35f&&v.confidence in .45f..1f){
             // A menu can pause playback before a verified paused target exists.

@@ -80,7 +80,8 @@ internal object QuietDecoder {
     }
 
     fun retain(value:QuietTranscript?,samples:Int,paused:Boolean,stremio:Boolean,barge:Boolean,
-               media:Boolean=false):Boolean {
+               media:Boolean=false,youtube:Boolean=false):Boolean {
+        if(youtube&&value!=null&&RoutineControls.clear(value,true)&&YouTubeBrowse.parse(value.text,focused=true)!=null)return true
         if(RoutineControls.retain(value,media||barge))return true
         if(stremio&&AbortWords.recognized(value)!=null)return true
         if(QuestControl.spoken(value,media||barge)!=null||QuestControl.settingsPrompt(value,media||barge))return true

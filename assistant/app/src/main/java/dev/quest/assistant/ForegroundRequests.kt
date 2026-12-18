@@ -47,7 +47,10 @@ internal class ForegroundRequests(
 
     fun submit(text: String, spoken: Boolean, media: MediaRequest? = null, review: Boolean = false): Result {
         if (text.isBlank() || !available() || spoken && !listening()) return Result.DECLINED
-        val route = ForegroundRequest.resolve(text, media, review, session::playerAnswer, session::movieChoice)
+        val target = if (!spoken && session.mediaPreauthorized && YouTubeBrowse.parse(text, focused = true) != null)
+            MediaNavigation.playbackTarget() else null
+        val route = ForegroundRequest.resolve(text, media, review, session::playerAnswer, session::movieChoice,
+            session.browseChoice(text, target))
         val epoch = session.nativePermissionEpoch
         val thread = session.activeThreadId()
         // A media app is expected to take focus. The original grants and
@@ -57,7 +60,7 @@ internal class ForegroundRequests(
         when (route) {
             is ForegroundRequest.Window -> {
                 quiet()
-                session.runPlayerWindow(route.command, valid)
+                session.runPlayerWindow(route.command, target, valid)
                 return Result.HANDLED
             }
             is ForegroundRequest.Device -> return device(route.command, spoken)

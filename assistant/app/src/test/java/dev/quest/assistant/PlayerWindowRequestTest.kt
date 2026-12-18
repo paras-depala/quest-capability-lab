@@ -72,11 +72,11 @@ class PlayerWindowRequestTest {
     }
 
     @Test fun shortScrollNeverTargetsAnUnrelatedPlayerOrStaleWindow() {
-        assertEquals(YouTubeSidebar.Scroll(true), PlayerWindowRequest.scroll("Scroll down", youtube))
-        assertEquals(YouTubeSidebar.Scroll(false), PlayerWindowRequest.scroll("Rosie, please scroll up.", youtube))
-        assertNull(PlayerWindowRequest.scroll("Scroll down", null))
-        assertNull(PlayerWindowRequest.scroll("Scroll down", PlaybackTarget(MediaApp.STREMIO, "com.stremio.twod", 18)))
-        assertNull(PlayerWindowRequest.scroll("Do not scroll down", youtube))
+        assertEquals(YouTubeBrowse.Scroll(true), PlayerWindowRequest.focused("Scroll down", youtube))
+        assertEquals(YouTubeBrowse.Scroll(false), PlayerWindowRequest.focused("Rosie, please scroll up.", youtube))
+        assertNull(PlayerWindowRequest.focused("Scroll down", null))
+        assertNull(PlayerWindowRequest.focused("Scroll down", PlaybackTarget(MediaApp.STREMIO, "com.stremio.twod", 18)))
+        assertNull(PlayerWindowRequest.focused("Do not scroll down", youtube))
         val turn = ContinuousVoice.TurnPlayers(youtube)
         assertTrue(turn.stale(QuietTranscript("scroll down", .66f, .1f), youtube.copy(windowId = 78)))
     }

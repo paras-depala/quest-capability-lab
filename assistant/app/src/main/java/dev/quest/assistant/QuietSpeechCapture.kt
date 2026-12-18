@@ -43,7 +43,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val interruptOnly:Boolean=false,private val playback:Boolean=false,
     private val backgroundCommands:Boolean=false,
     private val mediaNearby:Boolean=false,private val continuous:Boolean=false,private val pausedPlayer:Boolean=false,
-    private val stremioPicker:Boolean=false,
+    private val stremioPicker:Boolean=false,private val youtubePicker:Boolean=false,
     private val queuedTurn:((Long)->Unit)?=null,
     private val onTurn:((Long,Long)->Unit)?=null,private val onDecode:((Boolean)->Unit)?=null,private val onSpeech:((Boolean)->Unit)?=null,
     private val practiceInput:Boolean?=null,
@@ -136,10 +136,11 @@ internal class QuietSpeechCapture(private val context:Context,
     private val ordinary=!interruptOnly&&!approval&&!backgroundCommands&&practiceInput==null&&levelTest==null
     private val acceptEarly:((QuietTranscript?,Int)->Boolean)?=when{
         !ordinary->null
-        continuous||shortPreview->({v,n->QuietDecoder.retain(v,n,pausedPlayer,stremioPicker,!continuous,mediaNearby)})
+        continuous||shortPreview->({v,n->QuietDecoder.retain(v,n,pausedPlayer,stremioPicker,!continuous,mediaNearby,youtubePicker)})
         // Panel and other barge-in captures do not inherit continuous media
         // recovery. A scoped settings question must still meet the prompt threshold.
-        else->({v,_->RoutineControls.retain(v,mediaNearby||onHold!=null)||
+        else->({v,_->youtubePicker&&v!=null&&RoutineControls.clear(v,true)&&YouTubeBrowse.parse(v.text,focused=true)!=null||
+            RoutineControls.retain(v,mediaNearby||onHold!=null)||
             QuestControl.spoken(v,mediaNearby||onHold!=null)!=null||
             QuestControl.settingsPrompt(v,mediaNearby||onHold!=null)})
     }
@@ -191,7 +192,8 @@ internal class QuietSpeechCapture(private val context:Context,
                     val first=android.os.SystemClock.elapsedRealtime()
                     fallback=fallback||early.pending()&&early.retried
                     val focused=pausedPlayer&&clip.size<=40_000
-                    val pass=ContinuousVoice.retryMode(value,stremioPicker,clip.size,focused,brief,
+                    val pass=if(youtubePicker&&value!=null&&YouTubeBrowse.parse(value.text,focused=true)!=null)null
+                        else ContinuousVoice.retryMode(value,stremioPicker,clip.size,focused,brief,
                         mediaNearby&&!fallback&&clip.size<=40_000&&first>=nextStatusRetry&&
                         slots.availablePermits()>0&&first-lastVoice<=4000L)
                     val useful=pass!=null
@@ -207,7 +209,7 @@ internal class QuietSpeechCapture(private val context:Context,
                             " pass="+(pass?.name?:"NONE")+" initial="+ContinuousVoice.kind(value)+" id="+id+" endpoint_ms="+(queued-lastVoice)+" queue_ms="+(began-queued)+
                             " first_ms="+(first-began)+" fallback="+fallback+" retry_ms="+(android.os.SystemClock.elapsedRealtime()-first)+
                             " ready_ms="+(android.os.SystemClock.elapsedRealtime()-lastVoice))
-                        val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer,stremioPicker))answer else null
+                        val safe=if(!brief||ContinuousVoice.briefAllowed(answer,pausedPlayer,stremioPicker,youtubePicker))answer else null
                         if(brief&&safe==null)android.util.Log.i("QuestContinuous","ignored kind=brief id="+id)
                         ui.post{
                             if(guard.available()&&fresh(lastVoice)){

@@ -45,7 +45,12 @@ internal object StremioLinks{
 }
 // Out-of-scope integrations fail loudly. No model, catalogue or launcher call in a replay.
 internal object HeadsetAcceptance { const val TITLE="Acceptance checks" }
-internal object YouTubeTool { class Target }
+internal object YouTubeTool {
+    class Target {
+        val creator:String? get()=error("Unexpected YouTube creator lookup")
+        fun matches(title:String,channel:String):Boolean=error("Unexpected model search")
+    }
+}
 // The room fixture has no media intent. All other unmodelled title lookups still fail.
 private fun noMediaIntent(text: String): MediaRequest? {
     check(text in setOf("Tell me about the moon", "And its gravity")) { "Unexpected title lookup" }
