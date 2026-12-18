@@ -126,9 +126,9 @@ internal object AssistantSession {
     private var playbackQuestion:PlaybackClarification?=null
     private var movieFollowUp:((String)->MediaRequest?)?=null
     fun browseChoice(text:String,target:PlaybackTarget?):YouTubeBrowse? {
-        val choice=PlayerWindowRequest.focused(text,target)?:return null
+        val choice=PlayerWindowRequest.listChoice(text,target)?:return null
         if(choice is YouTubeBrowse.Play&&choice.surface==YouTubeBrowse.Surface.VISIBLE&&
-            !MediaRules.normalized(text).split(" ").contains("video")&&
+            YouTubeBrowse.standalone(text)==null&&
             (playerAnswer(text)!=null||movieFollowUp?.invoke(text)!=null))return null
         return choice
     }
@@ -928,10 +928,21 @@ internal object AssistantSession {
     /** Foreground, room and background use the same scoped local action.
      * The window is expected to change on success, so keep the grants and
      * original conversation bound without requiring Rosie to retain focus. */
-    fun runPlayerWindow(command:PlayerWindowRequest,expected:PlaybackTarget?=null,scope:()->Boolean){
+    fun runPlayerWindow(command:PlayerWindowRequest,expected:PlaybackTarget?=null,utterance:String,scope:()->Boolean){
         if(busy||!scope())return
-        if(!appsPreauthorized){reportLocalReply("App access is off in Custom access.");return}
-        if(!mediaPreauthorized){reportLocalReply("Media control is off in Custom access.");return}
+        fun receipt(message:String,playing:Boolean=false){
+            if(command is YouTubeListRequest&&threads.has(activeThread)){
+                LocalMediaHistory.append(history,utterance,message,mode)
+                val thread=threads.getJSONObject(activeThread)
+                thread.put("messages",history).put("updated",System.currentTimeMillis())
+                if(thread.optString("title")=="New conversation")thread.put("title",titleFor(history))
+                if(retainHistory)runCatching{saveThreads()}
+            }
+            publishReply(message,episodePlaying=playing)
+            notice(message)
+        }
+        if(!appsPreauthorized){receipt("App access is off in Custom access.");return}
+        if(!mediaPreauthorized){receipt("Media control is off in Custom access.");return}
         val epoch=nativePermissionEpoch
         val thread=activeThread
         val allowed={nativePermissionEpoch==epoch&&thread==activeThread&&mediaPreauthorized&&scope()}
@@ -950,16 +961,20 @@ internal object AssistantSession {
             }
             is YouTubeListRequest->{
                 if(!MediaNavigation.available()){
-                    reportLocalReply("Enable media accessibility to control YouTube.");return
+                    receipt("Enable media accessibility to control YouTube.");return
                 }
-                val target=MediaNavigation.playbackTarget()?.takeIf{PlayerWindowRequest.youtube(it)}
+                val target=MediaNavigation.voiceTarget()?.takeIf{PlayerWindowRequest.youtube(it)}
                 if(target==null||expected!=null&&target!=expected){
-                    reportLocalReply("Bring the YouTube VR window to the front and try again.");return
+                    receipt("I can't identify a visible YouTube VR window. Bring it to the front and try again.");return
                 }
                 val op=++operation
                 if(command is YouTubeSidebar.Play||command is YouTubeBrowse.Play){mediaRevision++;pausedPlayer=null}
                 busy=true
-                notice(if(command is YouTubeSidebar)"Checking the YouTube sidebar…" else "Checking the visible YouTube videos…")
+                notice(when(command){
+                    YouTubeSkipAd->"Checking for a YouTube Skip button…"
+                    is YouTubeSidebar->"Checking the YouTube sidebar…"
+                    is YouTubeBrowse->"Checking the visible YouTube videos…"
+                })
                 val valid={operation==op&&busy&&allowed()}
                 if(!MediaNavigation.youtubeList(target,command,valid){ result ->
                     if(operation!=op)return@youtubeList
@@ -967,11 +982,10 @@ internal object AssistantSession {
                     if(!allowed()){notice("YouTube request ended. Change unconfirmed.");return@youtubeList}
                     checkEvidence=result.evidence
                     if(result.episodePlaying)rememberMediaApp(MediaApp.YOUTUBE)
-                    publishReply(result.detail,episodePlaying=result.episodePlaying)
-                    notice(result.detail)
+                    receipt(result.detail,result.episodePlaying)
                 }&&operation==op&&busy){
                     busy=false
-                    reportLocalReply("YouTube controls are unavailable. Check the active window.")
+                    receipt("YouTube controls are unavailable. Check the active window.")
                 }
             }
         }
@@ -1472,11 +1486,7 @@ internal object AssistantSession {
         if(!SubmissionPolicy.canSend(policy,account?.enabled==true,creditsVerified,true,busy,prompt))return false
         val persona=mode; val selectedEffort=effort
         val currentAccount=account?.id ?: return false
-        val past=JSONArray()
-        for(i in maxOf(0,history.length()-20) until history.length()){
-            val row=history.optJSONObject(i) ?: continue
-            past.put(JSONObject().put("role",row.optString("role")).put("content",row.optString("content").take(40_000)))
-        }
+        val past=LocalMediaHistory.forModel(history)
         if(vision!=null&&!VisionInput.valid(vision)){notice("Screen image is invalid or too large.");return false}
         past.put(if(vision!=null)VisionInput.message(prompt,vision) else JSONObject().put("role","user").put("content",prompt))
         val instant=if(vision==null&&persona=="Chat")QuickAnswer.answer(prompt) else null

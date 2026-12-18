@@ -47,8 +47,8 @@ internal class ForegroundRequests(
 
     fun submit(text: String, spoken: Boolean, media: MediaRequest? = null, review: Boolean = false): Result {
         if (text.isBlank() || !available() || spoken && !listening()) return Result.DECLINED
-        val target = if (!spoken && session.mediaPreauthorized && YouTubeBrowse.parse(text, focused = true) != null)
-            MediaNavigation.playbackTarget() else null
+        val target = if (session.mediaPreauthorized && YouTubeBrowse.parse(text, focused = true) != null)
+            MediaNavigation.voiceTarget() else null
         val route = ForegroundRequest.resolve(text, media, review, session::playerAnswer, session::movieChoice,
             session.browseChoice(text, target))
         val epoch = session.nativePermissionEpoch
@@ -60,7 +60,7 @@ internal class ForegroundRequests(
         when (route) {
             is ForegroundRequest.Window -> {
                 quiet()
-                session.runPlayerWindow(route.command, target, valid)
+                session.runPlayerWindow(route.command, target, text, valid)
                 return Result.HANDLED
             }
             is ForegroundRequest.Device -> return device(route.command, spoken)

@@ -53,6 +53,55 @@ class YouTubeBrowseTest {
         }
     }
 
+    @Test fun mediaSpecificPicksStayLocalEvenIfTheAppIsUnknown() {
+        for ((words, expected) in listOf(
+            "Select the second link." to Play(2), "Select second link" to Play(2),
+            "Play first video" to Play(1), "Rosie, pick link number three please." to Play(3),
+            "Select the 4th visible link" to Play(4), "Open links #5" to Play(5),
+            "Play the first link on the home page" to Play(1, Surface.HOME),
+            "Scroll down on the home feed" to Scroll(true, Surface.HOME),
+            "Pick the third one from the search results" to Play(3, Surface.RESULTS)
+        )) {
+            assertEquals(words, expected, YouTubeBrowse.standalone(words))
+            assertEquals(words, expected, YouTubeBrowse.parse(words, focused = true))
+        }
+        for (words in listOf("The second one", "Select the second one", "Play 3", "Play the first",
+            "Select number 2", "Scroll down", "Choose the first result", "Select option two",
+            "Select the second link in Stremio", "Don't select the second link", "Find a link",
+            "Select link 0", "Open the 2nd link and then scroll", "Play the second track"))
+            assertNull(words, YouTubeBrowse.standalone(words))
+    }
+
+    @Test fun linkPicksPreserveTheRequestedYouTubeList() {
+        for ((words, expected) in listOf(
+            "YouTube, select the 3rd link" to Play(3),
+            "Open the second YouTube link" to Play(2),
+            "On YouTube Home, select link number 4" to Play(4, Surface.HOME),
+            "Play the second link from YouTube search results" to Play(2, Surface.RESULTS),
+            "Scroll down on YouTube" to Scroll(true)
+        )) {
+            assertEquals(words, expected, PlayerWindowRequest.parse(words))
+            assertEquals(words, expected, YouTubeBrowse.standalone(words))
+        }
+        for (words in listOf("Select the second link in the sidebar", "Play link number 2 on the YouTube sidebar",
+            "In YouTube, open the 2nd link from the side bar")) {
+            assertEquals(words, YouTubeSidebar.Play(2), PlayerWindowRequest.parse(words))
+            assertNull(words, YouTubeBrowse.standalone(words))
+        }
+    }
+
+    @Test fun skipRequiresACompleteAdRequest() {
+        for (words in listOf("Skip ad", "Skip the ad.", "Skip the advert", "Skip ads",
+            "Rosie, please skip the ads!", "Skip this advertisement on YouTube VR",
+            "Skip the YouTube ad", "YouTube, skip ad", "In the You Tube app, skip the adverts"))
+            assertEquals(words, YouTubeSkipAd, PlayerWindowRequest.parse(words))
+        for (words in listOf("Skip", "Skip it", "Skip next", "Skip the video", "Skip this track",
+            "Skip intro", "Don't skip the ad", "Never skip ads", "How do I skip an ad?",
+            "Skip ad and play the next video", "Skip ad then close YouTube", "Skip the ad in Stremio",
+            "Skip ads on Spotify", "Search YouTube for skip ad", "Skip\nad", "Skip ads forever"))
+            assertNull(words, PlayerWindowRequest.parse(words))
+    }
+
     @Test fun sidebarAppControlSearchAndStremioRemainSeparate() {
         for (words in listOf(
             "Open YouTube", "Close YouTube", "Close the sidebar", "Scroll down in the YouTube sidebar",

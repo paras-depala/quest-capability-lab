@@ -4,6 +4,8 @@ import java.util.Locale
 
 internal sealed interface YouTubeListRequest : PlayerWindowRequest
 
+internal data object YouTubeSkipAd : YouTubeListRequest
+
 internal sealed interface YouTubeSidebar : YouTubeListRequest {
     data object Close : YouTubeSidebar
     data class Play(val index: Int) : YouTubeSidebar
@@ -22,7 +24,8 @@ internal sealed interface PlayerWindowRequest {
         private const val panel = "(?:the )?(?:$yt(?:'s)? )?side ?bar(?: (?:in|on|of) (?:the )?$yt(?: app)?)?"
         private val closePanel = Regex("(?:close|hide|dismiss|collapse) $panel")
         private val scroll = Regex("scroll (?:(up|down) (?:(?:in|on|through) )?$panel|$panel (up|down))")
-        private val play = Regex("(?:play|select|open) (?:the )?(?:video )?(?:number )?([a-z0-9]+)(?: video| one)? (?:in|on|from) $panel")
+        private val play = Regex("(?:play|select|open) (?:the )?(?:(video|links?) )?(?:number )?([a-z0-9]+)(?: (video|links?|one))? (?:in|on|from) $panel")
+        private val skipAd = Regex("(?:(?:(?:on|in) )?(?:the )?$yt(?: app)?[,:]? )?skip (?:the |this )?(?:$yt(?:'s)? )?(?:ad|advert|advertisement)s?(?: (?:on|in) (?:the )?$yt(?: app)?)?")
         private val closeApp = Regex("(?:close(?: down| out of)?|shut down|quit|exit|dismiss) (.+)")
         private val ordinal = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(' ')
         private val cardinal = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(' ')
@@ -49,16 +52,23 @@ internal sealed interface PlayerWindowRequest {
         fun focused(text: String, target: PlaybackTarget?): YouTubeBrowse? =
             if (youtube(target)) YouTubeBrowse.parse(text, focused = true) else null
 
+        fun listChoice(text: String, target: PlaybackTarget?): YouTubeBrowse? =
+            if (target == null) YouTubeBrowse.standalone(text) else focused(text, target)
+
         fun normalize(text: String): String = text.trim().lowercase(Locale.ROOT).replace('’', '\'').replace(spaces, " ")
                 .trimEnd('.', '!', '?').replaceFirst(lead, "").replace(tail, "")
 
         fun parse(text: String): PlayerWindowRequest? {
             if (text.length !in 5..160 || text.any(Char::isISOControl)) return null
             val request = normalize(text)
+            if (skipAd.matches(request)) return YouTubeSkipAd
             val words = request.replace(Regex("^in (?:the )?$yt(?: app)?,? "), "")
             if (closePanel.matches(words)) return YouTubeSidebar.Close
             scroll.matchEntire(words)?.let { return YouTubeSidebar.Scroll("down" in it.groupValues) }
-            play.matchEntire(words)?.let { return index(it.groupValues[1])?.let(YouTubeSidebar::Play) }
+            play.matchEntire(words)?.destructured?.let { (before, word, after) ->
+                if (before.isNotEmpty() && after.isNotEmpty()) return null
+                return index(word)?.let(YouTubeSidebar::Play)
+            }
             YouTubeBrowse.parse(text)?.let { return it }
             val name = closeApp.matchEntire(request)?.groupValues?.get(1) ?: return null
             val target = name.removeSuffix(" window").replace(Regex("^((?:the )?you ?tube) vr(?= app$|$)"), "$1")

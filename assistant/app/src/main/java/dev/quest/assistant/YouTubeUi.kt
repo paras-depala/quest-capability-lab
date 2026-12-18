@@ -325,35 +325,127 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return observed
     }
 
+    private val skipWords=setOf("skip ad","skip ads")
+    private val skipIds=setOf("skip_ad_button_container","skip_ad_button","skip_ads_button",
+        "ad_skip_button","skip_ad","skip_ads")
+    private val countdown=Regex("""(?:(?:skip(?: ads?)?|ad ends) in \d+(?:s| seconds?| \d{2})?|ad \d{1,2} \d{2})""")
+    private val dialogId=Regex("""\b(?:dialog|popup|modal|consent|action sheet)\b""")
+    private val creativeId=Regex("""\b(?:creative|cta|sponsored|promotion|advertiser|link|visit|thumbnail|banner|card|title)\b""")
+
     fun adVisible()=nodes.any{node->node.labels.any{playerAdLabel(it)}}
-    // Never infer Skip from a countdown, location, or generic player action.
-    fun skipAd(title:String,verifiedWindow:Boolean=false):Int? {
-        if(!adVisible()||nodes.any{it.editable||it.password||it.collection}||!samePlayer(title,verifiedWindow))return null
-        val containers=nodes.indices.filter{resource(nodes[it].id)=="skip_ad_button_container"}
-        if(containers.isNotEmpty()){
-            val i=containers.singleOrNull()?:return null
-            val button=nodes[i]
-            if(!button.safe||!button.clickable||button.labels.any{it.isNotBlank()})return null
-            val labels=children[i].orEmpty()
-            if(labels.size!=2||labels.any{!nodes[it].safe||nodes[it].clickable||!children[it].isNullOrEmpty()})return null
-            val words=labels.flatMap{nodes[it].labels}.map(::key).toSet()
-            return i.takeIf{words==setOf("skip","skip ad")||words==setOf("skip","skip ads")}
-        }
-        val exact=setOf("skip ads","skip ad")
-        val marked=nodes.any{n->n.labels.any{key(it) in setOf("ad","advertisement","about this ad")||playerAd.matches(key(it))}}
-        val choices=nodes.indices.mapNotNull { i->
-            val n=nodes[i]
-            val labels=n.labels.map(::key).filter{it.isNotEmpty()}
-            if(!n.safe||labels.isEmpty()||labels.any{it !in exact&&!(marked&&it=="skip")})return@mapNotNull null
-            val owner=if(n.clickable)i else n.parent?:return@mapNotNull null
-            val action=nodes[owner]
-            if(!action.clickable||!action.safe||action.labels.any{key(it).isNotEmpty()&&key(it) !in labels}||
-                resource(action.id) in setOf("player_ui_container","video_title","video_thumbnail","video_card")||
-                owner!=i&&children[owner]?.size!=1)return@mapNotNull null
-            owner
-        }
-        return choices.distinct().singleOrNull()
+
+    private fun adBlocked():Boolean {
+        if(nodes.any{n->n.editable||n.password||dialogId.containsMatchIn(key(resource(n.id)))||
+                n.dismissible&&resource(n.id)!="engagement_panel_top_level_container"||
+                n.viewClass.contains("Dialog",ignoreCase=true)||n.labels.any{key(it)==promptTitle}})return true
+        // A details heading can hide a conflicting player title in a transient
+        // snapshot. Never use a recommendation or choose between two titles.
+        val titles=nodes.indices.filter{resource(nodes[it].id)=="video_title"&&playerTitle(it)}
+            .mapNotNull{nodes[it].labels.firstOrNull(String::isNotBlank)}.map(::key).distinct()
+        return titles.size>1
     }
+
+    private fun adRoot():Int? {
+        val player=nodes.indices.singleOrNull{resource(nodes[it].id)=="player_ui_container"}?:return null
+        val root=nodes[player]
+        if(!root.safe||!root.clickable||root.collection||root.scrollable||
+            root.labels.map(::key).filter(String::isNotEmpty).toSet()!=setOf("video player"))return null
+        val panels=nodes.indices.filter{resource(nodes[it].id)=="engagement_panel_top_level_container"}
+        if(panels.size>1)return null
+        val details=panels.singleOrNull()
+        if(details!=null){
+            val panel=nodes[details]
+            if(!questSurface()||panel.parent!=root.parent||!panel.safe||panel.clickable||!panel.collection||
+                panel.viewClass !in setOf("","android.widget.ScrollView"))return null
+        }
+        if(nodes.indices.any{i->
+            val n=nodes[i]
+            resource(n.id) in setOf(questResultGrid,"search_input_field")||
+                (n.collection||n.scrollable||resource(n.id)=="panel2_content_section_list")&&
+                    (details==null||!inEngagementPanel(i))
+        })return null
+        // The VR player may have a blank sibling or be inside blank wrappers.
+        if(ancestors(player,nodes.size).drop(1).any{
+                val n=nodes[it]
+                !n.safe||n.clickable||n.labels.any(String::isNotBlank)||resource(n.id) !in setOf("","content")
+            })return null
+        return player
+    }
+
+    // An exact action under the video surface or its own control strip. Never
+    // traverse an advertiser link, another actionable node or the sidebar.
+    private fun playerControl(index:Int,player:Int):Boolean {
+        if(index==player)return false
+        for(i in ancestors(index,7).drop(1)){
+            if(i==player)return true
+            if(i==nodes[player].parent&&questSurface())return true
+            val n=nodes[i]
+            if(!n.safe||n.clickable||n.collection||n.scrollable||n.labels.any(String::isNotBlank)||
+                resource(n.id) !in setOf("","player_controls","player_controls_container",
+                    "ad_controls","ad_controls_container","ad_ui_container"))return false
+        }
+        return false
+    }
+
+    /** Player evidence for a bounded watch. A countdown is never an action. */
+    fun adPlayer():Boolean {
+        if(adBlocked())return false
+        val player=adRoot()?:return false
+        if(hiddenPlayerReveal()==player||engagementReveal()==player||adVisible()&&skipChoice(player)!=null)return true
+        val title=playerHeading()
+        return nodes.indices.any{i->
+            val node=nodes[i]
+            val id=resource(node.id)
+            if(id in videoIds||creativeId.containsMatchIn(key(id))||!playerControl(i,player))return@any false
+            if(id in skipIds&&children[i].orEmpty().any{child->nodes[child].labels.any(::playerAdLabel)})
+                return@any true
+            node.labels.any{playerAdLabel(it)||title!=null&&node.safe&&node.clickable&&
+                MediaRules.playbackButton(it)!=null}
+        }
+    }
+
+    /** Caller pins the active YouTube VR package and window at observation and
+     * dispatch. A pre-roll can expose its exact Skip action before any title. */
+    fun skipControl(expectedTitle:String?):Int? {
+        if(!adVisible()||adBlocked()||expectedTitle!=null&&
+            (key(expectedTitle).isEmpty()||conflictsWith(key(expectedTitle))))return null
+        return skipChoice(adRoot()?:return null)
+    }
+
+    fun skipAd(title:String,verifiedWindow:Boolean=false):Int? {
+        if(!samePlayer(title,verifiedWindow))return null
+        if(nodes.any{resource(it.id)=="player_ui_container"})return skipControl(title)
+        // Retain the older title-bound, flat hierarchy only. Never attach a
+        // titleless watcher to this layout.
+        if(!adVisible()||adBlocked()||conflictsWith(key(title))||nodes.any{it.collection||it.scrollable})return null
+        return skipChoice(null)
+    }
+
+    private fun skipChoice(player:Int?):Int? {
+        val legacyMarked=player==null&&nodes.any{n->n.labels.any{
+            key(it) in setOf("ad","advertisement","about this ad")||playerAd.matches(key(it))}}
+        return nodes.indices.filter{i->
+            val button=nodes[i]
+            val id=resource(button.id)
+            if(!button.clickable||!button.safe||button.collection||button.scrollable||
+                id.isNotEmpty()&&id !in skipIds||player!=null&&!playerControl(i,player))return@filter false
+            val leaves=children[i].orEmpty()
+            if(id=="skip_ad_button_container"&&leaves.size==1)return@filter false
+            if(leaves.size>2||leaves.any{child->
+                val n=nodes[child]
+                !n.safe||n.clickable||n.collection||n.scrollable||!children[child].isNullOrEmpty()||
+                    n.labels.none(String::isNotBlank)||resource(n.id) in videoIds||
+                    creativeId.containsMatchIn(key(resource(n.id)))
+            })return@filter false
+            val labels=(button.labels+leaves.flatMap{nodes[it].labels}).map(::key).filter(String::isNotEmpty).toSet()
+            when {
+                leaves.size==2||labels.size==2->id in skipIds&&labels.size==2&&"skip" in labels&&labels.any{it in skipWords}
+                labels.size==1->labels.single() in skipWords||legacyMarked&&labels.single()=="skip"
+                else->false
+            }
+        }.singleOrNull()
+    }
+
     private fun questSurface():Boolean {
         if(nodes.size<3)return false
         val root=nodes[0]
@@ -409,7 +501,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     }
     fun skipState(title:String,verifiedWindow:Boolean):String {
         val labelled=nodes.any{n->n.labels.any{key(it) in setOf("skip","skip ad","skip ads")}}
-        return "skip_label="+labelled+" skip_ready="+(skipAd(title,verifiedWindow)!=null)
+        return "skip_label="+labelled+" skip_ready="+(verifiedWindow&&skipControl(title)!=null)
     }
     fun titleState(title:String):String{
         val labels=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
@@ -655,7 +747,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     private fun playerAdLabel(label: String): Boolean {
         val words = key(label)
         return words in setOf("ad", "advertisement", "skip ad", "skip ads", "about this ad") ||
-            playerAd.matches(words)
+            playerAd.matches(words)||countdown.matches(words)
     }
 
     private fun ancestors(index: Int, limit: Int): List<Int> =

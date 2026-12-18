@@ -108,6 +108,53 @@ internal fun questScenarios() {
         }
         check(effects.isEmpty())
     }
+    scenario("Rosie panel and room keep repeated link selections local") {
+        val player=PlaybackTarget(MediaApp.YOUTUBE,MediaApp.YOUTUBE.packages.first(),101)
+        val turn=ContinuousVoice.TurnPlayers(null)
+        val v=QuietTranscript("Select the second link.",.45f,.1f)
+        check(PlayerWindowRequest.listChoice(v.text,null)==YouTubeBrowse.Play(2))
+        check(PlayerWindowRequest.listChoice("scroll down",null)==null)
+        check(PlayerWindowRequest.listChoice(v.text,PlaybackTarget(MediaApp.STREMIO,"com.stremio.twod",1))==null)
+        repeat(2){
+            turn.beginTurn(player)
+            turn.queue(it.toLong(),player)
+            turn.select(it.toLong())
+            check(!turn.stale(v,player))
+            val cmd=checkNotNull(PlayerWindowRequest.listChoice(v.text,player))
+            check(ForegroundRequest.resolve(v.text,browse=cmd)==ForegroundRequest.Window(YouTubeBrowse.Play(2)))
+            check(ContinuousVoice.briefAllowed(v,false,youtube=true))
+            check(turn.stale(v,player.copy(windowId=201)))
+            check(turn.stale(v,null))
+        }
+        check(effects.isEmpty())
+    }
+    scenario("YouTube manually selected pre-roll waits for an actual Skip control") {
+        val player=listOf(YouTubeUi.Node(viewClass="android.widget.FrameLayout"),
+            YouTubeUi.Node(parent=0,viewClass="android.view.ViewGroup"),
+            YouTubeUi.Node(parent=0,viewClass="android.view.ViewGroup",id="player_ui_container",
+                labels=listOf("Video player"),clickable=true))
+        val gate=YouTubeAdGate()
+        gate.session(77)
+        for(i in 6 downTo 1){
+            val countdown=YouTubeUi(player+YouTubeUi.Node(parent=2,labels=listOf("Skip in $i")))
+            check(countdown.adPlayer()&&countdown.skipControl(null)==null)
+        }
+        val ready=YouTubeUi(player+YouTubeUi.Node(parent=2,id="skip_ad_button_container",clickable=true)+
+            YouTubeUi.Node(parent=3,labels=listOf("Skip"))+YouTubeUi.Node(parent=3,labels=listOf("Skip ad")))
+        check(ready.adPlayer()&&ready.skipControl(null)==3)
+        check(gate.canAttempt(101))
+        gate.attempt(101)
+        check(!gate.canAttempt(101,true))
+        gate.content(101)
+        gate.stop()
+        check(!gate.canAttempt(101))
+        val spoken=QuietTranscript("Skip the ad",.45f,.1f)
+        check(VoiceTurnRouter.route(spoken,false,false,true,media=true)==VoiceTurn.Prompt(spoken.text))
+        check(ForegroundRequest.resolve(spoken.text)==ForegroundRequest.Window(YouTubeSkipAd))
+        check(ContinuousVoice.briefAllowed(spoken,false))
+        check(!ContinuousVoice.briefAllowed(spoken.copy(confidence=.44f),false))
+        check(effects.isEmpty())
+    }
     scenario("YouTube six visible results after an unverified query") {
         val player=PlaybackTarget(MediaApp.YOUTUBE,MediaApp.YOUTUBE.packages.first(),37)
         val query="Seaside walks"

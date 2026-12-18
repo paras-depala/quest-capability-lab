@@ -174,7 +174,7 @@ internal class VoiceNavigation(private val activity:Activity,
         val mode=session.mode
         val verifying=stopOnly&&session.busy&&session.resuming(now)&&!playing
         val trackPlayer=!modal&&(!stopOnly||verifying)&&session.mediaPreauthorized
-        val player=if(trackPlayer)MediaNavigation.playbackTarget() else null
+        val player=if(trackPlayer)MediaNavigation.voiceTarget() else null
         val binding=if(trackPlayer)ContinuousVoice.TurnPlayers(player) else null
         val resuming=verifying&&player!=null
         val paused=if(!nearby&&!playing&&!stopOnly&&player!=null)
@@ -211,7 +211,7 @@ internal class VoiceNavigation(private val activity:Activity,
                 val abort=AbortWords.recognized(value)!=null
                 val previous=spokenText()
                 val echo=previous.isNotBlank()&&value!=null&&!abort&&VoiceTurnRouter.echo(value.text,previous)
-                val current=if(binding!=null)MediaNavigation.playbackTarget() else null
+                val current=if(binding!=null)MediaNavigation.voiceTarget() else null
                 val mediaNow=nearby||!modal&&(!playing||holding)&&mediaPlaying()
                 val decision=when{
                     modal||!resuming&&(stopOnly||busy())->if(echo)ForegroundMedia.Ignore else ForegroundMedia.Ordinary
@@ -246,7 +246,7 @@ internal class VoiceNavigation(private val activity:Activity,
                     return@QuietSpeechCapture
                 }
                 val scoped=(decision as? ForegroundMedia.Local)?.step
-                val browse=if(!modal&&!busy()&&!stopOnly&&current!=null&&binding?.target==current&&
+                val browse=if(!modal&&!busy()&&!stopOnly&&binding!=null&&binding.target==current&&
                     value!=null&&RoutineControls.clear(value,true))session.browseChoice(value.text,current) else null
                 val route=if(browse!=null)VoiceTurn.Prompt(requireNotNull(value).text)
                     else if(decision==ForegroundMedia.Status)VoiceTurn.Control(UiSpeech("local status"))
@@ -265,8 +265,8 @@ internal class VoiceNavigation(private val activity:Activity,
                         android.util.Log.i("QuestBarge","cut "+route.javaClass.simpleName)
                     }
                     if(browse!=null){
-                        if(focused()&&session.mediaPreauthorized&&current!=null)
-                            session.runPlayerWindow(browse,current){session.voiceModeActive&&session.microphoneAllowed&&
+                        if(focused()&&session.mediaPreauthorized&&value!=null)
+                            session.runPlayerWindow(browse,current,value.text){session.voiceModeActive&&session.microphoneAllowed&&
                                 activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED}
                         return@QuietSpeechCapture
                     }
@@ -297,11 +297,13 @@ internal class VoiceNavigation(private val activity:Activity,
             interruptOnly=stopOnly&&!resuming||playing&&!talkOver,playback=playing,mediaNearby=nearby,
             continuous=continuous,pausedPlayer=paused!=null,stremioPicker=stremio,
             youtubePicker=PlayerWindowRequest.youtube(player),
+            onUtterance={if(valid()&&binding!=null&&session.mediaPreauthorized)
+                binding.beginTurn(MediaNavigation.voiceTarget())},
             queuedTurn={id->
                 if(continuous&&valid()&&session.mediaPreauthorized){
                     // A missing entry makes select() reject player commands from
                     // an utterance which started on another window.
-                    if(MediaNavigation.playbackTarget()==player)binding?.queue(id,player)
+                    if(binding!=null&&MediaNavigation.voiceTarget()==binding.target)binding.queue(id,binding.target)
                     status("Transcribing locally…")
                 }
             },

@@ -48,6 +48,11 @@ class BackgroundVoiceService : Service() {
         }
 
         internal fun enabled() = activeGrant != 0L
+        internal fun adSession():Long {
+            val service=running?:return 0L
+            if(!service.foreground||!service.permitted()||!service.window.awake(SystemClock.elapsedRealtime()))return 0L
+            return activeGrant
+        }
 
         // The 2D panel can remain visible beside a player even after onPause.
         // Keep it in sync with the service without reopening the recorder.
@@ -194,8 +199,12 @@ class BackgroundVoiceService : Service() {
                 !permitted() -> finish("Background voice permission ended.")
                 window.expired(now) -> finish("Background voice session expired. Re-enable it in Permissions.")
                 !getSystemService(PowerManager::class.java).isInteractive -> pauseForScreen()
-                VoiceNavigation.reservesMicrophone() || VisionCapture.capturing() || session.mediaSettingsOpen -> yieldToPanel()
-                else -> listenInBackground(now)
+                else -> {
+                    if(session.mediaPreauthorized&&window.awake(now))
+                        MediaNavigation.mediaPulse(grant,now,::mediaPlaying)
+                    if(VoiceNavigation.reservesMicrophone()||VisionCapture.capturing()||session.mediaSettingsOpen)yieldToPanel()
+                    else listenInBackground(now)
+                }
             }
             if (foreground) ui.postDelayed(this, 200)
         }
@@ -290,7 +299,7 @@ class BackgroundVoiceService : Service() {
             val op=session.operationToken()
             val thread=session.activeThreadId()
             val players=if((continuous||barge)&&session.mediaPreauthorized)
-                ContinuousVoice.TurnPlayers(MediaNavigation.playbackTarget()) else null
+                ContinuousVoice.TurnPlayers(MediaNavigation.voiceTarget()) else null
             capture = QuietSpeechCapture(applicationContext,
                 ready = {
                     if (canListen()) {
@@ -313,10 +322,10 @@ class BackgroundVoiceService : Service() {
                     if (canListen() && (abort ||
                         epoch==session.nativePermissionEpoch&&op==session.operationToken()&&thread==session.activeThreadId())){
                         val armedTarget=players?.target
-                        val current=if(players!=null&&!abort&&value!=null)MediaNavigation.playbackTarget() else null
+                        val current=if(players!=null&&!abort&&value!=null)MediaNavigation.voiceTarget() else null
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         val local=if(armedTarget?.packageName=="com.stremio.twod")ContinuousVoice.localPlayer(value) else null
-                        val browse=if(value!=null&&RoutineControls.clear(value,true)&&current!=null&&current==armedTarget)
+                        val browse=if(players!=null&&value!=null&&RoutineControls.clear(value,true)&&current==armedTarget)
                             session.browseChoice(value.text,current) else null
                         if(abort)acceptTurn(value,interruptOnly)
                         else if(players?.stale(value,current){session.playerAnswer(it)!=null}==true){
@@ -325,10 +334,10 @@ class BackgroundVoiceService : Service() {
                         else if(browse!=null){
                             if(!echo&&!session.busy&&!interruptOnly&&(!barge||cut)&&
                                 window.awake(SystemClock.elapsedRealtime())&&session.mediaPreauthorized&&
-                                MediaNavigation.playbackTarget()==current){
+                                MediaNavigation.voiceTarget()==current){
                                 if(barge)stopSpeech()
                                 ContinuousChecks.stop()
-                                session.runPlayerWindow(browse,current,::canListen)
+                                session.runPlayerWindow(browse,current,requireNotNull(value).text,::canListen)
                             }
                         }
                         else if(local!=null&&value!=null){
@@ -401,8 +410,13 @@ class BackgroundVoiceService : Service() {
                 mediaNearby=nearby,continuous=continuous,pausedPlayer=paused!=null,
                 stremioPicker=players?.target?.packageName=="com.stremio.twod",
                 youtubePicker=PlayerWindowRequest.youtube(players?.target),
+                onUtterance={if(players!=null&&canListen()&&session.mediaPreauthorized)
+                    players.beginTurn(MediaNavigation.voiceTarget())},
                 queuedTurn={id->
-                    if(continuous&&canListen()&&session.mediaPreauthorized)players?.queue(id,MediaNavigation.playbackTarget())
+                    if(continuous&&canListen()&&session.mediaPreauthorized&&players!=null){
+                        val current=MediaNavigation.voiceTarget()
+                        if(!PlayerWindowRequest.youtube(players.target)||players.target==current)players.queue(id,current)
+                    }
                 },
                 onTurn={id,end->
                     lastId=id;heardAt=end
@@ -483,7 +497,7 @@ class BackgroundVoiceService : Service() {
         PlayerWindowRequest.parse(text)?.let { command ->
             if(synthetic||!explicitMedia)return
             trace("local_window="+command.javaClass.simpleName)
-            session.runPlayerWindow(command) { permitted() && window.awake(SystemClock.elapsedRealtime()) &&
+            session.runPlayerWindow(command,utterance=text) { permitted() && window.awake(SystemClock.elapsedRealtime()) &&
                 !VisionCapture.capturing() && !session.mediaSettingsOpen }
             return
         }

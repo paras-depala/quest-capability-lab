@@ -1,7 +1,7 @@
 package dev.quest.assistant
 
 /** A one-based choice in a visible YouTube list. This never launches an app
- * or supplies a search term. Unqualified turns need an already bound player. */
+ * or supplies a search term. Resolve a specific YouTube window before acting. */
 internal sealed interface YouTubeBrowse : YouTubeListRequest {
     enum class Surface { VISIBLE, HOME, RESULTS }
     val surface: Surface
@@ -43,34 +43,48 @@ internal sealed interface YouTubeBrowse : YouTubeListRequest {
         private val appFirst = Regex("(?:(?:on|in) )?(?:the )?$yt(?: app)?[,:]? (.+)")
         private val appLast = Regex("(.+?) (?:on|in|from) (?:the )?$yt(?: app)?")
         private val scrollApp = Regex("scroll (?:the )?$yt(?: app)? (up|down)")
-        private val resultName = Regex("""\b$yt(?:'s)? search result\b""")
-        private val select = Regex("""(?:(play|select|choose|pick|open|watch|switch to|change to|put on|show me) )?(?:the )?(?:(video|search result|result) )?(number |no\.? |# ?)?([a-z0-9]+)(?: (?:visible )?(video|search result|result|one))?(?: instead)?""")
+        private const val video = "(?:video|links?)"
+        private val namedItem = Regex("""\b$yt(?:'s)? ($video|search result)\b""")
+        private val mediaNoun = Regex("""\b$video\b""")
+        private val select = Regex("""(?:(play|select|choose|pick|open|watch|switch to|change to|put on|show me) )?(?:the )?(?:($video|search result|result) )?(number |no\.? |# ?)?([a-z0-9]+)(?: (?:visible )?($video|search result|result|one))?(?: instead)?""")
 
-        fun parse(text: String, focused: Boolean = false): YouTubeBrowse? {
+        private enum class Scope { EXPLICIT_APP, STANDALONE, FOCUSED }
+
+        fun parse(text: String, focused: Boolean = false): YouTubeBrowse? =
+            read(text, if (focused) Scope.FOCUSED else Scope.EXPLICIT_APP)
+
+        /** Reserve a media-specific request locally even when focus is unknown.
+         * Ambiguous choices and generic scrolls still need a bound player. */
+        fun standalone(text: String): YouTubeBrowse? = read(text, Scope.STANDALONE)
+
+        private fun read(text: String, scope: Scope): YouTubeBrowse? {
             if (text.length !in 5..160 || text.any(Char::isISOControl)) return null
             val request = PlayerWindowRequest.normalize(text)
+            val allowPage = scope != Scope.EXPLICIT_APP
             leading.matchEntire(request)?.destructured?.let { (place, action) ->
-                return scoped(place, PlayerWindowRequest.normalize(action), focused)
+                return scoped(place, PlayerWindowRequest.normalize(action), allowPage)
             }
             trailing.matchEntire(request)?.destructured?.let { (action, place) ->
-                return scoped(place, action, focused)
+                return scoped(place, action, allowPage)
             }
             scrollPage.matchEntire(request)?.destructured?.let { (place, direction) ->
-                return scoped(place, "scroll $direction", focused)
+                return scoped(place, "scroll $direction", allowPage)
             }
             scrollDirection.matchEntire(request)?.destructured?.let { (direction, place) ->
-                return scoped(place, "scroll $direction", focused)
+                return scoped(place, "scroll $direction", allowPage)
             }
-            if (resultName.containsMatchIn(request))
-                return action(request.replaceFirst(resultName, "search result"), Surface.RESULTS)
+            if (namedItem.containsMatchIn(request))
+                return action(request.replaceFirst(namedItem, "$1"), Surface.VISIBLE)
             appFirst.matchEntire(request)?.let { return action(it.groupValues[1], Surface.VISIBLE) }
             appLast.matchEntire(request)?.let { return action(it.groupValues[1], Surface.VISIBLE) }
             scrollApp.matchEntire(request)?.let { return Scroll(it.groupValues[1] == "down") }
-            return if (focused) action(request, Surface.VISIBLE) else null
+            if (scope == Scope.FOCUSED || scope == Scope.STANDALONE && mediaNoun.containsMatchIn(request))
+                return action(request, Surface.VISIBLE)
+            return null
         }
 
-        private fun scoped(place: String, words: String, focused: Boolean): YouTubeBrowse? {
-            if (!focused && !youtube.containsMatchIn(place)) return null
+        private fun scoped(place: String, words: String, allowPage: Boolean): YouTubeBrowse? {
+            if (!allowPage && !youtube.containsMatchIn(place)) return null
             return action(words, if ("results" in place) Surface.RESULTS else Surface.HOME)
         }
 

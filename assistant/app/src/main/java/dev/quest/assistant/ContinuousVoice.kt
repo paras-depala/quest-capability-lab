@@ -49,6 +49,11 @@ internal object ContinuousVoice {
             private set
         private val queued=linkedMapOf<Long,PlaybackTarget?>()
         private var missing=false
+        // The headset can keep the same microphone open while the wearer
+        // brings up YouTube with the icon. Bind at the start of this utterance.
+        fun beginTurn(current:PlaybackTarget?){
+            if(PlayerWindowRequest.youtube(target)||PlayerWindowRequest.youtube(current))target=current
+        }
         fun queue(id:Long,player:PlaybackTarget?){
             if(queued.size>=3)queued.remove(queued.keys.first())
             queued[id]=player
@@ -60,7 +65,8 @@ internal object ContinuousVoice {
         fun stale(value:QuietTranscript?,current:PlaybackTarget?,answer:(String)->Boolean={false}):Boolean {
             if(value==null||(!missing&&target==current)||AbortWords.recognized(value)!=null)return false
             val text=clean(value.text)
-            if(PlayerWindowRequest.parse(text)!=null||PlayerWindowRequest.focused(text,current)!=null||
+            if(PlayerWindowRequest.parse(text)!=null||YouTubeBrowse.standalone(text)!=null||
+                PlayerWindowRequest.focused(text,current)!=null||
                 PlayerWindowRequest.focused(text,target)!=null||value.recoveredTrack!=null||resumeWords(value)||answer(text))return true
             // Include model-assisted follow-ups, but leave independent requests
             // such as an explicit YouTube search, Status or a new chat alone.

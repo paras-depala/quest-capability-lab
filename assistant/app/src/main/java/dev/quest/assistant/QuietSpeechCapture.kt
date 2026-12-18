@@ -44,6 +44,7 @@ internal class QuietSpeechCapture(private val context:Context,
     private val backgroundCommands:Boolean=false,
     private val mediaNearby:Boolean=false,private val continuous:Boolean=false,private val pausedPlayer:Boolean=false,
     private val stremioPicker:Boolean=false,private val youtubePicker:Boolean=false,
+    private val onUtterance:(()->Unit)?=null,
     private val queuedTurn:((Long)->Unit)?=null,
     private val onTurn:((Long,Long)->Unit)?=null,private val onDecode:((Boolean)->Unit)?=null,private val onSpeech:((Boolean)->Unit)?=null,
     private val practiceInput:Boolean?=null,
@@ -370,6 +371,7 @@ internal class QuietSpeechCapture(private val context:Context,
                     when(endpoint.accept(voiced)){
                         QuietEndpoint.Event.WAIT->Unit
                         QuietEndpoint.Event.START->{
+                            onUtterance?.let{start->ui.post{if(!cancelled.get())start()}}
                             postStage(when{interruptOnly->"Hearing possible interruption…";approval->"Hearing your decision…";else->"Hearing speech…"})
                             used=0
                             voicedFrames=3
