@@ -5,7 +5,8 @@ import java.util.Locale
 internal data class UiSpeech(val verb:String,val target:String="",val value:String="")
 internal object VoiceUiWords{
     private val acceptanceCommand=Regex("(?:(?:hey )?(?:quest )?assistant )?(?:(?:please )?(?:open|show) (?:the )?)?acceptance checks")
-    fun key(s:String)=s.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+")," ").trim()
+    private val separators=Regex("[^\\p{L}\\p{N}]+")
+    fun key(s:String)=s.lowercase(Locale.ROOT).replace(separators," ").trim()
     fun opensAcceptanceChecks(s:String)=acceptanceCommand.matches(key(s))
     fun parse(s:String):UiSpeech?{
         val raw=s.trim().trimEnd('.','!','?').trim()
@@ -59,8 +60,6 @@ internal object VoiceUiWords{
             "show permissions" to UiSpeech("click","Permissions"),
             "open account" to UiSpeech("click","Account"),
             "run automatic checks" to UiSpeech("click","Run automatic checks"),
-            "open shizuku connection" to UiSpeech("click","Shizuku connection"),
-            "shizuku connection" to UiSpeech("click","Shizuku connection"),
             "new chat" to UiSpeech("click","New chat"),
             "start a new chat" to UiSpeech("click","New chat"),
             "switch to work avatar" to UiSpeech("click","Work avatar"),

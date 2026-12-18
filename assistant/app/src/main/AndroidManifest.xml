@@ -21,7 +21,6 @@
     <uses-permission android:name="com.oculus.permission.RENDER_MODEL"/>
     <uses-feature android:name="com.oculus.feature.RENDER_MODEL" android:required="false"/>
     <queries>
-        <package android:name="moe.shizuku.privileged.api"/>
         <!-- Verify the system owners of the Horizon control bar and active task bar. -->
         <package android:name="com.oculus.vrshell"/>
         <package android:name="com.oculus.systemux"/>
@@ -44,7 +43,6 @@
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="com.oculus.intent.category.2D"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="com.oculus.intent.category.VR"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent>
-        <intent><action android:name="android.speech.RecognitionService"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
         <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent>
     </queries>
@@ -54,9 +52,6 @@
         <meta-data android:name="com.oculus.vr.focusaware" android:value="true"/>
         <meta-data android:name="com.oculus.ossplash.background" android:value="passthrough-contextual"/>
         <uses-native-library android:name="libossdk.oculus.so" android:required="true"/>
-        <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku"
-            android:multiprocess="false" android:enabled="true" android:exported="true"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
         <service android:name=".MediaNavigationService" android:exported="true"
             android:label="@string/media_accessibility_label" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>

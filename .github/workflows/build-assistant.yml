@@ -54,8 +54,11 @@ jobs:
           "$llvm/aarch64-linux-android34-clang++" -shared -Wl,--no-undefined -static-libstdc++ /tmp/quest-spake2.o /tmp/quest-sha512.o /tmp/quest-spake2-jni.o -o /tmp/libspake2-preflight.so
           "$llvm/llvm-nm" -D --defined-only /tmp/libspake2-preflight.so > /tmp/quest-spake2-symbols.txt
           grep -w JNI_OnLoad /tmp/quest-spake2-symbols.txt
-      - name: Compile, test, lint and package
-        run: gradle -p assistant --no-daemon --build-cache :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
+      - name: Test, lint and package the diagnostic and daily builds
+        run: >-
+          gradle -p assistant --no-daemon --build-cache --continue --stacktrace
+          :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -66,15 +69,25 @@ jobs:
             assistant/app/build/reports/lint-results-debug.*
             assistant/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
-      - name: Apply persistent APK signing identity if configured
+      - name: Upload daily build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-assistant-daily-build-reports
+          retention-days: 7
+          path: |
+            assistant/app/build/reports/lint-results-release.*
+            assistant/app/build/reports/tests/testReleaseUnitTest/
+          if-no-files-found: ignore
+      - name: Sign both APKs with the persistent identity
         env:
           QUEST_SIGNING_CONFIG: ${{ secrets.QUEST_SIGNING_CONFIG }}
         shell: bash
         run: |
           set -euo pipefail
           if [ -z "$QUEST_SIGNING_CONFIG" ]; then
-            echo "::warning::No persistent signing identity configured; debug APK may require uninstall."
-            exit 0
+            echo "::error::Signing is unavailable. No APKs will be published."
+            exit 1
           fi
           umask 077
           keydir="$(mktemp -d)"
@@ -94,14 +107,29 @@ jobs:
           PY
           export QUEST_KEY_PASSWORD="$(cat "$keydir/password")"
           unset QUEST_SIGNING_CONFIG
-          apk=assistant/app/build/outputs/apk/debug/app-debug.apk
-          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" sign --ks "$keydir/signing.p12" --ks-type PKCS12 --ks-key-alias quest-assistant --ks-pass env:QUEST_KEY_PASSWORD --key-pass env:QUEST_KEY_PASSWORD --out "$keydir/signed.apk" "$apk"
-          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$keydir/signed.apk"
-          mv "$keydir/signed.apk" "$apk"
+          apk_dir=assistant/app/build/outputs/apk
+          sign_apk() {
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+              --ks "$keydir/signing.p12" --ks-type PKCS12 --ks-key-alias quest-assistant \
+              --ks-pass env:QUEST_KEY_PASSWORD --key-pass env:QUEST_KEY_PASSWORD \
+              --out "$keydir/signed.apk" "$1"
+            mv "$keydir/signed.apk" "$2"
+          }
+          sign_apk "$apk_dir/debug/app-debug.apk" "$apk_dir/debug/app-debug.apk"
+          sign_apk "$apk_dir/release/app-release-unsigned.apk" "$apk_dir/release/app-release.apk"
+      - name: Verify signatures, package contents and debug isolation
+        run: python3 assistant/scripts/verify-assistant-apks.py "$ANDROID_HOME/build-tools/35.0.0"
       - name: Upload Quest Assistant APK
         uses: actions/upload-artifact@v4
         with:
           name: quest-assistant-apk
           retention-days: 30
           path: assistant/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Upload Quest Assistant daily APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-assistant-daily-apk
+          retention-days: 30
+          path: assistant/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

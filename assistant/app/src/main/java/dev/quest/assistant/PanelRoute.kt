@@ -18,7 +18,7 @@ internal enum class PanelRoute(val label: String, vararg val aliases: String) {
     PREVIEW("Hear Rosie"),
     DETAILS("Session details"),
     MEDIA("Media setup", "Media", "Media navigation"),
-    DEVICE("Device control", "Shizuku", "Shizuku connection", "Shell app control", "Wireless ADB"),
+    DEVICE("Device control", "Shell app control", "Wireless ADB"),
     BRIDGE("Quest bridge"),
     CHECKS("Acceptance checks", "Checks"),
     // These require a deliberate UI command such as “Assistant click Save reply”.

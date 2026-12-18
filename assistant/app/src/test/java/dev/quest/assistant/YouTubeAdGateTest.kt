@@ -71,4 +71,53 @@ class YouTubeAdGateTest {
         assertFalse(gate.canAttempt(5,true,second))
         assertFalse(gate.canAttempt(5,true,first))
     }
+
+    @Test fun disablingAutoSkipLeavesTheManualActionAndTheOneClickGuardIntact(){
+        val gate=YouTubeAdGate()
+        gate.session(3)
+        assertFalse(gate.canMonitor(100,enabled=false))
+        assertFalse(gate.canAttempt(8,selection=true,automatic=false))
+        assertFalse(gate.canAttempt(8,automatic=false))
+        assertTrue(gate.canAttempt(8,explicit=true,automatic=false))
+        gate.attempt(8)
+        assertFalse(gate.canAttempt(8,explicit=true,automatic=false))
+        assertFalse(gate.canAttempt(8,automatic=true))
+    }
+
+    @Test fun discoveryCannotRenewAnExpiredWatchByRediscoveringTheSamePlayer(){
+        val gate=YouTubeAdGate()
+        gate.session(4)
+        gate.watching(300L)
+        gate.watching(900L)
+        val end=300L+4*60*60_000L
+        assertTrue(gate.canMonitor(end-1,true))
+        assertFalse(gate.canMonitor(end,true))
+        gate.session(4)
+        assertFalse(gate.canMonitor(end,true))
+        gate.resume()
+        assertTrue(gate.canMonitor(end,true))
+        gate.stop()
+        assertFalse(gate.canMonitor(end,true))
+        gate.session(5)
+        assertTrue(gate.canMonitor(end,true))
+    }
+
+    @Test fun skipChecksStayFastDuringAdsButStopAfterSustainedSilence(){
+        val cadence=YouTubeAdCadence()
+        assertEquals(1800L,cadence.next(0,true,false){true})
+        assertEquals(650L,cadence.next(1800,true,true){error("No audio query during ad")})
+        assertEquals(1800L,cadence.next(2450,true,false){false})
+        assertEquals(1800L,cadence.next(4250,true,false){false})
+        assertEquals(1800L,cadence.next(6050,true,false){true})
+        assertEquals(1800L,cadence.next(7850,true,false){false})
+        assertNull(cadence.next(11450,true,false){false})
+    }
+
+    @Test fun transientUnknownPlayerGetsTheOriginalBoundedGracePeriod(){
+        val cadence=YouTubeAdCadence()
+        assertEquals(650L,cadence.next(0,false,false){true})
+        assertEquals(1800L,cadence.next(11000,true,false){true})
+        assertEquals(650L,cadence.next(14000,false,false){true})
+        assertNull(cadence.next(26000,false,false){true})
+    }
 }

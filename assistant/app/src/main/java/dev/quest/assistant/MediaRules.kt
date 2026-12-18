@@ -52,7 +52,8 @@ internal object MediaRules{
     private val search=Regex("""^(?:please\s+)?search\s+($APP_NAME)\s+for\s+(.+?)[.!?]?$""",RegexOption.IGNORE_CASE)
     private val assistantPrefix=Regex("""^(?:hey\s+)?(?:quest\s+)?assistant[, :]?\s+""",RegexOption.IGNORE_CASE)
     private val topic=Regex("""^(?:a\s+)?(?:video|film|movie)\s+about\s+(?:the\s+)?(.+)$""",RegexOption.IGNORE_CASE)
-    fun normalized(s:String)=s.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+""")," ").trim()
+    private val separators=Regex("""[^\p{L}\p{N}]+""")
+    fun normalized(s:String)=s.lowercase(Locale.ROOT).replace(separators," ").trim()
     fun parse(text:String):MediaRequest?{
         val cleaned=text.trim().replace(assistantPrefix,"")
         if(StremioEpisodeRules.nextCommand(cleaned))
@@ -121,7 +122,7 @@ internal object MediaRules{
     fun stremioSearchButtonId(id:String):Boolean{
         val name=id.substringAfterLast('/')
         if(name==id)return false
-        return normalized(name.replace(Regex("([a-z])([A-Z])"),"$1 $2")) in
+        return normalized(name.replace(camelCase,"$1 $2")) in
             setOf("search", "search button", "search icon", "action search", "menu search", "open search")
     }
     fun searchField(label:String,id:String)=normalized(label).split(' ').contains("search")||
@@ -144,18 +145,20 @@ internal object MediaRules{
         else -> null
     }
     fun playerEvidence(label:String,id:String):Boolean{
-        val words=normalized(id.replace(Regex("([a-z])([A-Z])"),"$1 $2")).split(' ')
+        val words=normalized(id.replace(camelCase,"$1 $2")).split(' ')
         return words.any{it in setOf("player","playback","seekbar","timebar","exo")}||
             normalized(label) in setOf("playback position","seek","seek bar","video progress","closed captions","subtitles")
     }
-    fun suggestion(id:String)=Regex("""\b(?:suggestion|suggestions|autocomplete|history|recent|query suggestion)\b""").containsMatchIn(normalized(id))
+    private val suggestionIds=Regex("""\b(?:suggestion|suggestions|autocomplete|history|recent|query suggestion)\b""")
+    fun suggestion(id:String)=suggestionIds.containsMatchIn(normalized(id))
     fun matches(request:MediaRequest,label:String):Boolean {
         if(unsafe(label))return false
         val q=normalized(request.query);val candidate=normalized(label)
         if(q.isBlank()||candidate.isBlank())return false
         return candidate==q||(request.topic&&(" "+candidate+" ").contains(" "+q+" "))
     }
+    private val timecode=Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""")
     fun videoEvidence(label:String,id:String):Boolean=
-        Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""").containsMatchIn(label)||
+        timecode.containsMatchIn(label)||
         normalized(id).split(' ').any{it in setOf("video","videos","thumbnail","result","watch")}
 }

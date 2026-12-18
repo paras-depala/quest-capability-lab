@@ -36,6 +36,10 @@ class RoomActivity : AppSystemActivity() {
     internal companion object {
         private var resumedRoom=java.lang.ref.WeakReference<RoomActivity>(null)
 
+        // A background probe can run while the focused Room owns the mic.
+        // Apply the same narrow mixer exemption as that Room, never globally.
+        fun focusedMixerOnly() = resumedRoom.get()?.sceneMixerOnly() == true
+
         // Spatial SDK panels live on a separate display. Read the attached
         // control tree's own ID, since accessibility can rebind mid-session.
         fun livePanel():YouTubeWindowAccess.RoomPanel? {
@@ -59,6 +63,7 @@ class RoomActivity : AppSystemActivity() {
     internal lateinit var voice:RoomVoice
         private set
     private var listenButton:Button?=null
+    private var repliesButton:Button?=null
     private var controls:android.view.View?=null
     private var statusView:TextView?=null
     private var roomPanel:Entity?=null
@@ -134,7 +139,7 @@ class RoomActivity : AppSystemActivity() {
     override fun onDestroy(){active=false;detach();if(::voice.isInitialized)voice.destroy();super.onDestroy()}
     override fun onSpatialShutdown(){
         sceneReady=false;xrFocus=false;roomLoaded=false;detach()
-        conversation=null;controls=null;statusView=null;listenButton=null
+        conversation=null;controls=null;statusView=null;listenButton=null;repliesButton=null
         super.onSpatialShutdown()
     }
     internal fun ready()=sceneReady&&active
@@ -162,14 +167,19 @@ class RoomActivity : AppSystemActivity() {
         runOnUiThread{
             if(!session.roomAllowed&&roomLoaded){roomLoaded=false;movementRoom=null;runCatching{mruk.clearRooms()};roomDescription="Room access disabled"}
             conversation?.render(voice.feedback())
-            statusView?.text="Selected: "+session.mode+"\nMotion: "+session.movement+
+            repliesButton?.apply {
+                val label="Replies · "+session.speechMode.label
+                if(text!=label)text=label
+            }
+            val status="Selected: "+session.mode+"\nMotion: "+session.movement+
                 (if(session.movement!="Stationary"&&(!roomLoaded||!session.roomAllowed))" (waiting for room permission/data)" else "")+
                 "\n"+roomDescription+"\n"+(if(session.account?.enabled==true)"ChatGPT account connected" else "Open assistant to connect ChatGPT")
+            if(statusView?.text!=status)statusView?.text=status
         }
     }
     private fun requestRoom(){
         if(requestedLoad)return
-        if(!session.roomAllowed){roomDescription="Enable room access in assistant session permissions first.";updateStatus();return}
+        if(!session.roomAllowed){roomDescription="Enable room access in Permissions first.";updateStatus();return}
         if(checkSelfPermission(scenePermission)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(scenePermission),31)
         else loadRealRoom()
@@ -216,6 +226,8 @@ class RoomActivity : AppSystemActivity() {
         if(!inputReady()||!roomLoaded||!session.roomAllowed||checkSelfPermission(scenePermission)!=PackageManager.PERMISSION_GRANTED)return false
         return runCatching {val now=mruk.getCurrentRoom()?.anchor?.uuid?.toString();now!=null&&now==movementRoom}.getOrDefault(false)
     }
+    private val widthSamples=floatArrayOf(-.20f,0f,.20f)
+    private val heightSamples=floatArrayOf(-.26f,0f,.29f)
     internal fun clearStep(from:Vector3,next:Vector3,direction:Vector3):Boolean {
         if(!movementReady())return false
         return runCatching{
@@ -225,7 +237,7 @@ class RoomActivity : AppSystemActivity() {
                 ?:return@runCatching false
             if(floor.hitNormal.y<.65f||kotlin.math.abs(floor.hitPosition.y)>.25f)return@runCatching false
             val side=Vector3(-direction.z,0f,direction.x)
-            for(width in listOf(-.20f,0f,.20f))for(height in listOf(-.26f,0f,.29f)){
+            for(width in widthSamples)for(height in heightSamples){
                 val origin=from+side*width+Vector3(0f,height,0f)
                 if(mruk.raycastRoom(room.anchor.uuid,origin,direction,.28f,SurfaceType.PLANE_VOLUME)!=null)return@runCatching false
             }
@@ -234,8 +246,8 @@ class RoomActivity : AppSystemActivity() {
     }
     private fun refreshListeningButton(){
         if(!::voice.isInitialized)return
-        listenButton?.text=if(voice.canStop)"Stop listening" else "Start listening"
-        listenButton?.contentDescription=listenButton?.text
+        val label=if(voice.canStop)"Stop listening" else "Start listening"
+        if(listenButton?.text!=label)listenButton?.text=label
     }
     internal fun draftRevision()=conversation?.revision ?: 0L
     private fun roomVoice(c:UiSpeech,modal:Boolean):Boolean{
@@ -273,13 +285,14 @@ class RoomActivity : AppSystemActivity() {
             "read"->{voice.repeat();return true}
             "local status"->{
                 session.reportLocalReply(if(session.nativeToolsAllowed)QuestStatus.read(this,QuestCommand.Info.BATTERY)
-                    else "Device tools are off in Custom access.")
+                    else "Device tools are off in Permissions.")
                 return true
             }
             "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let{voice.launch(MediaLaunch(it,c.value=="2d"))};return true}
             "playback help"->{session.reportLocalReply("Focus a supported player with background listening enabled.");return true}
         }
         if(c.verb=="click")when(VoiceUiWords.key(c.target)){
+            "replies","reply mode"->{session.setSpeechMode(session.speechMode.next());return true}
             "bring avatars into view"->{avatars.reposition=true;return true}
             "stop avatar movement"->{session.setMotion("Stationary");return true}
             "chat","chat avatar"->{choose("Chat");return true}
@@ -342,6 +355,10 @@ class RoomActivity : AppSystemActivity() {
                 root.findViewById<Button>(R.id.recenter).setOnClickListener{avatars.reposition=true}
                 root.findViewById<Button>(R.id.load_scene).setOnClickListener{requestRoom()}
                 root.findViewById<Button>(R.id.capture_scene).setOnClickListener{captureScene()}
+                repliesButton=root.findViewById<Button>(R.id.room_replies).apply {
+                    setOnClickListener{session.setSpeechMode(session.speechMode.next())}
+                }
+                root.findViewById<Button>(R.id.room_permissions).setOnClickListener{openOverlay(PanelRoute.PERMISSIONS)}
                 root.findViewById<Button>(R.id.room_menu).setOnClickListener{openOverlay(PanelRoute.MENU)}
                 root.findViewById<Button>(R.id.overlay).setOnClickListener{openOverlay()}
                 root.findViewById<Button>(R.id.stop_motion).setOnClickListener{session.setMotion("Stationary")}
@@ -354,12 +371,21 @@ class RoomActivity : AppSystemActivity() {
     )
     private class AvatarSystem(private val activity:RoomActivity) : SystemBase() {
         private data class Part(val entity:Entity,val offset:Vector3,val arm:Boolean,val interact:Boolean,var listener:Boolean=false)
-        private data class Robot(val name:String,val parts:List<Part>,var center:Vector3,var rotation:Quaternion,var origin:Vector3=Vector3(0f),var patrol:Int=0)
+        private class Robot(val name:String,val parts:List<Part>,var center:Vector3,var rotation:Quaternion){
+            val torso=parts.first().entity
+            val arm=parts.single{it.arm}
+            var origin=Vector3(0f)
+            var patrol=0
+            var waving=false
+            var shown=false
+        }
         private val robots=mutableListOf<Robot>()
         @Volatile var reposition=true
         private val bound=java.util.concurrent.atomic.AtomicInteger()
-        private var lastTick=0L
-        private var start=SystemClock.elapsedRealtime()
+        private val clock=RoomAnimationClock()
+        private val start=SystemClock.elapsedRealtime()
+        private val patrolOffsets=listOf(Vector3(.30f,0f,0f),Vector3(.30f,0f,.30f),Vector3(0f,0f,.30f),Vector3(0f))
+        private var listenersPending=true
 
         private fun part(offset:Vector3,size:Vector3,color:Color4,arm:Boolean=false,interactive:Boolean=true,sphere:Boolean=false):Part {
             val mat=Material().apply{baseColor=color;unlit=true}
@@ -381,7 +407,14 @@ class RoomActivity : AppSystemActivity() {
                 part(Vector3(-.065f,-.25f,0f),Vector3(.085f,.19f,.09f),dark),
                 part(Vector3(.065f,-.25f,0f),Vector3(.085f,.19f,.09f),dark)
             )
-            return Robot(name,parts,Vector3(0f),Quaternion.lookRotation(Vector3(0f,0f,1f)))
+            // All offsets are relative to the torso. The scene graph propagates
+            // its pose, including idle motion, to each mesh and its hit target.
+            val robot=Robot(name,parts,Vector3(0f),Quaternion.lookRotation(Vector3(0f,0f,1f)))
+            for(child in parts.drop(1)){
+                child.entity.setComponent(TransformParent(robot.torso))
+                child.entity.setComponent(Transform(Pose(child.offset,Pose().q)))
+            }
+            return robot
         }
 
         // Experimental short-step motion, never a promise of collision-free navigation.
@@ -398,8 +431,7 @@ class RoomActivity : AppSystemActivity() {
                     val p=head.t+forward*1.65f+right*(if(i==0)-.39f else .39f)
                     Vector3(p.x,r.center.y,p.z)
                 }else {
-                    val offsets=listOf(Vector3(.30f,0f,0f),Vector3(.30f,0f,.30f),Vector3(0f,0f,.30f),Vector3(0f))
-                    r.origin+offsets[r.patrol%offsets.size]
+                    r.origin+patrolOffsets[r.patrol%patrolOffsets.size]
                 }
                 val dx=target.x-r.center.x;val dz=target.z-r.center.z
                 val distance=kotlin.math.sqrt(dx*dx+dz*dz)
@@ -423,51 +455,75 @@ class RoomActivity : AppSystemActivity() {
         override fun execute() {
             if(!activity.ready())return
             val now=SystemClock.elapsedRealtime()
-            val head=activity.systemManager.tryFindSystem<PlayerBodyAttachmentSystem>()?.tryGetLocalPlayerAvatarBody()?.head?.tryGetComponent<Transform>()?.transform ?: return
-            if(head==Pose())return
+            val focused=activity.inputReady()
+            val place=reposition
+            if(!clock.update(now,focused,place))return
+            // In stationary mode the pose only matters on placement/recenter.
+            if(place||focused&&AssistantSession.movement!="Stationary"){
+                val head=activity.systemManager.tryFindSystem<PlayerBodyAttachmentSystem>()
+                    ?.tryGetLocalPlayerAvatarBody()?.head?.tryGetComponent<Transform>()?.transform ?: return
+                if(head==Pose())return
+                if(place&&!placeRobots(head))return
+                if(focused&&AssistantSession.movement!="Stationary")moveRobots(head)
+            }
+            val reaction=AssistantSession.reaction
+            robots.forEachIndexed { i,r ->
+                val bob=if(focused).012f*sin((now-start)/450.0+i).toFloat() else 0f
+                val elapsed=activity.selection.reactionAt(r.name)?.let{now-it}?:-1L
+                val reacting=focused&&elapsed in 0L..899L
+                val pulse=if(reacting&&reaction=="Pulse") .035f*sin(elapsed/75.0).toFloat() else 0f
+                r.torso.setComponent(Transform(Pose(r.center+Vector3(0f,bob+pulse,0f),r.rotation)))
+                val wave=reacting&&reaction=="Wave"
+                if(wave!=r.waving){
+                    val arm=r.arm
+                    val offset=if(wave)arm.offset+Vector3(0f,.14f,0f) else arm.offset
+                    arm.entity.setComponent(Transform(Pose(offset,Pose().q)))
+                    r.waving=wave
+                }
+                if(!r.shown){
+                    for(part in r.parts)part.entity.setComponent(Visible(true))
+                    r.shown=true
+                }
+            }
+            if(listenersPending)bindListeners()
+        }
+
+        private fun placeRobots(head:Pose):Boolean {
             if(robots.isEmpty()) {
                 robots.add(make("Chat",Color4(.08f,.58f,.95f,1f)))
                 robots.add(make("Work",Color4(.98f,.45f,.09f,1f)))
             }
-            if(reposition) {
-                var forward=head.q*Vector3(0f,0f,1f); forward.y=0f
-                if(forward.x*forward.x+forward.z*forward.z<.01f)return
-                forward=forward.normalize()
-                val rotation=Quaternion.lookRotation(forward)
-                val right=rotation*Vector3(1f,0f,0f)
-                robots.forEachIndexed { i,r ->
-                    val p=head.t+forward*1.65f+right*(if(i==0)-.39f else .39f)
-                    r.center=Vector3(p.x,maxOf(.40f,head.t.y-.35f),p.z); r.origin=r.center; r.rotation=rotation; r.patrol=0
-                }
-                val p=head.t+forward*1.25f+right*.88f
-                activity.positionPanel(Pose(Vector3(p.x,maxOf(.50f,head.t.y-.13f),p.z),rotation))
-                reposition=false
-                activity.resetMovementRoom()
-            }
-            if(now-lastTick<35)return
-            lastTick=now
-            if(AssistantSession.movement!="Stationary")moveRobots(head)
+            var forward=head.q*Vector3(0f,0f,1f); forward.y=0f
+            if(forward.x*forward.x+forward.z*forward.z<.01f)return false
+            forward=forward.normalize()
+            val rotation=Quaternion.lookRotation(forward)
+            val right=rotation*Vector3(1f,0f,0f)
             robots.forEachIndexed { i,r ->
-                val bob=.012f*sin((now-start)/450.0+i).toFloat()
-                val elapsed=activity.selection.reactionAt(r.name)?.let{now-it}?:-1L
-                val reaction=elapsed in 0L..899L&&AssistantSession.reaction!="None"
-                for(p in r.parts) {
-                    val pulse=if(reaction&&AssistantSession.reaction=="Pulse") .035f*sin(elapsed/75.0).toFloat() else 0f
-                    val off=Vector3(p.offset.x,p.offset.y+bob+pulse+(if(p.arm&&reaction&&AssistantSession.reaction=="Wave").14f else 0f),p.offset.z)
-                    p.entity.setComponent(Transform(Pose(r.center+r.rotation*off,r.rotation)))
-                    p.entity.setComponent(Visible(true))
-                    if(p.interact&&!p.listener) {
-                        val future=activity.systemManager.findSystem<SceneObjectSystem>().getSceneObject(p.entity)
-                        if(future!=null) {
-                            p.listener=true
-                            future.thenAccept { so ->
-                                so.addInputListener(object:InputListener {
-                                    override fun onClick(receiver:SceneObject,hitInfo:HitInfo,sourceOfInput:Entity) {
-                                        activity.choose(r.name)
-                                    }
-                                })
-                                if(bound.incrementAndGet()==12)android.util.Log.i("QuestRoom","avatar_listeners_ready")
-                            }
+                val p=head.t+forward*1.65f+right*(if(i==0)-.39f else .39f)
+                r.center=Vector3(p.x,maxOf(.40f,head.t.y-.35f),p.z); r.origin=r.center; r.rotation=rotation; r.patrol=0
+            }
+            val p=head.t+forward*1.25f+right*.88f
+            activity.positionPanel(Pose(Vector3(p.x,maxOf(.50f,head.t.y-.13f),p.z),rotation))
+            reposition=false
+            activity.resetMovementRoom()
+            return true
+        }
+
+        private fun bindListeners(){
+            listenersPending=false
+            for(r in robots)for(p in r.parts){
+                if(p.interact&&!p.listener) {
+                    val future=activity.systemManager.findSystem<SceneObjectSystem>().getSceneObject(p.entity)
+                    if(future==null)listenersPending=true
+                    else {
+                        p.listener=true
+                        future.thenAccept { so ->
+                            so.addInputListener(object:InputListener {
+                                override fun onClick(receiver:SceneObject,hitInfo:HitInfo,sourceOfInput:Entity) {
+                                    activity.choose(r.name)
+                                }
+                            })
+                            if(bound.incrementAndGet()==12)android.util.Log.i("QuestRoom","avatar_listeners_ready")
                         }
                     }
                 }

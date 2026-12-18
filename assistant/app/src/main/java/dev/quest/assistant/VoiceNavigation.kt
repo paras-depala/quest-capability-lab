@@ -70,34 +70,56 @@ internal class VoiceNavigation(private val activity:Activity,
     private val tick=object:Runnable{
         override fun run(){
             if(!resumed||destroyed)return
-            val root=localRoot()
-            val ctx=contextKey()
+            // Disabled voice, lost focus and expired sessions are event driven.
+            // Never rebuild the editor context or tear down an idle recorder in a loop.
+            if(!permitted()){
+                idle("Off")
+                return
+            }
             val interrupt=interruptOnly()
+            if(!interrupt&&timedOut()){
+                idle("Session ended — restart Voice Mode")
+                return
+            }
+            val root=localRoot()
+            if(owner!==this@VoiceNavigation||root==null||blocked()||!interactive()){
+                idle("Paused")
+                // A transient blocker (approval, vision) may clear without a focus event.
+                if(owner===this@VoiceNavigation&&root!=null)ui.postDelayed(this,200L)
+                return
+            }
+            val ctx=contextKey()
             val playing=playback()
-            val expired=timedOut()
-            val allowed=owner===this@VoiceNavigation&&permitted()&&(!expired||interrupt)&&root!=null&&!blocked()&&interactive()
-            if(allowed&&!interrupt&&!playing&&!AssistantSession.busy&&pendingPause?.invoke()==true){
+            if(!interrupt&&!playing&&!AssistantSession.busy&&pendingPause?.invoke()==true){
                 ui.postDelayed(this,100L)
                 return
             }
             val now=SystemClock.elapsedRealtime()
-            if(!allowed||root!==lastRoot||hasDialog())mediaWindow.clear()
-            val nearby=allowed&&!playing&&!hasDialog()&&(!interrupt||AssistantSession.resuming(now))&&
+            if(root!==lastRoot||hasDialog())mediaWindow.clear()
+            val nearby=!playing&&!hasDialog()&&(!interrupt||AssistantSession.resuming(now))&&
                 mediaWindow.nearby(now,mutedHere||AssistantSession.resuming(now)||mediaPlaying(),
                     {AssistantSession.pausedTarget(now)},{MediaNavigation.playbackTarget()})
-            if(!allowed||root!==lastRoot||ctx!=lastContext||interrupt!=lastInterrupt||playing!=lastPlayback||nearby!=lastNearby){
+            if(root!==lastRoot||ctx!=lastContext||interrupt!=lastInterrupt||playing!=lastPlayback||nearby!=lastNearby){
                 halt();lastRoot=root;lastContext=ctx;lastInterrupt=interrupt;lastPlayback=playing;lastNearby=nearby
             }
             if(mutedHere){
-                foregroundMute.check(now,MediaNavigation.playbackTarget(),allowed)
+                foregroundMute.check(now,MediaNavigation.playbackTarget(),true)
                 mutedHere=foregroundMute.active
             }
-            if(!permitted())status("Off")
-            else if(expired&&!interrupt)status("Session ended — restart Voice Mode")
-            else if(!allowed)status("Paused")
-            else if(allowed&&!unavailable&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(requireNotNull(root),nearby)
+            if(!unavailable&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(root,nearby)
             ui.postDelayed(this,200L)
         }
+    }
+    private fun idle(message:String){
+        if(recognizer!=null||pendingPause!=null||holding||mutedHere)halt()
+        mediaWindow.clear()
+        lastRoot=null
+        lastContext=""
+        status(message)
+    }
+    private fun refresh(){
+        ui.removeCallbacks(tick)
+        if(resumed&&!destroyed)ui.post(tick)
     }
     fun register(d:AlertDialog){dialogs.removeAll{!it.isShowing};if(d.isShowing){dialogs.remove(d);dialogs.add(d)};suspendAudio()}
     fun hasDialog()=dialogs.any{it.isShowing}
@@ -106,12 +128,16 @@ internal class VoiceNavigation(private val activity:Activity,
         resumed=true
         if(rootOverride==null)panel=this
         claim()
-        ui.removeCallbacks(tick)
-        ui.post(tick)
+        refresh()
     }
     fun focusChanged(){
         if(!resumed||destroyed)return
-        if(reservesMicrophoneHere())claim() else { halt();roomRefresh?.invoke() }
+        if(reservesMicrophoneHere())claim() else {
+            halt()
+            roomRefresh?.invoke()
+            BackgroundVoiceService.checkHandoff()
+        }
+        refresh()
     }
     fun claim(){
         if(!resumed||destroyed)return
@@ -128,15 +154,17 @@ internal class VoiceNavigation(private val activity:Activity,
         nextAt=0;failures=0;unavailable=false
         if(!resumed)return
         claim()
+        refresh()
         status("Starting local Voice Mode…")
     }
-    fun suspendAudio(){halt();nextAt=SystemClock.elapsedRealtime()+250L;status("Paused")}
+    fun suspendAudio(){halt();nextAt=SystemClock.elapsedRealtime()+250L;status("Paused");refresh()}
     private fun timedOut()=!BackgroundVoiceService.enabled()&&deadline!=0L&&SystemClock.elapsedRealtime()>=deadline
     fun needsRestart()=unavailable||timedOut()
     fun pause(){
         resumed=false;ui.removeCallbacks(tick);halt();mediaWindow.clear();status("Paused")
         if(owner===this)owner=null
         if(panel===this){panel=null;roomRefresh?.invoke()}
+        BackgroundVoiceService.checkHandoff()
     }
     fun destroy(){pause();destroyed=true;ui.removeCallbacksAndMessages(null);dialogs.clear()}
     private fun localRoot():View?{
@@ -344,6 +372,10 @@ internal class VoiceNavigation(private val activity:Activity,
     private fun dispatch(root:View,c:UiSpeech){
         if(localRoot()!==root)return
         val dialog=dialogs.lastOrNull()
+        if(c.verb=="reply mode"){
+            if(dialog==null)AssistantSession.setSpeechMode(SpeechMode.valueOf(c.target))
+            return
+        }
         if(custom(c,dialog!=null))return
         // A blocked or failed navigation must not retry through generic label
         // matching. A focused dialog still owns its own visible controls.

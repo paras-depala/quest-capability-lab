@@ -17,7 +17,7 @@ internal object RoutineControls {
     fun mediaAction(text: String) = PlayerWindowRequest.parse(text) != null || MediaLaunch.parse(text) != null
 
     fun retain(value: QuietTranscript?, media: Boolean) =
-        value != null && clear(value, media) && mediaAction(value.text)
+        value != null && clear(value, media) && (mediaAction(value.text) || SpeechMode.command(value.text)!=null)
 
     fun local(command: UiSpeech) = when (command.verb) {
         "up", "down", "top", "bottom", "read", "help", "calibrate", "open media" -> true
@@ -54,6 +54,7 @@ internal object VoiceTurnRouter {
         val weak=VoiceTurn.Ignored(if(value.noSpeech>(if(media).35f else .45f))
             "Too little speech detected. Try again closer to the microphone."
             else "I couldn't make out the command. Please repeat it.")
+        if(!modal)SpeechMode.command(text)?.let { return if(clear)VoiceTurn.Control(it) else weak }
         if(!modal&&PlayerWindowRequest.parse(text)!=null)
             return if(clear)VoiceTurn.Prompt(text) else weak
         // Exact app labels (e.g. "Headset controls") precede the broader

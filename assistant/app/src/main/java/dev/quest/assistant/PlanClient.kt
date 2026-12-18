@@ -420,19 +420,24 @@ internal class ProtectedStore(context:Context,private val alias:String,name:Stri
                 .setKeySize(256).build());generateKey()
         }
     }
-    @Synchronized fun read():JSONObject {
-        val saved=prefs.getString("value",null) ?: return JSONObject()
+    @Synchronized fun read():JSONObject = prefs.getString("value",null)?.let { decode(it) } ?: JSONObject()
+    @Synchronized fun decode(saved:String,binding:String?=null):JSONObject {
         val raw=Base64.decode(saved,Base64.NO_WRAP)
         require(raw.size>12+16){"Protected data invalid."}
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,raw.copyOfRange(0,12)))
+        if(binding!=null)cipher.updateAAD(binding.toByteArray(Charsets.UTF_8))
         return JSONObject(String(cipher.doFinal(raw.copyOfRange(12,raw.size)),Charsets.UTF_8))
     }
-    @Synchronized fun write(value:JSONObject) {
+    @Synchronized fun encode(value:JSONObject,binding:String?=null):String {
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE,key())
         require(cipher.iv.size==12)
+        if(binding!=null)cipher.updateAAD(binding.toByteArray(Charsets.UTF_8))
         val raw=cipher.iv+cipher.doFinal(value.toString().toByteArray(Charsets.UTF_8))
-        check(prefs.edit().putString("value",Base64.encodeToString(raw,Base64.NO_WRAP)).commit()){"Cannot save protected data."}
+        return Base64.encodeToString(raw,Base64.NO_WRAP)
+    }
+    @Synchronized fun write(value:JSONObject) {
+        check(prefs.edit().putString("value",encode(value)).commit()){"Cannot save protected data."}
     }
 }

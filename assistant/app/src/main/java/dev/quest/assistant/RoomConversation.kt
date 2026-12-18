@@ -136,7 +136,7 @@ internal class RoomConversation(
         previousBusy = session.busy
         send.isEnabled = !session.busy
         feedback.text = voice
-        val lines = session.messages().takeLast(6).joinToString("\n\n") {
+        val lines = session.messages(6).joinToString("\n\n") {
             val speaker = if (it.name == "Chat") "Rosie" else it.name
             "$speaker\n${it.content.take(8000)}"
         }.ifBlank { "Pick the blue Chat avatar or orange Work avatar to switch at any time." }

@@ -14,6 +14,20 @@ class ShellAppPolicyTest{
         assertFalse(ShellAppPolicy.allowedFlags(android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))
         assertFalse(ShellAppPolicy.allowedFlags(android.content.pm.ApplicationInfo.FLAG_PERSISTENT))
     }
+    @Test fun onlyAuthorizedForegroundRequestsExposeWirelessForceStop(){
+        fun forceStop(apps:Boolean, connected:Boolean, background:Boolean):String? {
+            val tools=DeviceTools.definitions(apps,connected,background=background)
+                .getJSONObject(0).getJSONArray("tools")
+            return (0 until tools.length()).map{tools.getJSONObject(it)}
+                .singleOrNull{it.getString("name")=="force_stop_app"}?.getString("description")
+        }
+        assertTrue(requireNotNull(forceStop(true,true,false)).contains("Wireless ADB"))
+        assertNull(forceStop(true,true,true))
+        assertNull(forceStop(true,false,false))
+        assertNull(forceStop(false,true,false))
+        assertFalse(ShellAppPolicy.allowedName("rikka.shizuku.manager"))
+    }
+
     @Test fun forceStopOnlyAdvertisedWithBothPermissions(){
         assertEquals(5,DeviceTools.definitions(false,true).getJSONObject(0).getJSONArray("tools").length())
         assertEquals(11,DeviceTools.definitions(true,false).getJSONObject(0).getJSONArray("tools").length())

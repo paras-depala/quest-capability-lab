@@ -154,8 +154,8 @@ class MediaNavigationService:AccessibilityService(){
     // Only the existing, authorized background voice session may enroll a
     // manually opened player. Explicit requests have their own short deadline.
     private val vr="com.google.android.apps.youtube.vr.oculus"
-    private class AdWatch(val window:Int,var title:String?,val epoch:Long,val thread:String,val grant:Long,val until:Long){
-        var unseenSince:Long?=null
+    private class AdWatch(val window:Int,var title:String?,val epoch:Long,val thread:String,val grant:Long){
+        val cadence=YouTubeAdCadence()
     }
     private var adWatch:AdWatch?=null
     private val adTick=Runnable{watchAd()}
@@ -168,20 +168,21 @@ class MediaNavigationService:AccessibilityService(){
     }
     private fun adControlsAllowed()=AssistantSession.mediaPreauthorized&&!AssistantSession.mediaSettingsOpen&&
         !VisionCapture.capturing()&&getSystemService(android.os.PowerManager::class.java).isInteractive
-    private fun allowedAds()=adControlsAllowed()&&BackgroundVoiceService.adSession()!=0L&&
+    private fun allowedAds()=AssistantSession.autoSkipAds&&adControlsAllowed()&&BackgroundVoiceService.adSession()!=0L&&
         AssistantSession.voiceModeActive&&AssistantSession.backgroundAllowed
     private fun watch(window:Int,title:String?,delay:Long){
         endAds()
+        adGate.watching(SystemClock.elapsedRealtime())
         adWatch=AdWatch(window,title,AssistantSession.nativePermissionEpoch,
-            AssistantSession.activeThreadId(),BackgroundVoiceService.adSession(),SystemClock.elapsedRealtime()+4*60*60_000L)
+            AssistantSession.activeThreadId(),BackgroundVoiceService.adSession())
         ui.postDelayed(adTick,delay)
     }
     internal fun mediaPulse(grant:Long,now:Long,audible:()->Boolean){
         adGate.session(grant)
         if(now<nextAdProbe||adWatch!=null||AssistantSession.busy||!canCloseMediaWindow()||
-            !adGate.monitoring||!allowedAds())return
+            !adGate.canMonitor(now,AssistantSession.autoSkipAds)||!allowedAds())return
         nextAdProbe=now+1800L
-        if(!runCatching(audible).getOrDefault(false))return
+        if(!runCatching{audible()&&!RoomActivity.focusedMixerOnly()}.getOrDefault(false))return
         // A background probe only reads a visible YouTube VR window while
         // media is playing. Never navigate, reveal controls or select a tile.
         runCatching{
@@ -189,7 +190,9 @@ class MediaNavigationService:AccessibilityService(){
             val root=youtubeRoot()?:return
             val screen=youtubeUi(collect(root,vr))
             if(!screen.adPlayer()||!allowedAds()||AssistantSession.busy)return
-            watch(root.windowId,screen.playerHeading().takeUnless{screen.playerAdVisible()},0L)
+            // Only a visible ad needs an immediate recheck of the control.
+            val ad=screen.playerAdVisible()
+            watch(root.windowId,screen.playerHeading().takeUnless{ad},if(ad)0L else 1800L)
         }
     }
     private fun armAds(t:Task,window:Int){
@@ -199,16 +202,16 @@ class MediaNavigationService:AccessibilityService(){
         watch(window,t.selectedTitle,1500L)
     }
     private fun live(w:AdWatch)=adWatch===w&&allowedAds()&&w.grant==BackgroundVoiceService.adSession()&&
-        adGate.monitoring&&SystemClock.elapsedRealtime()<w.until&&
+        adGate.canMonitor(SystemClock.elapsedRealtime(),AssistantSession.autoSkipAds)&&
         w.epoch==AssistantSession.nativePermissionEpoch&&w.thread==AssistantSession.activeThreadId()
     // null means no action, false a rejected click, true an accepted click.
     // Either dispatch consumes the opportunity for this ad.
-    private fun skip(nodes:List<Node>,title:String?,window:Int,explicit:Boolean=false,selection:Boolean=false,
-                     valid:()->Boolean):Boolean?{
+    private fun skip(nodes:List<Node>,screen:YouTubeUi,title:String?,window:Int,explicit:Boolean=false,
+                     selection:Boolean=false,valid:()->Boolean):Boolean?{
         if(!valid())return null
-        val screen=youtubeUi(nodes)
         val part=screen.adPart()
-        if(!adGate.canAttempt(window,explicit,part,selection))return null
+        fun permitted()=adGate.canAttempt(window,explicit,part,selection,AssistantSession.autoSkipAds)
+        if(!permitted())return null
         val expected=title?:screen.playerHeading()
         fun control(view:YouTubeUi)=view.skipControl(expected)?:title?.let{view.skipAd(it,true)}
         val choice=control(screen)?:return null
@@ -221,7 +224,7 @@ class MediaNavigationService:AccessibilityService(){
         val button=fresh[index].info
         if(nodes[choice].info!=button||button.windowId!=window||!eligible(button,vr)||
             !supports(button,AccessibilityNodeInfo.ACTION_CLICK))return null
-        if(youtubeRoot()?.windowId!=window||!valid()||!adGate.canAttempt(window,explicit,part,selection))return null
+        if(youtubeRoot()?.windowId!=window||!valid()||!permitted())return null
         adGate.attempt(window,part)
         val accepted=button.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         android.util.Log.i("QuestYouTube","skip_accepted="+accepted)
@@ -241,19 +244,18 @@ class MediaNavigationService:AccessibilityService(){
             if(w.title!=null&&heading!=null&&MediaRules.normalized(w.title.orEmpty())!=heading)return endAds()
             val now=SystemClock.elapsedRealtime()
             val identified=w.title?.let{screen.samePlayer(it,true)&&heading!=null}==true
-            if(!screen.adPlayer()&&!identified){
-                val start=w.unseenSince?:now.also{w.unseenSince=it}
-                if(now-start>=12_000L)return endAds()
-            }else{
-                w.unseenSince=null
-                if(screen.playerAdVisible()){
-                    skip(nodes,w.title,w.window){live(w)&&!AssistantSession.busy}
-                }else if(heading!=null){
-                    w.title=heading
-                    adGate.content(w.window)
-                }
+            val recognized=identified||screen.adPlayer()
+            val ad=screen.playerAdVisible()
+            val delay=w.cadence.next(now,recognized,ad){
+                ContinuousVoice.playing(this)&&!RoomActivity.focusedMixerOnly()
+            }?:return endAds()
+            if(recognized&&ad){
+                skip(nodes,screen,w.title,w.window){live(w)&&!AssistantSession.busy}
+            }else if(recognized&&heading!=null){
+                w.title=heading
+                adGate.content(w.window)
             }
-            ui.postDelayed(adTick,if(screen.playerAdVisible()||w.unseenSince!=null)650L else 1800L)
+            ui.postDelayed(adTick,delay)
         }catch(_:Exception){endAds()}
     }
     private fun advanceSkip(t:Task,run:ListRun,nodes:List<Node>,screen:YouTubeUi,now:Long){
@@ -280,7 +282,7 @@ class MediaNavigationService:AccessibilityService(){
             return
         }
         if(!adGate.canAttempt(window,true,screen.adPart()))return cancelTask("I already tried the Skip button on this ad.")
-        when(skip(nodes,null,window,true){task===t&&t.permitted()&&SystemClock.elapsedRealtime()<t.deadline}){
+        when(skip(nodes,screen,null,window,true){task===t&&t.permitted()&&SystemClock.elapsedRealtime()<t.deadline}){
             true->{run.skipped=true;t.stageAt=now;t.waitUntil=now+450L}
             false->cancelTask("YouTube declined the Skip button.")
             null->if(now-t.stageAt>=9500L)cancelTask("YouTube didn't offer an available Skip button.")
@@ -623,7 +625,7 @@ class MediaNavigationService:AccessibilityService(){
         endAds()
         val finish:(MediaOutcome)->Unit={result->
             // A sidebar scroll or dismissal doesn't select another video.
-            if(previous!=null&&result.evidence !in setOf(MediaEvidence.INTERRUPTED,MediaEvidence.STOPPED)&&
+            if(previous!=null&&allowedAds()&&result.evidence !in setOf(MediaEvidence.INTERRUPTED,MediaEvidence.STOPPED)&&
                 task==null&&allowed()&&voiceTarget()==target){
                 adWatch=previous
                 ui.postDelayed(adTick,2000L)
@@ -1828,8 +1830,9 @@ class MediaNavigationService:AccessibilityService(){
                     // The underlying title and Pause may belong to different content.
                     // Only the explicit Skip action can be used. Never interact with the ad itself.
                     val window=nodes.first().info.windowId
-                    if(t.target==vr&&t.adWindow==window&&t.selected&&t.selectedTitle.isNotBlank()&&t.actions<7){
-                        val result=skip(nodes,t.selectedTitle,window,selection=true){
+                    if(AssistantSession.autoSkipAds&&t.target==vr&&t.adWindow==window&&
+                        t.selected&&t.selectedTitle.isNotBlank()&&t.actions<7){
+                        val result=skip(nodes,youtube,t.selectedTitle,window,selection=true){
                             task===t&&t.permitted()&&adControlsAllowed()&&SystemClock.elapsedRealtime()<t.deadline
                         }
                         if(result!=null){

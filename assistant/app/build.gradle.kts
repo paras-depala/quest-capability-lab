@@ -15,10 +15,19 @@ android {
         applicationId = "dev.quest.assistant"
         minSdk = 34
         targetSdk = 34
-        versionCode = 125
-        versionName = "0.12.103"
+        versionCode = 126
+        versionName = "0.12.104"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"); targets += listOf("questquiet", "questvoice", "spake2") } }
+    }
+    buildTypes {
+        getByName("release") {
+            // CI signs both APKs after assembly. Keep JNI and reflection entry points intact.
+            isDebuggable = false
+            isJniDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -40,8 +49,6 @@ dependencies {
     implementation("org.conscrypt:conscrypt-android:2.10.0")
     implementation("org.bouncycastle:bcprov-jdk15to18:1.87")
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.87")
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

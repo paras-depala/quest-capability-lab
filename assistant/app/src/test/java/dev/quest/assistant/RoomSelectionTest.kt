@@ -62,4 +62,18 @@ class RoomSelectionTest {
         assertTrue(room.choose(ticket, "Work", 101L, 1_000L))
         assertEquals(101L, room.reactionAt("Work"))
     }
+
+    @Test fun animationSettlesOnceOnFocusLossAndReactsImmediatelyToRecenter() {
+        val clock=RoomAnimationClock()
+        assertTrue(clock.update(0,false,true))
+        assertFalse(clock.update(100,false,false))
+        assertTrue(clock.update(101,true,false))
+        assertFalse(clock.update(135,true,false))
+        assertTrue(clock.update(136,true,false))
+        assertTrue(clock.update(137,false,false))
+        assertFalse(clock.update(800,false,false))
+        assertTrue(clock.update(801,false,true))
+        assertTrue(clock.update(802,true,false))
+        assertTrue(clock.update(803,true,true))
+    }
 }

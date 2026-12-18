@@ -8,7 +8,7 @@ import android.media.AudioManager
 internal object AndroidQuestVolume {
     private val media=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
 
-    fun run(context:Context,change:LevelChange):String {
+    fun run(context:Context,change:LevelChange,verified:()->Unit):String {
         val audio=context.getSystemService(AudioManager::class.java)?:return "Media volume unavailable."
         val stream=AudioManager.STREAM_MUSIC
         return QuestVolume.run(change,read={
@@ -19,6 +19,6 @@ internal object AndroidQuestVolume {
                 audio.mode==AudioManager.MODE_NORMAL,route)
         },setVolume={level->audio.setStreamVolume(stream,level,0)},
             mute={muted->audio.adjustStreamVolume(stream,
-                if(muted)AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,0)})
+                if(muted)AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,0)},verified=verified)
     }
 }

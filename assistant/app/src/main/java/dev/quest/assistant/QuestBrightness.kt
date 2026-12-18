@@ -11,7 +11,11 @@ internal object QuestBrightness {
     fun argument(raw:Int):String?=if(raw in 14..255)((raw-1)/254.0).toString() else null
 
     fun apply(change:LevelChange,read:()->State?,permitted:()->Boolean,
-              write:(Int,Int)->Boolean,pause:()->Unit):String{
+              write:(Int,Int)->Boolean,pause:()->Unit):String =
+        apply(change,read,permitted,write,pause) {}
+
+    fun apply(change:LevelChange,read:()->State?,permitted:()->Boolean,
+              write:(Int,Int)->Boolean,pause:()->Unit,verified:()->Unit):String{
         val cancelled="Brightness request stopped."
         val unknown="Brightness is unconfirmed. Check Display settings."
         if(!permitted())return cancelled
@@ -44,7 +48,7 @@ internal object QuestBrightness {
             val current=read()
             if(current!=null&&(!current.manual||current.raw !in listOf(before.raw,goal)))return unknown
             matches=if(current?.raw==goal)matches+1 else 0
-            if(matches==2)return "Brightness is $requested percent."
+            if(matches==2){verified();return "Brightness is $requested percent."}
         }
         return unknown
     }

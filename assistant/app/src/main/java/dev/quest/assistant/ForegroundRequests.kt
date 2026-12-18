@@ -32,9 +32,9 @@ internal class ForegroundRequests(
     fun launch(request: MediaLaunch): Result {
         if (!available()) return Result.DECLINED
         quiet()
-        if (!session.appsPreauthorized) return decline("App access is off in Custom access.")
+        if (!session.appsPreauthorized) return decline("App access is off in Permissions.")
         val result = InstalledApps(activity).openMedia(request)
-        session.reportLocalReply(result.detail)
+        session.reportActionReply(result.detail,routine=result.successful)
         return if (result.successful) Result.HANDLED else Result.DECLINED
     }
 
@@ -47,6 +47,11 @@ internal class ForegroundRequests(
 
     fun submit(text: String, spoken: Boolean, media: MediaRequest? = null, review: Boolean = false): Result {
         if (text.isBlank() || !available() || spoken && !listening()) return Result.DECLINED
+        if (!review && media == null) SpeechMode.command(text)?.let { command ->
+            if (command.verb == "read") return if (navigate(command)) Result.HANDLED else Result.DECLINED
+            session.setSpeechMode(SpeechMode.valueOf(command.target))
+            return Result.HANDLED
+        }
         val target = if (session.mediaPreauthorized && YouTubeBrowse.parse(text, focused = true) != null)
             MediaNavigation.voiceTarget() else null
         val route = ForegroundRequest.resolve(text, media, review, session::playerAnswer, session::movieChoice,
@@ -71,7 +76,7 @@ internal class ForegroundRequests(
             }
             ForegroundRequest.Unclear -> return decline("Please repeat the app name and what to play.")
             is ForegroundRequest.Follow -> {
-                if (!session.canFollow(route.step)) return decline("Check app and media access in Custom access.")
+                if (!session.canFollow(route.step)) return decline("Check app and media access in Permissions.")
                 quiet()
                 session.followMedia(text, route.step, spoken) {
                     valid() && (route.step !is MediaConversation.Resize || focused())
@@ -79,7 +84,7 @@ internal class ForegroundRequests(
                 return Result.HANDLED
             }
             is ForegroundRequest.Media -> {
-                if (!session.mediaPreauthorized) return decline("Check app and media access in Custom access.")
+                if (!session.mediaPreauthorized) return decline("Check app and media access in Permissions.")
                 val request = route.request
                 if (request.episode == EpisodeSelection.Incomplete)
                     return decline("Please say both the season and episode.")
@@ -102,7 +107,7 @@ internal class ForegroundRequests(
                     return Result.DECLINED
                 }
                 quiet()
-                val elevated = session.shellToolsAllowed && shell.ready()
+                val elevated = session.closeAppsAllowed && session.shellToolsAllowed && shell.ready()
                 // LocalActionController checks the foreground generation through dispatch.
                 val executor = if (session.nativeToolsAllowed) tools.bind(false,
                     session.installedAppsAllowed, elevated, session.allActionsPreauthorized) {

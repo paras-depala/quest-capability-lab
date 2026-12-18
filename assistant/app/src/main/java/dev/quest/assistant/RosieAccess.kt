@@ -12,12 +12,19 @@ internal data class RosieAccess(
     val media: Boolean = true,
     val room: Boolean = true,
     val shellTools: Boolean = true,
-    val remember: Boolean = true
+    val remember: Boolean = true,
+    val skipAds: Boolean = true,
+    val closeApps: Boolean = true,
+    val vision: Boolean = true,
+    val motion: Boolean = true
 ) {
     val backgroundAllowed get() = voice && background
     val appsAllowed get() = nativeTools && appTools
     val mediaAllowed get() = appsAllowed && media
     val shellAllowed get() = appsAllowed && shellTools
+    val autoSkipAllowed get() = mediaAllowed && skipAds
+    val closeAllowed get() = appsAllowed && closeApps
+    val motionAllowed get() = room && motion
     val approval get() = "optional"
 
     // Stop listening is a pause. Only an explicit start may resume the recorder.
@@ -33,7 +40,7 @@ internal data class RosieAccess(
     fun shouldSpeak(listening: Boolean) = if (listening) voiceReplies else speak
 
     // A force-stop can discard edits. Its optional pre-approval is never saved.
-    fun maySkipCloseApproval(explicit: Boolean) = explicit && shellAllowed
+    fun maySkipCloseApproval(explicit: Boolean) = explicit && shellAllowed && closeAllowed
 
     fun preferences() = mapOf(
         "ordinary_mic" to voice,
@@ -46,7 +53,11 @@ internal data class RosieAccess(
         "ordinary_media" to media,
         "ordinary_room" to room,
         "ordinary_shell" to shellTools,
-        "ordinary_history" to remember
+        "ordinary_history" to remember,
+        "ordinary_skip_ads" to skipAds,
+        "ordinary_close_apps" to closeApps,
+        "ordinary_vision" to vision,
+        "ordinary_motion" to motion
     )
 
     companion object {
@@ -68,7 +79,11 @@ internal data class RosieAccess(
                 media = enabled("ordinary_media"),
                 room = enabled("ordinary_room"),
                 shellTools = enabled("ordinary_shell"),
-                remember = enabled("ordinary_history")
+                remember = enabled("ordinary_history"),
+                skipAds = enabled("ordinary_skip_ads"),
+                closeApps = enabled("ordinary_close_apps"),
+                vision = enabled("ordinary_vision"),
+                motion = enabled("ordinary_motion")
             )
         }
     }

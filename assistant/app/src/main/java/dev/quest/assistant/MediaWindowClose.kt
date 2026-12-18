@@ -13,16 +13,16 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A dispatched close never cascades into another write, even on an ambiguous result. */
 internal object MediaWindowClose {
     fun run(context: Context, app: MediaApp, epoch: Long, token: AtomicBoolean,
-            allowElevated: Boolean, wireless: Boolean, check: () -> Boolean): String {
+            allowElevated: Boolean, check: () -> Boolean, verified: () -> Unit): String {
         val target = CloseTarget.entries.singleOrNull { it.app == app }
             ?: return "I can close only YouTube or Stremio 2D here."
         if (Looper.myLooper() == Looper.getMainLooper()) return "Window control is unavailable."
-        return Request(context, target, epoch, token, allowElevated, wireless, check).execute()
+        return Request(context, target, epoch, token, allowElevated, check, verified).execute()
     }
 
-    private class Request(val context: Context, val target: CloseTarget, val epoch: Long,
-                          val token: AtomicBoolean, val elevated: Boolean, val wireless: Boolean,
-                          val check: () -> Boolean) {
+    private class Request(context: Context, val target: CloseTarget, val epoch: Long,
+                          val token: AtomicBoolean, val elevated: Boolean,
+                          val check: () -> Boolean, val verified: () -> Unit) {
         private val main = Handler(Looper.getMainLooper())
         private val apps = InstalledApps(context)
         private val name = target.title
@@ -32,7 +32,7 @@ internal object MediaWindowClose {
         private val ended = AtomicBoolean()
         private fun live() = !ended.get() && !token.get() && epoch == AssistantSession.nativePermissionEpoch &&
             SystemClock.elapsedRealtime() < deadline && check()
-        private fun media() = live() && AssistantSession.mediaPreauthorized
+        private fun media() = live() && AssistantSession.closeAppsAllowed && AssistantSession.mediaPreauthorized
         private fun <T> onMain(block: () -> T): T {
             val job = FutureTask<T> { block() }
             kotlin.check(main.post(job))
@@ -45,16 +45,10 @@ internal object MediaWindowClose {
         }
 
         private fun connectionHelp(snapshot: String?): String = when {
-            !AssistantSession.shellToolsAllowed -> "Device control is off in Custom access. $manual"
+            !AssistantSession.shellToolsAllowed -> "Device control is off in Permissions. $manual"
             !elevated -> "To close $name without a visible X, open Device control and choose Wireless ADB pairing."
             snapshot != null -> "I couldn’t identify one open $name task. $manual"
-            wireless -> "Check the Wireless ADB connection in Device control. $manual"
-            !runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false) ->
-                "The selected device service is offline. You can use Wireless ADB pairing in Device control."
-            !runCatching { rikka.shizuku.Shizuku.checkSelfPermission() ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED }.getOrDefault(false) ->
-                "Allow Quest Assistant in Shizuku’s Authorized applications to close $name."
-            else -> "I couldn’t read the Quest window list. Check Device control in Rosie’s menu."
+            else -> "Check the Wireless ADB connection in Device control. $manual"
         }
 
         fun execute(): String {
@@ -70,57 +64,52 @@ internal object MediaWindowClose {
                     val active = service?.activePlaybackTarget()?.takeIf { it.packageName == target.pkg }
                     service?.let { MediaCloseAccess(it, target) } to active
                 } ?: return "Another task is using media controls."
-                val shell = if (elevated && !wireless) PanelShell(context, token) else null
-                val detail = shell.use {
-                    fun read() = if (!deviceAllowed()) null else if (wireless)
-                        LocalWirelessAdb.panelSnapshot(epoch, token) else shell?.snapshot()
-                    val snapshot = read()
-                    val before = PlayerTask.find(snapshot, target, owner.second)
-                    if (!live()) return uncertain
+                fun read() = if (deviceAllowed()) LocalWirelessAdb.panelSnapshot(epoch, token) else null
+                val snapshot = read()
+                val before = PlayerTask.find(snapshot, target, owner.second)
+                if (!live()) return uncertain
 
-                    // Prefer the window's own control. Give Android time to publish the
-                    // interactive windows and never toggle the flag between reads.
-                    val windows = initial.first
-                    access = windows
-                    val first = windows?.let {
-                        onMain { if (media()) it.open() }
-                        Thread.sleep(120L)
-                        observe(it) ?: run { Thread.sleep(120L); observe(it) }
-                    }
-                    if (!live()) return uncertain
-                    if (windows != null && first?.actionable == true && first.panel != null) {
-                        val accepted = onMain { media() && windows.dispatch(first, ::media) }
-                        if (!accepted) return "$uncertain $manual"
-                        if (before != null) {
-                            val outcome = PlayerClose.verify(before, ::deviceAllowed, ::read) { Thread.sleep(200L) }
-                            return receipt(outcome)
-                        }
-                        var absent = false
-                        repeat(5) {
-                            if (!live()) return uncertain
-                            Thread.sleep(220L)
-                            val gone = observe(windows, true)?.gone(first.panel) == true
-                            if (gone && absent && live()) return "I can no longer see the $name window. Closure is unconfirmed."
-                            absent = gone
-                        }
-                        return "$uncertain $manual"
-                    }
-
-                    // Only the direct local close grammar can request this. The user's
-                    // existing app, media, device and Android grants must all still be
-                    // current. No generic force-stop privilege is granted or used.
+                // Prefer the window's own control. Give Android time to publish the
+                // interactive windows and never toggle the flag between reads.
+                val windows = initial.first
+                access = windows
+                val first = windows?.let {
+                    onMain { if (media()) it.open() }
+                    Thread.sleep(120L)
+                    observe(it) ?: run { Thread.sleep(120L); observe(it) }
+                }
+                if (!live()) return uncertain
+                if (windows != null && first?.actionable == true && first.panel != null) {
+                    val accepted = onMain { media() && windows.dispatch(first, ::media) }
+                    if (!accepted) return "$uncertain $manual"
                     if (before != null) {
-                        fun revalidate(): Boolean = deviceAllowed() &&
-                            apps.panelOwner(label, null) == owner && deviceAllowed()
-                        val outcome = PlayerClose.stop(before, ::deviceAllowed, ::read, { task ->
-                            if (!revalidate()) false
-                            else if (wireless) LocalWirelessAdb.stopPlayer(epoch, token, task, ::revalidate)
-                            else shell?.stopPlayer(task) == true
-                        }) { Thread.sleep(200L) }
+                        val outcome = PlayerClose.verify(before, ::deviceAllowed, ::read) { Thread.sleep(200L) }
                         return receipt(outcome)
                     }
-                    connectionHelp(snapshot)
+                    var absent = false
+                    repeat(5) {
+                        if (!live()) return uncertain
+                        Thread.sleep(220L)
+                        val gone = observe(windows, true)?.gone(first.panel) == true
+                        if (gone && absent && live()) return "I can no longer see the $name window. Closure is unconfirmed."
+                        absent = gone
+                    }
+                    return "$uncertain $manual"
                 }
+
+                // Only the direct local close grammar can request this. The user's
+                // existing app, media, device and Android grants must all still be
+                // current. No generic force-stop privilege is granted or used.
+                if (before != null) {
+                    fun revalidate(): Boolean = deviceAllowed() &&
+                        apps.panelOwner(label, null) == owner && deviceAllowed()
+                    val outcome = PlayerClose.stop(before, ::deviceAllowed, ::read, { task ->
+                        if (!revalidate()) false
+                        else LocalWirelessAdb.stopPlayer(epoch, token, task, ::revalidate)
+                    }) { Thread.sleep(200L) }
+                    return receipt(outcome)
+                }
+                val detail = connectionHelp(snapshot)
                 val active = initial.second
                 if (active != null && live() && pause(active)) return "$name paused. $detail"
                 return detail
@@ -138,7 +127,7 @@ internal object MediaWindowClose {
         private fun receipt(result: PlayerClose.Result): String {
             android.util.Log.i("QuestMediaClose", "result=" + result.name + " target=" + target.name)
             return when (result) {
-                PlayerClose.Result.CLOSED -> "The $name window closed."
+                PlayerClose.Result.CLOSED -> "The $name window closed.".also { verified() }
                 PlayerClose.Result.CHANGED -> "The $name window changed. I stopped."
                 PlayerClose.Result.INTERRUPTED -> "Device control ended. $uncertain"
                 PlayerClose.Result.UNCONFIRMED -> "$uncertain $manual"

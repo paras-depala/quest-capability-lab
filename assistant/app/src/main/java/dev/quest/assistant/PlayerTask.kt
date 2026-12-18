@@ -63,6 +63,17 @@ internal data class PlayerTask(val target: CloseTarget, val uid: Int, val id: St
     }
 }
 
+/** Fixed Wireless ADB player stop, bound to the task from the latest snapshot. */
+internal object PlayerStopTransport {
+    fun matches(task: PlayerTask, snapshot: String?) =
+        task.uid in 10000..99999 && task.task > 0 && WindowTransport.validWindowId(task.id) &&
+            PlayerTask.find(snapshot, task.target, task.uid) == task
+
+    fun arguments(target: CloseTarget): List<String> = when (target) {
+        CloseTarget.YOUTUBE, CloseTarget.STREMIO -> listOf("stop-app", "--user", "0", target.pkg)
+    }
+}
+
 /** One close attempt per request. Even a lost acknowledgement leads only to observations. */
 internal object PlayerClose {
     enum class Result { CHANGED, CLOSED, UNCONFIRMED, INTERRUPTED }

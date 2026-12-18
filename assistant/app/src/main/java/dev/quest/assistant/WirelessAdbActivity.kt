@@ -189,7 +189,7 @@ class WirelessAdbActivity:Activity(){
                     if(LocalWirelessAdb.ready(epoch)){
                         discovery.stop()
                         discoveryStatus.text="Verified local ADB connection."
-                        session.report("Wireless ADB: Ready — verified local shell. Shizuku is optional.")
+                        session.report("Wireless ADB is ready. Verified the local shell.")
                     }else updatePorts(discovered)
                 }
             }

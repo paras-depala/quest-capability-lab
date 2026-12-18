@@ -107,6 +107,12 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
     }
     private val micRow=bar()
     val talk=button("Start Rosie")
+    val replies=button("Smart").apply{
+        background=ripple(0xff302c52.toInt())
+        setTextColor(lavender)
+        textSize=14f
+        setPadding(dp(10),0,dp(10),0)
+    }
     val caption=label("",14f,muted).apply{maxLines=3;ellipsize=TextUtils.TruncateAt.END}
     val stop=button("Stop").apply{
         visibility=GONE;setTextColor(0xffffbecb.toInt())
@@ -163,6 +169,7 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
         addView(status,LayoutParams(-1,-2))
         micRow.addView(talk,LayoutParams(-2,dp(48)))
         micRow.addView(caption,flex().apply{leftMargin=dp(14);rightMargin=dp(6)})
+        micRow.addView(replies,LayoutParams(-2,dp(44)).apply{rightMargin=dp(4)})
         micRow.addView(stop,LayoutParams(-2,dp(46)))
         addView(micRow,LayoutParams(-1,-2).apply{bottomMargin=dp(12);topMargin=dp(6)})
         box.background=pill(0xff24253b.toInt(),0xff464761.toInt(),28)
@@ -231,7 +238,7 @@ internal class RosiePanel(context:Context) : LinearLayout(context) {
     private fun updateCaption(){
         val info=when{
             listening==true -> micState
-            !voiceEnabled -> "Voice is off. Select Start Rosie to open Custom access."
+            !voiceEnabled -> "Voice is off. Select Start Rosie to open Permissions."
             !acrossApps -> "Listen in the Assistant window and avatar room only."
             narrow -> "Hands-free across apps. Say Stop listening to pause."
             else -> "Listen across apps without a wake word. Say Stop listening to pause."

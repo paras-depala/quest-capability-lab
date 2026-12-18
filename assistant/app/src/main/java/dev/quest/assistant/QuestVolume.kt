@@ -16,7 +16,10 @@ internal object QuestVolume {
     private const val UNVERIFIED="I couldn’t verify the media volume."
     private const val RANGE="Use a volume from zero to 100 percent."
 
-    fun run(change:LevelChange,read:()->State?,setVolume:(Int)->Unit,mute:(Boolean)->Unit):String {
+    fun run(change:LevelChange,read:()->State?,setVolume:(Int)->Unit,mute:(Boolean)->Unit):String =
+        run(change,read,setVolume,mute) {}
+
+    fun run(change:LevelChange,read:()->State?,setVolume:(Int)->Unit,mute:(Boolean)->Unit,verified:()->Unit):String {
         fun observe()=runCatching{read()}.getOrNull()?.takeIf{it.valid()}
         val before=observe()?:return "Media volume unavailable."
         if(change==LevelChange.Read)return before.describe()
@@ -65,6 +68,7 @@ internal object QuestVolume {
             after.fixed||!after.normalMode)return UNVERIFIED
         if(after.muted!=targetMute || level!=null && after.level!=level)
             return "Change unconfirmed. "+after.describe()
+        verified()
         return after.describe()
     }
 }

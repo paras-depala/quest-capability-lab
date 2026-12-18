@@ -10,6 +10,17 @@ class QuestVolumeTest {
     private var hidden=8
     private var ignore=false
 
+    @Test fun onlyVerifiedWritesCanBeQuietInSmartMode(){
+        var changes=0
+        fun request(change:LevelChange,accept:Boolean)=QuestVolume.run(change,{state},
+            {if(accept)state=state.copy(level=it)},{},{changes++})
+        request(LevelChange.Read,true)
+        request(LevelChange.Adjust(null,true),false)
+        assertEquals(0,changes)
+        request(LevelChange.Adjust(null,true),true)
+        assertEquals(1,changes)
+    }
+
     private fun adjustMute(mute:Boolean){
         flags.add(mute)
         if(!ignore){

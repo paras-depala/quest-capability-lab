@@ -18,6 +18,8 @@ internal class RoomMixer<T : Any>(
             before != null && before.all { it.gameMixer && it.key != sample.key }
     }
 
+    val hasCandidate get() = mixer != null
+
     fun matches(players: List<Player<T>>?, focused: Boolean): Boolean =
         focused && mixer != null && players?.singleOrNull { !it.gameMixer } == mixer
 }
@@ -43,5 +45,8 @@ internal class RoomAudio(context: Context) {
         if (binding == null) binding = RoomMixer(before, players(), SystemClock.elapsedRealtime() - started, disabled)
     }
 
-    fun matches(focused: Boolean) = focused && binding?.matches(players(), focused) == true
+    fun matches(focused: Boolean): Boolean {
+        val known = binding ?: return false
+        return focused && known.hasCandidate && known.matches(players(), focused)
+    }
 }

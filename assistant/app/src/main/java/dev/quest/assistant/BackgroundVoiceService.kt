@@ -110,6 +110,7 @@ class BackgroundVoiceService : Service() {
         }
 
         internal fun yieldAudio() { running?.yieldToPanel() }
+        internal fun checkHandoff() { running?.scheduleNow() }
     }
 
     private val session = AssistantSession
@@ -180,15 +181,24 @@ class BackgroundVoiceService : Service() {
     private val speech by lazy { OfflineSpeech(this) }
     private var speechTicket = 0L
     private var speaking = false
+    private var explicitRead = false
     private var notificationState = ""
     private var foreground = false
     private var receiverRegistered = false
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_OFF) pauseForScreen()
+            when(intent.action){
+                Intent.ACTION_SCREEN_OFF -> pauseForScreen()
+                Intent.ACTION_SCREEN_ON -> scheduleNow()
+            }
         }
     }
+    private fun scheduleNow(){
+        ui.removeCallbacks(tick)
+        if(foreground)ui.post(tick)
+    }
     private fun pauseForScreen(){
+        ui.removeCallbacks(tick)
         releaseAudio()
         show("Screen off · microphone paused")
     }
@@ -198,11 +208,21 @@ class BackgroundVoiceService : Service() {
             when {
                 !permitted() -> finish("Background voice permission ended.")
                 window.expired(now) -> finish("Background voice session expired. Re-enable it in Permissions.")
-                !getSystemService(PowerManager::class.java).isInteractive -> pauseForScreen()
+                !getSystemService(PowerManager::class.java).isInteractive -> {
+                    pauseForScreen()
+                    return // SCREEN_ON rechecks the existing grant. Never start a new session.
+                }
                 else -> {
-                    if(session.mediaPreauthorized&&window.awake(now))
+                    if(session.autoSkipAds&&session.mediaPreauthorized&&window.awake(now))
                         MediaNavigation.mediaPulse(grant,now,::mediaPlaying)
-                    if(VoiceNavigation.reservesMicrophone()||VisionCapture.capturing()||session.mediaSettingsOpen)yieldToPanel()
+                    if(VoiceNavigation.reservesMicrophone()){
+                        yieldToPanel()
+                        // Focus and lifecycle events post immediately. Keep a slow
+                        // fallback for system windows that disappear without callbacks.
+                        if(foreground)ui.postDelayed(this,1000L)
+                        return
+                    }
+                    if(VisionCapture.capturing()||session.mediaSettingsOpen)yieldToPanel()
                     else listenInBackground(now)
                 }
             }
@@ -239,7 +259,9 @@ class BackgroundVoiceService : Service() {
             trace("session_started")
             observedReply = session.replySerial
             if (!receiverRegistered) {
-                registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+                registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                }, RECEIVER_NOT_EXPORTED)
                 receiverRegistered = true
             }
             ui.removeCallbacks(tick)
@@ -258,13 +280,13 @@ class BackgroundVoiceService : Service() {
         !VisionCapture.capturing() && !session.mediaSettingsOpen
 
     private fun yieldToPanel() {
-        releaseAudio()
+        if(capture!=null||speaking||held||focus!=null||speechMute.active)releaseAudio()
         observedReply=session.replySerial
         show(VoiceIndicator.PANEL_OWNER)
     }
 
     private fun listenInBackground(now: Long) {
-        if (speaking && !session.shouldSpeakReplies) stopSpeech()
+        if (speaking && !explicitRead && !session.shouldSpeakReplies) stopSpeech()
         if(routedOp>=0&&(!session.busy||session.operationToken()!=routedOp)){
             trace("completed id="+lastId+" action_ms="+(now-dispatchedAt)+" total_ms="+(now-heardAt)+
                 " outcome="+if(session.operationToken()!=routedOp)"superseded" else session.checkEvidence.name)
@@ -477,6 +499,13 @@ class BackgroundVoiceService : Service() {
                     session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")
             if(rejection==null){
                 if(mediaWhileHeld!=null)stopSpeech()
+                SpeechMode.command(value.text)?.let{ request ->
+                    if(request.verb=="read"){
+                        if(session.lastReply.isNotBlank())speak(session.lastReply,explicit=true)
+                        else session.reportLocalReply("There’s no reply to read yet.")
+                    }else session.setSpeechMode(SpeechMode.valueOf(request.target))
+                    return
+                }
                 val local=QuestControl.spoken(value,nearby)
                 if(local!=null){
                     ContinuousChecks.stop()
@@ -503,8 +532,11 @@ class BackgroundVoiceService : Service() {
         }
         MediaLaunch.parse(text)?.let { launch ->
             if(synthetic||!explicitMedia)return
-            if(session.appsPreauthorized)session.reportLocalReply(InstalledApps(this).openMedia(launch).detail)
-            else session.reportLocalReply("App access is off in Custom access.")
+            if(session.appsPreauthorized){
+                val action=InstalledApps(this).openMedia(launch)
+                session.reportActionReply(action.detail,routine=action.successful)
+            }
+            else session.reportLocalReply("App access is off in Permissions.")
             return
         }
         val settings=QuestSettingsTool.pages(text).isNotEmpty()
@@ -512,9 +544,9 @@ class BackgroundVoiceService : Service() {
         val request=if(settings)null else session.movieChoice(text)?:MediaRules.parse(text)
         if(synthetic&&step is MediaConversation.Resize)return
         if(step!=null||request!=null){
-            if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){speak("Say that again?");return}
+            if(!confident&&!MediaConversation.searchOnly(text)||request?.confirmAppName==true){session.reportLocalReply("Say that again?");return}
             if(if(step!=null) !session.canFollow(step) else !session.mediaPreauthorized){
-                speak("Check permission for this action in the Assistant panel.");return
+                session.reportLocalReply("Check permission for this action in the Assistant panel.");return
             }
             trace("media="+(step?.javaClass?.simpleName?:request?.app?.name))
             if(step!=null)session.followMedia(text,step,!synthetic,::canListen)
@@ -524,7 +556,7 @@ class BackgroundVoiceService : Service() {
         if(synthetic)return
         val executor=if((confident||settings)&&session.appsPreauthorized)BackgroundActions(this,text,::canListen) else null
         trace("chat tools="+(executor!=null))
-        if(!session.send(text,executor,spokenRequest=true))speak("Check the chat connection.")
+        if(!session.send(text,executor,spokenRequest=true))session.reportLocalReply("Check the chat connection.")
     }
 
     private fun showListening() {
@@ -564,7 +596,7 @@ class BackgroundVoiceService : Service() {
             }
             BackgroundVoiceWindow.Command.STATUS -> {
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.STATUS)
-                speak(if(session.nativeToolsAllowed)QuestStatus.read(this,QuestCommand.Info.BATTERY) else "Device tools are off.")
+                session.reportLocalReply(if(session.nativeToolsAllowed)QuestStatus.read(this,QuestCommand.Info.BATTERY) else "Device tools are off.")
             }
             BackgroundVoiceWindow.Command.CHAT -> select("Chat")
             BackgroundVoiceWindow.Command.WORK -> select("Work")
@@ -576,12 +608,12 @@ class BackgroundVoiceService : Service() {
 
     private fun playback(control: PlaybackControl?) {
         if (!session.mediaPreauthorized || !MediaNavigation.available()) {
-            speak("Enable playback controls.")
+            session.reportLocalReply("Enable playback controls.")
             return
         }
         val target = if(control!=null)MediaNavigation.voiceTarget() else MediaNavigation.playbackTarget()
         if (target == null || control == null && target.app != MediaApp.STREMIO) {
-            speak(if (control == null) "Focus Stremio to play the next episode."
+            session.reportLocalReply(if (control == null) "Focus Stremio to play the next episode."
                 else "Focus the player.")
             return
         }
@@ -596,7 +628,7 @@ class BackgroundVoiceService : Service() {
 
     private fun select(mode: String) {
         session.selectMode(mode)
-        speak("${session.mode} selected.")
+        session.reportLocalReply("${session.mode} selected.")
     }
 
     private fun stopCapture(keepPaused: Boolean = false) {
@@ -615,15 +647,17 @@ class BackgroundVoiceService : Service() {
         speechTicket++
         if(speaking)echoUntil=SystemClock.elapsedRealtime()+1800L
         speaking = false
+        explicitRead = false
         held = false
         speech.stop()
     }
 
-    private fun speak(text: String) {
-        if (!canListen() || !session.shouldSpeakReplies) return
+    private fun speak(text: String,explicit:Boolean=false) {
+        if (!canListen() || !explicit && !session.shouldSpeakReplies) return
         stopSpeech()
         stopCapture()
         speaking = true
+        explicitRead = explicit
         lastSpoken=text
         duck()
         trace("speaking")
@@ -650,7 +684,7 @@ class BackgroundVoiceService : Service() {
             .setContentIntent(panel)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addAction(Notification.Action.Builder(null, "Stop voice and current task", stop).build())
             .build()
     }

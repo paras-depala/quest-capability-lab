@@ -50,7 +50,12 @@ internal class OfflineSpeech(context: Context) {
     private var track: AudioTrack? = null
     // Playback clock, not synthesis time. Only retain the current 20 ms envelope sample.
     @Volatile private var frame: SpeechFrame? = null
-    fun playbackFrame(): SpeechFrame? = frame
+    @Volatile private var meterUntil = 0L
+    fun playbackFrame(): SpeechFrame? {
+        // Only diagnostics currently request this. Never scan PCM during ordinary playback.
+        meterUntil = SystemClock.elapsedRealtime() + 500L
+        return frame
+    }
     private val lock = Any()
     companion object {
         // Flite has process-wide state. Keep the fixed test dialogue on its single worker.
@@ -335,10 +340,12 @@ internal class OfflineSpeech(context: Context) {
                 if (now >= deadline) return false
                 val position = audio.playbackHeadPosition
                 if (position >= pcm.size) return true
-                val sample = SpeechFrame.at(pcm, position, rate)
-                synchronized(lock) {
-                    if (generation == id && !held) frame = sample
-                }
+                if (now < meterUntil) {
+                    val sample = SpeechFrame.at(pcm, position, rate)
+                    synchronized(lock) {
+                        if (generation == id && !held) frame = sample
+                    }
+                } else if (frame != null) frame = null
                 Thread.sleep(20)
             }
             return false

@@ -167,6 +167,30 @@
                 android:textSize="15sp" />
 
             <Button
+                android:id="@+id/room_permissions"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@drawable/room_button"
+                android:minHeight="48dp"
+                android:text="Permissions"
+                android:textAllCaps="false"
+                android:textColor="#E0DBFF"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/room_replies"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@drawable/room_button"
+                android:minHeight="48dp"
+                android:text="Replies"
+                android:textAllCaps="false"
+                android:textColor="#E0DBFF"
+                android:textSize="16sp" />
+
+            <Button
                 android:id="@+id/recenter"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

@@ -90,7 +90,7 @@ internal object ContinuousVoice {
         if(stremio&&localPlayer(value)!=null)
             return if(previous.isNotEmpty()&&VoiceTurnRouter.echo(value.text,previous))Rejection.ECHO else null
         val headset=QuestCommand.parse(value.text)!=null
-        val direct=RoutineControls.mediaAction(value.text)
+        val direct=RoutineControls.mediaAction(value.text)||SpeechMode.command(value.text)!=null
         if(!direct&&!headset&&!value.usableForPrompt())return Rejection.SCORE
         val words=MediaRules.normalized(value.text)
         if(words.isEmpty())return Rejection.EMPTY
@@ -203,7 +203,7 @@ internal object ContinuousVoice {
     fun retryMode(first:QuietTranscript?,stremio:Boolean,samples:Int,paused:Boolean,brief:Boolean,statusBudget:Boolean):Retry?{
         // Neither a local request nor an unsafe rendition of one should be
         // reinterpreted as a status check, resume, search or player selection.
-        if(first!=null&&(RoutineControls.mediaAction(first.text)||
+        if(first!=null&&(SpeechMode.command(first.text)!=null||RoutineControls.mediaAction(first.text)||
             QuestCommand.parse(first.text)!=null||QuestSettingsTool.pages(first.text).isNotEmpty()))return null
         if(stremio&&samples<=64_000){
             if(localPlayer(first)!=null||clearPicker(first))return null

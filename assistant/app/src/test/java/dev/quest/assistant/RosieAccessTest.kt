@@ -96,6 +96,24 @@ class RosieAccessTest {
         }
     }
 
+    @Test fun routineSwitchesAreIndependentAndRoundTripWithoutCreatingSensitiveGrants() {
+        val custom = defaults.copy(closeApps = false, motion = false, vision = false, skipAds = false)
+        val restored = RosieAccess.restore(custom.preferences())
+        assertEquals(custom, restored)
+        assertTrue(restored.mediaAllowed && restored.appsAllowed && restored.shellAllowed && restored.room)
+        assertFalse(restored.motionAllowed || restored.autoSkipAllowed || restored.closeAllowed)
+        assertFalse(restored.maySkipCloseApproval(true))
+        assertFalse(defaults.copy(room = false).motionAllowed)
+        assertFalse(defaults.copy(media = false).autoSkipAllowed)
+        assertTrue(defaults.copy(shellTools = false).closeAllowed)
+        for (saved in listOf(mapOf("ordinary_native" to false), mapOf("ordinary_apps" to false))) {
+            val legacy = RosieAccess.restore(saved)
+            assertFalse(legacy.closeAllowed || legacy.autoSkipAllowed || legacy.shellAllowed)
+        }
+        assertTrue(defaults.autoSkipAllowed && defaults.vision && defaults.motionAllowed && defaults.closeAllowed)
+        assertFalse(defaults.maySkipCloseApproval(false))
+    }
+
     @Test fun neitherModeBypassesAccountUsageOrModelRequirements() {
         for (access in listOf(defaults.ended(), defaults)) {
             assertFalse(SubmissionPolicy.canSend(access.approval, false, true, true, false, "Hello"))

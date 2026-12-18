@@ -25,3 +25,17 @@ internal class RoomSelection {
 
     @Synchronized fun reactionAt(name: String): Long? = reactions[name]
 }
+
+/** Preserve the original animation cadence in focus. Settle once on focus
+ * loss so a raised arm is not left frozen behind the active app. */
+internal class RoomAnimationClock {
+    private var lastTick=0L
+    private var wasFocused=false
+
+    fun update(now:Long,focused:Boolean,place:Boolean):Boolean {
+        if(!place&&focused==wasFocused&&(!focused||now-lastTick<35L))return false
+        wasFocused=focused
+        lastTick=now
+        return true
+    }
+}

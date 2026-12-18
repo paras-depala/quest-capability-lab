@@ -28,28 +28,46 @@ internal class YouTubeUi(private val nodes: List<Node>) {
 
     data class Video(val title: String, val card: Int, val click: Int?)
 
-    private val children = nodes.indices.groupBy { nodes[it].parent }
-    private val promptTitle = "do more with youtube"
-    private val promptCopy = setOf("sign in now to watch your movies and shows", "sign in", "sign in button")
-    private val closeLabels = setOf("close", "close dialog", "close pop up", "dismiss", "dismiss dialog", "not now", "no thanks")
-    private val closeIds = setOf("close", "close_button", "dismiss", "dismiss_button", "dialog_close", "modal_close")
-    private val duration = Regex(
-        """(?:duration[ :]+)?(?:(?:\d{1,2}:)?\d{1,2}:\d{2}|\d+\s+(?:hours?|minutes?|seconds?)(?:[, ]+\d+\s+(?:minutes?|seconds?))*)""",
-        RegexOption.IGNORE_CASE
-    )
-    private val questResultGrid = "results_recycler_view"
-    private val questViews = Regex(
-        """\d[\d.,]*(?:\s*(?:[kmb]|thousand|million|billion))?\s+views?""", RegexOption.IGNORE_CASE
-    )
-    private val questAge = Regex(
-        """(?:(?:streamed|premiered)\s+)?(?:\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago|today|yesterday)""",
-        RegexOption.IGNORE_CASE
-    )
-    private val videoIds = setOf("video", "video_card", "video_tile", "video_title", "video_thumbnail", "video_result")
-    private val thumbnailIds = setOf("thumbnail", "video_thumbnail", "thumbnail_button")
-    private val adMarker = Regex("""\b(?:ads?|sponsored|advertisement|promoted|rent|purchase)\b""")
-    private val playerAd = Regex("""^ad \d+ of \d+(?: .*)?$""")
+    private companion object {
+        private val promptTitle = "do more with youtube"
+        private val promptCopy = setOf("sign in now to watch your movies and shows", "sign in", "sign in button")
+        private val closeLabels = setOf("close", "close dialog", "close pop up", "dismiss", "dismiss dialog", "not now", "no thanks")
+        private val closeIds = setOf("close", "close_button", "dismiss", "dismiss_button", "dialog_close", "modal_close")
+        private val duration = Regex(
+            """(?:duration[ :]+)?(?:(?:\d{1,2}:)?\d{1,2}:\d{2}|\d+\s+(?:hours?|minutes?|seconds?)(?:[, ]+\d+\s+(?:minutes?|seconds?))*)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val questResultGrid = "results_recycler_view"
+        private val questViews = Regex(
+            """\d[\d.,]*(?:\s*(?:[kmb]|thousand|million|billion))?\s+views?""", RegexOption.IGNORE_CASE
+        )
+        private val questAge = Regex(
+            """(?:(?:streamed|premiered)\s+)?(?:\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago|today|yesterday)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val videoIds = setOf("video", "video_card", "video_tile", "video_title", "video_thumbnail", "video_result")
+        private val thumbnailIds = setOf("thumbnail", "video_thumbnail", "thumbnail_button")
+        private val adMarker = Regex("""\b(?:ads?|sponsored|advertisement|promoted|rent|purchase)\b""")
+        private val playerAd = Regex("""^ad \d+ of \d+(?: .*)?$""")
+        private val otherFeed=Regex("""\b(?:player|sidebar|engagement|panel2|comments?|dialog|overlay|playlist|queue|history|library|account|settings|notifications?|suggestions?|autocomplete|search|results|menu)\b""")
+        private val homeCards=videoIds+setOf("video_container","video_item","compact_video")
+        private val destinations=setOf("home","youtube home","search","search results","shorts","explore","subscriptions",
+            "library","history","you","watch later","playlists","downloads","purchases","movies","settings","account")
+        private val navigation=Regex("""\b(?:tab|navigation|nav|rail|destination|pivot)\b""")
+        private val skipWords=setOf("skip ad","skip ads")
+        private val skipIds=setOf("skip_ad_button_container","skip_ad_button","skip_ads_button",
+            "ad_skip_button","skip_ad","skip_ads")
+        private val countdown=Regex("""(?:(?:skip(?: ads?)?|ad ends) in \d+(?:s| seconds?| \d{2})?|ad \d{1,2} \d{2})""")
+        private val dialogId=Regex("""\b(?:dialog|popup|modal|consent|action sheet)\b""")
+        private val creativeId=Regex("""\b(?:creative|cta|sponsored|promotion|advertiser|link|visit|thumbnail|banner|card|title)\b""")
+        private val partPattern=Regex("ad ([1-9]) of ([2-9])")
+        private val adRows=setOf("ad","ad_row","ad_card","ad_renderer","ad_container","sponsored_card","promoted_card","promoted_video")
+        private val adLabels=setOf("ad","advertisement","sponsored","promoted")
+        private val feedId=Regex("""\b(?:home|feed|browse|grid|recycler)\b""")
+        private val camelCase=Regex("([a-z])([A-Z])")
+    }
 
+    private val children = nodes.indices.groupBy { nodes[it].parent }
     fun prompt(): Prompt {
         val headings = nodes.indices.filter { index -> nodes[index].labels.any { key(it) == promptTitle } }
         if (headings.isEmpty() || nodes.none { node -> node.labels.any { key(it) in promptCopy } }) return Prompt.Absent
@@ -165,11 +183,6 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return ordered
     }
 
-    private val otherFeed=Regex("""\b(?:player|sidebar|engagement|panel2|comments?|dialog|overlay|playlist|queue|history|library|account|settings|notifications?|suggestions?|autocomplete|search|results|menu)\b""")
-    private val homeCards=videoIds+setOf("video_container","video_item","compact_video")
-    private val destinations=setOf("home","youtube home","search","search results","shorts","explore","subscriptions",
-        "library","history","you","watch later","playlists","downloads","purchases","movies","settings","account")
-    private val navigation=Regex("""\b(?:tab|navigation|nav|rail|destination|pivot)\b""")
     private fun conflictingTab(n:Node,results:Boolean):Boolean {
         if(!n.selected)return false
         val id=key(resource(n.id))
@@ -189,7 +202,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         val name=resource(node.id)
         if(!node.safe||node.clickable||!node.collection&&!node.scrollable||horizontal(node))return false
         return name==questResultGrid||node.viewClass.substringAfterLast('.') in setOf("RecyclerView","GridView","ScrollView","ListView")||
-                Regex("""\b(?:home|feed|browse|grid|recycler)\b""").containsMatchIn(key(name))
+                feedId.containsMatchIn(key(name))
     }
 
     /** No title-only fallback. Require an exact Play video description, or a
@@ -325,14 +338,8 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return observed
     }
 
-    private val skipWords=setOf("skip ad","skip ads")
-    private val skipIds=setOf("skip_ad_button_container","skip_ad_button","skip_ads_button",
-        "ad_skip_button","skip_ad","skip_ads")
-    private val countdown=Regex("""(?:(?:skip(?: ads?)?|ad ends) in \d+(?:s| seconds?| \d{2})?|ad \d{1,2} \d{2})""")
-    private val dialogId=Regex("""\b(?:dialog|popup|modal|consent|action sheet)\b""")
-    private val creativeId=Regex("""\b(?:creative|cta|sponsored|promotion|advertiser|link|visit|thumbnail|banner|card|title)\b""")
-
-    fun adVisible()=nodes.any{node->node.labels.any{playerAdLabel(it)}}
+    private val hasAd by lazy(LazyThreadSafetyMode.NONE) { nodes.any{node->node.labels.any(::playerAdLabel)} }
+    fun adVisible()=hasAd
 
     private fun adBlocked():Boolean {
         if(nodes.any{n->n.editable||n.password||dialogId.containsMatchIn(key(resource(n.id)))||
@@ -401,8 +408,6 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         }
         return markers.distinct().singleOrNull()
     }
-    private val partPattern=Regex("ad ([1-9]) of ([2-9])")
-
     /** Player evidence for a bounded watch. A countdown is never an action. */
     fun adPlayer():Boolean {
         if(adBlocked())return false
@@ -480,18 +485,18 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         val path=ancestors(i,nodes.size)
         return path.none{j->nodes[j].collection&&!(j==n.parent&&resource(nodes[j].id)=="engagement_panel_top_level_container"&&resource(n.id)=="video_title")}
     }
-    private fun headings():List<String> {
+    private val playerHeadings by lazy(LazyThreadSafetyMode.NONE) {
         val fields=nodes.indices.filter{resource(nodes[it].id)=="video_title"&&playerTitle(it)}
         // In the compressed Quest hierarchy the details title is a direct child.
         // A node may also carry a hint or pane description. Those aren't titles.
         val direct=fields.filter{i->nodes[i].parent?.let{resource(nodes[it].id)}=="engagement_panel_top_level_container"}
-        return direct.ifEmpty{fields}.mapNotNull{nodes[it].labels.firstOrNull{label->label.isNotBlank()}}
+        direct.ifEmpty{fields}.mapNotNull{nodes[it].labels.firstOrNull{label->label.isNotBlank()}}
             .map(::key).distinct()
     }
-    fun playerHeading():String?=headings().singleOrNull()
+    fun playerHeading():String?=playerHeadings.singleOrNull()
     fun conflictsWith(heading:String?):Boolean {
         if(heading==null)return false
-        val current=headings()
+        val current=playerHeadings
         return current.isNotEmpty()&&current.singleOrNull()!=heading
     }
     fun canReobserve(target:String,heading:String?,remaining:Long,used:Boolean,clicked:Boolean):Boolean {
@@ -502,7 +507,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     }
     fun samePlayer(title:String,verifiedWindow:Boolean=false):Boolean {
         if(title.isBlank())return false
-        val fields=headings()
+        val fields=playerHeadings
         if(fields.isNotEmpty())return key(title) in fields&&(adVisible()||fields.size==1)
         return hiddenPlayerReveal()!=null||verifiedWindow&&nodes.size==6&&questSurface()&&
             nodes[3].parent==2&&resource(nodes[3].id)=="skip_ad_button_container"&&nodes[4].parent==3&&nodes[5].parent==3
@@ -521,13 +526,13 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     }
     fun titleState(title:String):String{
         val labels=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
-        return "primary="+headings().size+" matched="+(key(title) in headings())+" field="+labels.size+" exact="+(key(title) in labels)+" ad="+
+        return "primary="+playerHeadings.size+" matched="+(key(title) in playerHeadings)+" field="+labels.size+" exact="+(key(title) in labels)+" ad="+
             playerAdVisible()
     }
     fun hasSelectedTitle(title: String): Boolean {
         val expected = key(title)
         if (expected.isEmpty() || playerAdVisible()) return false
-        val titles=headings()
+        val titles=playerHeadings
         if(titles.isNotEmpty())return titles.singleOrNull()==expected
         return nodes.indices.any { index ->
             val node = nodes[index]
@@ -596,8 +601,6 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         data class Ready(val action:SidebarAction,val node:Int,val heading:String,
                          val rows:List<SidebarRow> = emptyList(),val title:String?=null):Sidebar
     }
-    private val adRows=setOf("ad","ad_row","ad_card","ad_renderer","ad_container","sponsored_card","promoted_card","promoted_video")
-    private val adLabels=setOf("ad","advertisement","sponsored","promoted")
     private fun sidebarAd(item:Int,group:List<Int>):Boolean {
         val id=resource(nodes[item].id)
         val names=group.flatMap{nodes[it].labels}.map(::key).filter(String::isNotEmpty)
@@ -616,7 +619,9 @@ internal class YouTubeUi(private val nodes: List<Node>) {
             id in setOf("section_title","section_header")&&
             names.all{it in setOf("watch next","up next","recommended","related videos","more videos")}
     }
-    fun playerAdVisible():Boolean {
+    private val hasPlayerAd by lazy(LazyThreadSafetyMode.NONE) { detectPlayerAd() }
+    fun playerAdVisible()=hasPlayerAd
+    private fun detectPlayerAd():Boolean {
         if(!adVisible())return false
         // Exempt only explicit ad rows inside the one recommendation list.
         // Player labels, countdowns, Skip and unknown ad positions still block.
@@ -814,6 +819,12 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return subtree
     }
 
-    private fun key(value: String) = MediaRules.normalized(value)
-    private fun resource(id: String) = id.substringAfterLast('/').replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase(java.util.Locale.ROOT)
+    // Only patterns are shared. Labels, IDs and derived state belong to this
+    // one main-thread observation and expire before the next control check.
+    private val keys=HashMap<String,String>()
+    private val resources=HashMap<String,String>()
+    private fun key(value: String) = keys.getOrPut(value){MediaRules.normalized(value)}
+    private fun resource(id: String) = resources.getOrPut(id){
+        id.substringAfterLast('/').replace(camelCase, "$1_$2").lowercase(java.util.Locale.ROOT)
+    }
 }

@@ -56,7 +56,7 @@ internal class RoomVoice(
         { local() && session.voiceApprovalAllowed }, { false },
         { nav.suspendAudio(); silence() }, ::report, ::report, nav::register, ::stop)
     private fun voiceApproval() = approvals.isActive()
-    private val shell = PrivilegedAppControl(room, { foreground() && session.shellToolsAllowed }, ::report)
+    private val shell = PrivilegedAppControl { foreground() && session.shellToolsAllowed && session.closeAppsAllowed }
     private val actions = HeadsetActions(room, nav::register)
     private val tools = LocalActionController(room, actions, approvals, shell)
     private val requests = ForegroundRequests(room, tools, shell, ::foreground,
@@ -168,7 +168,7 @@ internal class RoomVoice(
     fun toggle() {
         if (!foreground() || voiceStart.promptOpen) return
         if (canStop) { stopListening(); return }
-        if (!session.voiceEnabled) { report("Enable Voice Mode in Custom access in the full window."); return }
+        if (!session.voiceEnabled) { report("Enable Voice Mode in Permissions in the full window."); return }
         voiceStart.start()
     }
 
