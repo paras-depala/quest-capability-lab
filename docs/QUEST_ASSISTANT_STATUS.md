@@ -1,6 +1,16 @@
 # Quest Assistant development checkpoint
 
-Updated 2026-12-17. Latest signed candidate **v0.12.95 (117)** at `2eb3021`. Installed and verified in place. The completion contract in this directory defines acceptance criteria.
+Updated 2026-12-18. Latest signed candidate **v0.12.96 (118)** at `6504955`. Installed and verified in place. The completion contract in this directory defines acceptance criteria.
+
+## Shared Rosie microphone and request handling, v0.12.96 (118), 2026-12-18
+
+**INSTALLED.** Start from either surface now uses the same permission and service controller. VoiceNavigation owns recording and foreground command recognition in the focused window or room. XR focus and the room’s startup mixer check remain specific to the immersive surface. The background service yields while either surface owns the mic and can resume when another app takes focus. The former second path for room turns through the service was removed. A denied microphone, Stop or a superseded permission request cancels pending activation. The scoped 45% player threshold and 190 WPM target remain unchanged.
+
+**Requests and controls.** Typed and spoken submissions share headset, launch, player, media and model handling. Both surfaces use the same local action controller, scoped playback checks and foreground interruption controls. An immediate Pause during Resume requires the same focused player and a verified Resume receipt. The room also streams spoken stories and supports local draft, send and clear commands. The room Menu and commands such as “Open history” and “Open tools” open the corresponding window controls using a single-use, eight-second handoff bound to the active account, thread and request. The window handles Android dialogs, setup and exports. No tool grants, payment restrictions or model settings changed.
+
+**Build and checks.** [Build 50189983628](https://github.com/paras-depala/quest-capability-lab/actions/runs/50189983628) at `650495574ab4c6547df76ccd67ae07a4f86479f9` passed 382 Android unit tests, lint (0 errors, 146 warnings), packaging and signing. APK artifact `17178967093`, reports `17179556215`. Offline replay 181/181, host tests 112/112 and local Kotlin tests 382/382. Verified the manifest package, version and matching v3 signing certificate. APK SHA-256 `76fb3cfb79571b3c711f2ef0662d598b4e0a192b7863bcec08a8fb1ed21ac64f`.
+
+**Installation and next step.** Two checks showed an unworn, idle Quest 3 with Rosie inactive. Verified the v0.12.95 source digest, installed in place with `adb -d install -r` and matched the installed v0.12.96 digest to the signed artifact. The UID and microphone grant were preserved. Android reported the media accessibility service enabled and bound. Room geometry permission remains off. No headset voice, playback or UI tests were run. The wearer will check live room-to-window transitions, interruption and app visibility. The next check is to start in the room, say “Open history”, return to the avatars and say “Bring up Stremio”. Confirm which window appears and whether Rosie keeps listening after focus changes.
 
 ## Routine requests and native launches from the room, v0.12.95 (117), 2026-12-17
 
