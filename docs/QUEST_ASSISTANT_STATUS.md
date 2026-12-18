@@ -1,6 +1,6 @@
 # Quest Assistant development checkpoint
 
-Updated 2026-12-18. Latest signed candidate **v0.12.99 (121)** at `cfe7948`. Installation pending. Last verified installation v0.12.98 (120). The completion contract in this directory defines acceptance criteria.
+Updated 2026-12-18. Latest signed candidate **v0.12.99 (121)** at `cfe7948`. Installed and verified in place on Quest 3. The completion contract in this directory defines acceptance criteria.
 
 ## YouTube VR Home, visible video selections and scrolling, v0.12.99 (121), 2026-12-18
 
@@ -12,7 +12,7 @@ Updated 2026-12-18. Latest signed candidate **v0.12.99 (121)** at `cfe7948`. Ins
 
 **Build.** [Workflow 50200921160](https://github.com/paras-depala/quest-capability-lab/actions/runs/50200921160) at `cfe79488d48ee17fc920cef49208526c4ffed583` passed 435 Android unit tests, lint (0 errors, 147 warnings), packaging and signing. APK artifact `17184126943`, reports `17183564064`. Local Kotlin tests 435/435, offline replay 186/186 and host tests 112/112. A separate local ordering check covered all 720 permutations of six cards on each of two synthetic lists, with 8,640 expected position-to-action matches. Verified the manifest, v3 signing identity and APK SHA-256 `1f259546245f2cac363ff440a2e5dfc2307a4697f77d2009741967b2c317c80d`.
 
-**Headset and next step.** Confirmed v0.12.98 and its installed digest before the update. The unworn Quest reached 3% charge. After two idle checks and an empty draft check, only the dormant Rosie room was closed. Normal standby stopped the battery drain. The wearer disconnected the headset to charge. ADB reported no connected device after the build, so v0.12.99 has not been installed. No live video selection, voice or scrolling test was run. When USB returns and the headset is idle, install in place and verify the installed hash, UID and media accessibility binding. The wearer will check Home via the icon and via “Open YouTube”, scroll in both directions, choose a visible video after scrolling and select the first search result. Check the sidebar separately. If a layout is unrecognized, capture only redacted list diagnostics during the wearer's test.
+**Headset and next step.** After charging, the Quest was reconnected with 14% battery. The headset was unworn and Rosie had no open activity, microphone or playback session. Verified the v0.12.98 source digest and installed v0.12.99 (121) in place. Android reported success. The installed APK matched the signed SHA-256 above, the app UID was unchanged, microphone access was still granted and media accessibility was enabled and bound. Wireless debugging and Shizuku were off. No live selection, scrolling or voice test was performed. The wearer will check Home via the icon and via “Open YouTube”, scroll in both directions, choose a visible video after scrolling and select the first search result. Check the sidebar separately. If a layout is unrecognized, capture only redacted list diagnostics during the wearer's test.
 
 ## Closing YouTube VR and Stremio 2D behind the room, v0.12.98 (120), 2026-12-18
 
