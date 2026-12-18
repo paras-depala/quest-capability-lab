@@ -78,6 +78,7 @@ class PanelActivity : Activity() {
     private var renderedNav=""
     private var lastSubmittedPrompt=""
     private lateinit var scroll:ScrollView
+    private val playerSend=TypedPlayerSend()
     private var composerRevision=0L
     private lateinit var composer:EditText
     private var voicePractice:PracticeSession?=null
@@ -527,6 +528,7 @@ class PanelActivity : Activity() {
         runRoomRequest()
     }
     override fun onPause(){
+        playerSend.cancel()
         discardRoomRequest()
         voicePractice?.close()
         visionDialog?.dismiss()
@@ -544,6 +546,7 @@ class PanelActivity : Activity() {
     }
     override fun onWindowFocusChanged(hasFocus:Boolean){
         super.onWindowFocusChanged(hasFocus)
+        if(!hasFocus)playerSend.cancel()
         if(hasFocus)QuestRouteCheck.stop()
         if(hasFocus&&::voiceNav.isInitialized){
             voiceNav.focusChanged()
@@ -871,6 +874,9 @@ class PanelActivity : Activity() {
             }
             return
         }
+        if(playerSend.defer(composer,{
+            listOf(voiceContextKey(),composerRevision,replyTicket,session.replySerial).joinToString("|")
+        }){if(foreground&&hasWindowFocus())requestSend()})return
         when(requests.submit(text,false)){
             ForegroundRequests.Result.HANDLED -> {
                 if(composer.text.toString().trim()==text)composer.setText("")

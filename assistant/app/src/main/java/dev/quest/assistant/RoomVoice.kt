@@ -33,7 +33,7 @@ internal class RoomVoice(
     private fun granted() = voiceStart.granted()
     private fun local() = listening && foreground() && session.voiceModeActive && session.microphoneAllowed
     private fun context() = listOf(focusTicket(), session.account?.id, session.activeThreadId(), session.nativePermissionEpoch).joinToString("|")
-    private fun captureKey() = listOf(owners.generation, context(), session.mode, session.operationToken(), session.replySerial, ticket, room.draftRevision()).joinToString("|")
+    fun captureKey() = listOf(owners.generation, context(), session.mode, session.operationToken(), session.replySerial, ticket, room.draftRevision()).joinToString("|")
     private val refresh: () -> Unit = { sync(); changed() }
     private val nav: VoiceNavigation = VoiceNavigation(
         room, ::local, { false }, { !foreground() || voiceApproval() || VisionCapture.capturing() || session.mediaSettingsOpen },

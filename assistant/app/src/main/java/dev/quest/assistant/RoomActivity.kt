@@ -348,7 +348,7 @@ class RoomActivity : AppSystemActivity() {
             panel{
                 val root=requireNotNull(rootView)
                 controls=root
-                conversation=RoomConversation(root,::inputReady,::choose,{voice.submit(it,false)},voice::stop)
+                conversation=RoomConversation(root,::inputReady,::choose,{voice.submit(it,false)},voice::captureKey,voice::stop)
                 statusView=root.findViewById(R.id.room_status)
                 listenButton=root.findViewById<Button>(R.id.toggle_listening).apply{setOnClickListener{voice.toggle()}}
                 refreshListeningButton()

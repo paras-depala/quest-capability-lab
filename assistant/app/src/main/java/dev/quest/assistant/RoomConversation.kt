@@ -15,6 +15,7 @@ internal class RoomConversation(
     private val available: () -> Boolean,
     pick: (String) -> Unit,
     private val sendTyped: (String) -> Boolean,
+    private val sendContext: () -> String,
     stop: () -> Unit
 ) {
     private val session = AssistantSession
@@ -34,6 +35,7 @@ internal class RoomConversation(
     private var rendered = ""
     private var previousBusy = false
     private val draft = RoomDraft()
+    private val playerSend = TypedPlayerSend()
     // Stay local to this room and account. Opening History must not discard
     // unsent text or load a previous thread's draft into the selected one.
     private val unsent = mutableMapOf<String, String>()
@@ -66,6 +68,7 @@ internal class RoomConversation(
     }
 
     fun showControls(show: Boolean) {
+        playerSend.cancel()
         dismissKeyboard()
         options.visibility = if (show) View.VISIBLE else View.GONE
         conversation.visibility = if (show) View.GONE else View.VISIBLE
@@ -92,6 +95,7 @@ internal class RoomConversation(
     fun submit() {
         val text = prompt.text.toString().trim()
         if (text.isEmpty() || !editable()) return
+        if (playerSend.defer(prompt, sendContext) { if (visible()) submit() }) return
         val serial = session.replySerial
         if (sendTyped(text)) {
             dismissKeyboard()
