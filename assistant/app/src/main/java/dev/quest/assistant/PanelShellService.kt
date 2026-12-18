@@ -19,6 +19,8 @@ class PanelShellService(private val context: Context) : Binder() {
         internal const val SNAPSHOT = IBinder.FIRST_CALL_TRANSACTION
         internal const val RESIZE = IBinder.FIRST_CALL_TRANSACTION + 1
         internal const val BRIGHTNESS = IBinder.FIRST_CALL_TRANSACTION + 2
+        internal const val STOP_YOUTUBE = IBinder.FIRST_CALL_TRANSACTION + 3
+        internal const val STOP_STREMIO = IBinder.FIRST_CALL_TRANSACTION + 4
         private const val DESTROY = 16777115
     }
 
@@ -41,7 +43,8 @@ class PanelShellService(private val context: Context) : Binder() {
             if (caller == 2000 || caller == ownerUid) kotlin.system.exitProcess(0)
             throw SecurityException("Unauthorized service shutdown")
         }
-        if (code != SNAPSHOT && code != RESIZE && code != BRIGHTNESS) return super.onTransact(code, data, reply, flags)
+        if (code != SNAPSHOT && code != RESIZE && code != BRIGHTNESS && code != STOP_YOUTUBE && code != STOP_STREMIO)
+            return super.onTransact(code, data, reply, flags)
         data.enforceInterface(DESCRIPTOR)
         if (Process.myUid() != 2000 || ownerUid !in 10000..99999 || caller != ownerUid)
             throw SecurityException("Only the primary user's Assistant and shell backend are permitted")
@@ -63,15 +66,20 @@ class PanelShellService(private val context: Context) : Binder() {
             } else if (code == SNAPSHOT) {
                 data.enforceNoDataAvail()
                 last = null
-                val raw = runBounded(ProcessBuilder("/system/bin/dumpsys", "volumetric_window"),
-                    WindowTransport.MAX_SNAPSHOT_BYTES)
-                val filtered = raw?.let(WindowTransport::snapshot)
+                val filtered = readWindows()
                 if (filtered != null && !attempted) {
                     last = filtered
                     observedAt = SystemClock.elapsedRealtime()
                 }
                 reply.writeNoException()
                 reply.writeString(filtered)
+            } else if (code == STOP_YOUTUBE || code == STOP_STREMIO) {
+                val target = if (code == STOP_YOUTUBE) CloseTarget.YOUTUBE else CloseTarget.STREMIO
+                val task = PlayerTask(target, data.readInt(), data.readString().orEmpty(), data.readInt())
+                data.enforceNoDataAvail()
+                val ok = runCatching { stopPlayer(task) }.getOrDefault(false)
+                reply.writeNoException()
+                reply.writeBoolean(ok)
             } else {
                 val id = data.readString().orEmpty()
                 val width = data.readInt()
@@ -87,13 +95,29 @@ class PanelShellService(private val context: Context) : Binder() {
         }
     }
 
+    private fun readWindows() = runBounded(ProcessBuilder("/system/bin/dumpsys", "volumetric_window"),
+        WindowTransport.MAX_SNAPSHOT_BYTES)?.let(WindowTransport::snapshot)
+
+    private fun stopPlayer(task: PlayerTask): Boolean {
+        if (attempted) return false
+        attempted = true
+        val previous = last ?: return false
+        last = null
+        fun fresh() = SystemClock.elapsedRealtime() - observedAt in 0L..2_000L
+        if (!fresh() || !PlayerStopTransport.matches(task, previous) ||
+            !PlayerStopTransport.matches(task, readWindows()) ||
+            !eligible(task.target.pkg, task.uid) || !fresh()) return false
+        val command = listOf("/system/bin/am") + PlayerStopTransport.arguments(task.target)
+        return runBounded(ProcessBuilder(command), 1024)?.isBlank() == true
+    }
+
     private fun resize(id: String, width: Int, height: Int): Boolean {
         if (attempted || WindowTransport.resizeCommand(id, width, height) == null) return false
         attempted = true
         val snapshot = last ?: return false
         last = null
         val panel = PanelGeometry.read(snapshot).singleOrNull { it.id == id } ?: return false
-        if (PanelGeometry.find(snapshot, panel.packageName, panel.uid) != panel || !eligible(panel)) return false
+        if (PanelGeometry.find(snapshot, panel.packageName, panel.uid) != panel || !eligible(panel.packageName, panel.uid)) return false
         // Only an aspect-preserving percentage that the local command supports.
         if ((-75..100).none { percent ->
             val ratio = 1.0 + percent / 100.0
@@ -106,19 +130,19 @@ class PanelShellService(private val context: Context) : Binder() {
             id, width.toString(), height.toString()), 8192) != null
     }
 
-    private fun eligible(panel: PanelGeometry): Boolean {
-        val name = panel.packageName
+    private fun eligible(name: String, uid: Int): Boolean {
         if (!ShellAppPolicy.allowedName(name) && name != "com.google.android.apps.youtube.vr.oculus") return false
         val pm = context.packageManager
         val info = pm.getApplicationInfo(name, PackageManager.ApplicationInfoFlags.of(0L))
-        if (!info.enabled || info.uid != panel.uid || info.uid !in 10000..99999 ||
+        if (info.packageName != name || !info.enabled || info.uid != uid || info.uid !in 10000..99999 ||
             info.uid == ownerUid || !ShellAppPolicy.allowedFlags(info.flags)) return false
         return (InstalledAppSearch.categories + Intent.CATEGORY_INFO).any { category ->
             val intent = Intent(Intent.ACTION_MAIN).addCategory(category).setPackage(name)
             pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L)).any launcher@ { result ->
                 val activity = result.activityInfo ?: return@launcher false
                 val permission = activity.permission
-                activity.packageName == name && activity.enabled && activity.exported &&
+                activity.packageName == name && activity.applicationInfo.uid == uid &&
+                    activity.enabled && activity.exported &&
                     (permission.isNullOrBlank() || pm.checkPermission(permission, owner) == PackageManager.PERMISSION_GRANTED)
             }
         }

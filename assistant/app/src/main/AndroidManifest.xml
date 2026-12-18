@@ -22,8 +22,9 @@
     <uses-feature android:name="com.oculus.feature.RENDER_MODEL" android:required="false"/>
     <queries>
         <package android:name="moe.shizuku.privileged.api"/>
-        <!-- Only discover public launcher activities and the documented Meta settings entry. -->
+        <!-- Verify the system owners of the Horizon control bar and active task bar. -->
         <package android:name="com.oculus.vrshell"/>
+        <package android:name="com.oculus.systemux"/>
         <package android:name="com.android.settings"/>
         <!-- Exact visibility for media targets. Keep in sync with MediaApp. -->
         <package android:name="com.google.android.apps.youtube.vr.oculus"/>

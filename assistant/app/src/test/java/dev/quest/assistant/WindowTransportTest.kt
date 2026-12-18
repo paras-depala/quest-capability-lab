@@ -102,6 +102,70 @@ class WindowTransportTest {
         assertFalse(permit.consume(fresh,request,id,4002))
     }
 
+    @Test fun playerStopAndResizeShareOneObservationAndOneWrite(){
+        val permit=WindowPermit()
+        val request=AtomicBoolean()
+        val version=permit.beginRead()
+        permit.finishRead(version,request,setOf(id),100,record)
+        val snapshot=requireNotNull(permit.snapshot(request,100))
+        assertEquals(record,snapshot.text)
+        assertFalse(permit.consume(WindowPermit.Snapshot(record),request,100))
+        assertFalse(permit.consume(snapshot,AtomicBoolean(),100))
+        assertFalse(WindowPermit().consume(snapshot,request,100))
+        assertTrue(permit.consume(snapshot,request,2100))
+        assertFalse(permit.consume(snapshot,request,2100))
+        assertFalse(permit.consume(version,request,id,2100))
+        permit.finishRead(permit.beginRead(),request,setOf(id),2200,record)
+        assertNull(permit.snapshot(request,2201))
+
+        val other=AtomicBoolean()
+        val next=permit.beginRead()
+        permit.finishRead(next,other,setOf(id),2300,record)
+        val prior=requireNotNull(permit.snapshot(other,2300))
+        assertTrue(permit.consume(next,other,id,2301))
+        assertFalse(permit.consume(prior,other,2302))
+    }
+
+    @Test fun staleOrSupersededSnapshotsCannotDispatchAfterHandshake(){
+        val permit=WindowPermit()
+        val request=AtomicBoolean()
+        permit.finishRead(permit.beginRead(),request,emptySet(),100,record)
+        val first=requireNotNull(permit.snapshot(request,100))
+        assertNull(permit.snapshot(request,99))
+        assertFalse(permit.consume(first,request,2101))
+        permit.finishRead(permit.beginRead(),request,emptySet(),3000,record)
+        val next=requireNotNull(permit.snapshot(request,3000))
+        assertFalse(permit.consume(first,request,3000))
+        request.set(true)
+        assertFalse(permit.consume(next,request,3001))
+        assertNull(permit.snapshot(request,3001))
+    }
+
+    @Test fun stopArgumentsAreFixedAndTaskBoundForBothPlayers(){
+        assertEquals(listOf("stop-app","--user","0","com.google.android.apps.youtube.vr.oculus"),
+            PlayerStopTransport.arguments(CloseTarget.YOUTUBE))
+        assertEquals(listOf("stop-app","--user","0","com.stremio.twod"),
+            PlayerStopTransport.arguments(CloseTarget.STREMIO))
+        for(target in CloseTarget.entries){
+            val task=PlayerTask(target,10123,id,24)
+            val raw=record.replace("volumetricWindowToken: $id",
+                "volumetricWindowToken: VolumetricWindowToken { scope = 1, token = window@abc, persistableToken = $id }")
+                .replace("windowContainerToken: test","windowContainerToken: WCT{RemoteToken{Task{aaa #24 type=standard}}}")
+                .replace("visible: true","visible: false")
+                .replace("taskId=24","taskId=24: "+target.pkg+"/.Main bounds=[0,0][1200,800] userId=0 visible=false")
+                .replace("test.app/test.app.Test",target.pkg+"/.Main")
+            val snapshot=requireNotNull(WindowTransport.snapshot(raw))
+            assertTrue(PlayerStopTransport.matches(task,snapshot))
+            assertFalse(PlayerStopTransport.matches(task,null))
+            assertFalse(PlayerStopTransport.matches(task,snapshot+snapshot))
+            for(other in listOf(task.copy(uid=10124),task.copy(uid=9999),task.copy(uid=110123),
+                task.copy(id=id.reversed()),task.copy(id=id+";id"),task.copy(task=0),task.copy(task=25),
+                task.copy(target=CloseTarget.entries.single{it!=target}))){
+                assertFalse(PlayerStopTransport.matches(other,snapshot))
+            }
+        }
+    }
+
     @Test fun fullSizedSnapshotFramesCanBeSplitAndCoalesced(){
         val result=ShellV2Result(windowDump=true)
         val first=packet(1,ByteArray(65536){65})

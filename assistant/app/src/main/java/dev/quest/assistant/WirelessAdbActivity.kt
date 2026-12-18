@@ -50,6 +50,7 @@ class WirelessAdbActivity:Activity(){
         }
         fun button(title:String,run:()->Unit)=Button(this).apply{text=title;isAllCaps=false;setOnClickListener{run()}}
         root.addView(label("Wireless ADB — automatic setup"))
+        root.addView(label("Pairing lasts for this session. A request to close YouTube or Stremio may stop the entire player, including playback and unsaved activity."))
         root.addView(label("Android Settings opens beside this panel. Select Wireless debugging, then Pair device with pairing code. Keep that Android dialog open. Enter the six-digit code here; when the pairing port is detected, pairing and connection run automatically. Android's authorization code is never read from another app or sent online."))
         root.addView(button("Open Android Developer Options beside this panel"){openSettings()})
         discoveryStatus=label("Discovering this headset's advertised ports…");root.addView(discoveryStatus)

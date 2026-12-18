@@ -427,7 +427,7 @@ class PanelActivity : Activity() {
         shellStatusView=label(shellControl.status(),16f)
         content.addView(shellStatusView)
         content.addView(action("Wireless ADB pairing"){openWirelessPairing()})
-        content.addView(label("Automatic local port discovery and connection without a computer or Shizuku. Open the Android pairing-code dialog and enter its six digits; manual ports remain available if discovery fails. Pairing authorization lasts for this session.",13f,soft))
+        content.addView(label("Automatic local port discovery and connection without a computer or Shizuku. Open the Android pairing-code dialog and enter its six digits; manual ports remain available if discovery fails. Pairing lasts for this session. Closing YouTube or Stremio can end the whole player and discard unsaved activity.",13f,soft))
         content.addView(action("Disconnect wireless ADB"){LocalWirelessAdb.disconnect();session.report("Wireless authorization forgotten. Remove the paired device in Android Settings to revoke its OS-side key.");refreshShellStatus()})
         content.addView(label("For Shizuku, start the official service with authorized wireless or USB debugging. Choose Start Rosie, then Connect to Shizuku and grant access.",14f,soft))
         content.addView(label("Try “Set brightness to 40 percent” or “Make Stremio 50% bigger”. Rosie checks the result. Volume and status work without this connection. Force-stop can discard unsaved work.",13f,soft))

@@ -135,9 +135,20 @@ internal object LocalWirelessAdb {
         }
         synchronized(lock){
             if(grant!==current||cancelled.get())return null
-            current.panels.finishRead(ticket,cancelled,eligible,observed)
+            current.panels.finishRead(ticket,cancelled,eligible,observed,filtered)
         }
         return filtered
+    }
+    /** A hidden player may have a task but no resizable panel. Bind to the
+     * complete filtered snapshot, then consume that exact read at dispatch. */
+    fun stopPlayer(epoch:Long,cancelled:AtomicBoolean,task:PlayerTask,revalidate:()->Boolean):Boolean {
+        val current=grant?.takeIf{it.epoch==epoch&&it.port!=null}?:return false
+        val snapshot=synchronized(lock){
+            if(grant!==current)return false
+            current.panels.snapshot(cancelled,SystemClock.elapsedRealtime())?:return false
+        }
+        if(!PlayerStopTransport.matches(task,snapshot.text))return false
+        return panelOperation(current,cancelled,Operation.PlayerStop(task,snapshot,revalidate))?.isBlank()==true
     }
     /** Dispatch acknowledgement only. The caller checks the same panel's measured size. */
     fun resizePanel(epoch:Long,cancelled:AtomicBoolean,id:String,width:Int,height:Int):Boolean {
@@ -166,12 +177,14 @@ internal object LocalWirelessAdb {
         data object Check:Operation()
         data class Stop(val target:String):Operation()
         data object Snapshot:Operation()
+        class PlayerStop(val task:PlayerTask,val snapshot:WindowPermit.Snapshot,val revalidate:()->Boolean):Operation()
         class Brightness(val raw:Int,val unchanged:()->Boolean):Operation()
         class Resize(val id:String,val width:Int,val height:Int,val ticket:Long):Operation()
         fun destination()=when(this){
             Check->"shell,v2,raw:id -u"
             is Stop->{require(ShellAppPolicy.allowedName(target));"shell,v2,raw:am force-stop --user 0 "+target}
             Snapshot->"shell,v2,raw:"+WindowTransport.SNAPSHOT_COMMAND
+            is PlayerStop->"shell,v2,raw:am "+PlayerStopTransport.arguments(task.target).joinToString(" ")
             is Brightness->"shell,v2,raw:cmd display set-brightness "+requireNotNull(QuestBrightness.argument(raw))
             is Resize->"shell,v2,raw:"+requireNotNull(WindowTransport.resizeCommand(id,width,height))
         }
@@ -245,6 +258,9 @@ internal object LocalWirelessAdb {
                 if(cnxn.command!=CNXN)throw IOException("Authenticated ADB connection not confirmed")
                 // The grant can be revoked, replaced or rebound while TLS is connecting.
                 if(op is Operation.Brightness&&!op.unchanged())throw IOException("Brightness state changed")
+                // The callback may consult the UI thread. Never hold the grant
+                // lock across that call. Recheck the same grant below.
+                if(op is Operation.PlayerStop&&!op.revalidate())throw IOException("Player authorization ended")
                 val destination=(op.destination()+"\u0000").toByteArray(Charsets.UTF_8)
                 synchronized(lock){
                     checkLive(cancelled,deadline)
@@ -252,6 +268,9 @@ internal object LocalWirelessAdb {
                     if(op is Operation.Resize&&
                         !current.panels.consume(op.ticket,cancelled,op.id,SystemClock.elapsedRealtime()))
                         throw IOException("Window observation expired")
+                    if(op is Operation.PlayerStop&&
+                        !current.panels.consume(op.snapshot,cancelled,SystemClock.elapsedRealtime()))
+                        throw IOException("Player observation expired")
                     write(o,OPEN,1,0,destination)
                 }
                 val okay=read(i)

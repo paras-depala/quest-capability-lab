@@ -13,15 +13,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A dispatched close never cascades into another write, even on an ambiguous result. */
 internal object MediaWindowClose {
     fun run(context: Context, app: MediaApp, epoch: Long, token: AtomicBoolean,
-            allowElevated: Boolean, allowForceStop: Boolean, check: () -> Boolean): String {
+            allowElevated: Boolean, wireless: Boolean, check: () -> Boolean): String {
         val target = CloseTarget.entries.singleOrNull { it.app == app }
             ?: return "I can close only YouTube or Stremio 2D here."
         if (Looper.myLooper() == Looper.getMainLooper()) return "Window control is unavailable."
-        return Request(context, target, epoch, token, allowElevated, allowForceStop, check).execute()
+        return Request(context, target, epoch, token, allowElevated, wireless, check).execute()
     }
 
     private class Request(val context: Context, val target: CloseTarget, val epoch: Long,
-                          val token: AtomicBoolean, val elevated: Boolean, val forceStop: Boolean,
+                          val token: AtomicBoolean, val elevated: Boolean, val wireless: Boolean,
                           val check: () -> Boolean) {
         private val main = Handler(Looper.getMainLooper())
         private val apps = InstalledApps(context)
@@ -40,10 +40,29 @@ internal object MediaWindowClose {
             finally { job.cancel(false) }
         }
 
+        private fun deviceAllowed() = elevated && live() && onMain {
+            media() && AssistantSession.shellToolsAllowed && AssistantSession.appsPreauthorized
+        }
+
+        private fun connectionHelp(snapshot: String?): String = when {
+            !AssistantSession.shellToolsAllowed -> "Device control is off in Custom access. $manual"
+            !elevated -> "To close $name without a visible X, open Device control and choose Wireless ADB pairing."
+            snapshot != null -> "I couldn’t identify one open $name task. $manual"
+            wireless -> "Check the Wireless ADB connection in Device control. $manual"
+            !runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false) ->
+                "The selected device service is offline. You can use Wireless ADB pairing in Device control."
+            !runCatching { rikka.shizuku.Shizuku.checkSelfPermission() ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED }.getOrDefault(false) ->
+                "Allow Quest Assistant in Shizuku’s Authorized applications to close $name."
+            else -> "I couldn’t read the Quest window list. Check Device control in Rosie’s menu."
+        }
+
         fun execute(): String {
-            return try {
+            var access: MediaCloseAccess? = null
+            try {
                 if (!live()) return uncertain
-                val owner = apps.panelOwner(target.app.name.lowercase(), null)?.takeIf { it.first == target.pkg }
+                val label = target.app.name.lowercase()
+                val owner = apps.panelOwner(label, null)?.takeIf { it.first == target.pkg }
                     ?: return "I couldn’t identify an eligible $name app."
                 val initial = onMain {
                     val service = if (media()) MediaNavigation.closeService() else null
@@ -51,87 +70,83 @@ internal object MediaWindowClose {
                     val active = service?.activePlaybackTarget()?.takeIf { it.packageName == target.pkg }
                     service?.let { MediaCloseAccess(it, target) } to active
                 } ?: return "Another task is using media controls."
-                val access = initial.first
-                val first = access?.let { observe(it) }
-                if (!live()) return uncertain
-                if (first != null && !first.complete && first.panel == null)
-                    return "I couldn’t identify one $name window. $manual"
-                val wireless = elevated && LocalWirelessAdb.ready(epoch)
                 val shell = if (elevated && !wireless) PanelShell(context, token) else null
-                shell.use {
-                    fun read(): String? {
-                        if (!elevated || !live()) return null
-                        return if (wireless) LocalWirelessAdb.panelSnapshot(epoch, token) else shell?.snapshot()
-                    }
-                    val before = if (first?.control != null || target.canStop(elevated, forceStop))
-                        read()?.let { PanelGeometry.find(it, target.pkg, owner.second) } else null
+                val detail = shell.use {
+                    fun read() = if (!deviceAllowed()) null else if (wireless)
+                        LocalWirelessAdb.panelSnapshot(epoch, token) else shell?.snapshot()
+                    val snapshot = read()
+                    val before = PlayerTask.find(snapshot, target, owner.second)
                     if (!live()) return uncertain
-                    if (access != null && first?.control != null && first.panel != null && first.complete) {
-                        val accepted = onMain {
-                            if (!media()) false else try {
-                                access.open()
-                                access.dispatch(first, ::media)
-                            } finally { access.restore() }
-                        }
+
+                    // Prefer the window's own control. Give Android time to publish the
+                    // interactive windows and never toggle the flag between reads.
+                    val windows = initial.first
+                    access = windows
+                    val first = windows?.let {
+                        onMain { if (media()) it.open() }
+                        Thread.sleep(120L)
+                        observe(it) ?: run { Thread.sleep(120L); observe(it) }
+                    }
+                    if (!live()) return uncertain
+                    if (windows != null && first?.actionable == true && first.panel != null) {
+                        val accepted = onMain { media() && windows.dispatch(first, ::media) }
                         if (!accepted) return "$uncertain $manual"
-                        if (before != null && verifySpatial(before, ::read)) return "The $name window closed."
+                        if (before != null) {
+                            val outcome = PlayerClose.verify(before, ::deviceAllowed, ::read) { Thread.sleep(200L) }
+                            return receipt(outcome)
+                        }
                         var absent = false
                         repeat(5) {
                             if (!live()) return uncertain
                             Thread.sleep(220L)
-                            val gone = observe(access, true)?.gone(first.panel) == true
+                            val gone = observe(windows, true)?.gone(first.panel) == true
                             if (gone && absent && live()) return "I can no longer see the $name window. Closure is unconfirmed."
                             absent = gone
                         }
                         return "$uncertain $manual"
                     }
 
-                    // Only Stremio 2D, a fresh unique visible panel and the existing
-                    // destructive-action preapproval. Never force-stop Google apps.
-                    if (before != null && target.canStop(elevated, forceStop) && (access == null || first?.complete == true)) {
-                        fun samePanel(): Boolean {
-                            if (!live()) return false
-                            val launcher = apps.mediaLauncher(MediaApp.STREMIO, true).target ?: return false
-                            if (launcher.packageName != target.pkg || !apps.forceStopEligible(launcher) ||
-                                apps.panelOwner("stremio", null) != owner) return false
-                            if (read()?.let { PanelGeometry.find(it, target.pkg, owner.second) } != before) return false
-                            return onMain { live() && AssistantSession.shellToolsAllowed &&
-                                AssistantSession.allActionsPreauthorized && AssistantSession.appsPreauthorized }
-                        }
-                        val accepted = if (wireless)
-                            samePanel() && LocalWirelessAdb.forceStop(target.pkg, epoch, token).successful
-                        else PanelShell.stopStremio(context, token, ::samePanel)
-                        if (!accepted) return "$uncertain $manual"
-                        if (verifySpatial(before, ::read)) return "The $name window closed."
-                        return "Android accepted the $name force-stop. Window closure is unconfirmed."
+                    // Only the direct local close grammar can request this. The user's
+                    // existing app, media, device and Android grants must all still be
+                    // current. No generic force-stop privilege is granted or used.
+                    if (before != null) {
+                        fun revalidate(): Boolean = deviceAllowed() &&
+                            apps.panelOwner(label, null) == owner && deviceAllowed()
+                        val outcome = PlayerClose.stop(before, ::deviceAllowed, ::read, { task ->
+                            if (!revalidate()) false
+                            else if (wireless) LocalWirelessAdb.stopPlayer(epoch, token, task, ::revalidate)
+                            else shell?.stopPlayer(task) == true
+                        }) { Thread.sleep(200L) }
+                        return receipt(outcome)
                     }
+                    connectionHelp(snapshot)
                 }
                 val active = initial.second
-                if (active != null && live() && (first == null || first.panel?.window == active.windowId) &&
-                    pause(active)) return "$name paused. $manual"
-                "I couldn’t find a safe close control for $name. $manual"
+                if (active != null && live() && pause(active)) return "$name paused. $detail"
+                return detail
             } catch (_: Exception) {
-                "$uncertain $manual"
-            } finally { ended.set(true) }
+                return "$uncertain $manual"
+            } finally {
+                ended.set(true)
+                access?.let { windows ->
+                    // Do not leave inventory access enabled on timeout or cancellation.
+                    main.post { runCatching { windows.restore() } }
+                }
+            }
+        }
+
+        private fun receipt(result: PlayerClose.Result): String {
+            android.util.Log.i("QuestMediaClose", "result=" + result.name + " target=" + target.name)
+            return when (result) {
+                PlayerClose.Result.CLOSED -> "The $name window closed."
+                PlayerClose.Result.CHANGED -> "The $name window changed. I stopped."
+                PlayerClose.Result.INTERRUPTED -> "Device control ended. $uncertain"
+                PlayerClose.Result.UNCONFIRMED -> "$uncertain $manual"
+            }
         }
 
         private fun observe(access: MediaCloseAccess, verify: Boolean = false): MediaCloseAccess.Frame? = onMain {
-            if (!media()) null else try {
-                access.open()
-                access.observe(verify)
-            } finally { access.restore() }
-        }
-
-        private fun verifySpatial(before: PanelGeometry, read: () -> String?): Boolean {
-            var absent = false
-            repeat(4) {
-                if (!live()) return false
-                Thread.sleep(180L)
-                val gone = target.gone(before, read())
-                if (absent && gone && live()) return true
-                absent = gone
-            }
-            return false
+            if (!media()) null else runCatching { access.observe(verify) }.getOrNull()
         }
 
         // No generic Back or Home action. Only the already-bound active player

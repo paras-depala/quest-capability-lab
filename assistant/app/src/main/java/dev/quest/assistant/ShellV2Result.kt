@@ -17,8 +17,10 @@ internal object WindowTransport {
         "layerType","hosted","topImmersive").map{"      $it:"}+
         listOf("         taskId=","         topActivity=")
 
+    fun validWindowId(id:String)=id.length==36&&uuid.matches(id)
+
     fun resizeCommand(id:String,width:Int,height:Int):String? {
-        if(id.length!=36||!uuid.matches(id)||width !in 320..4096||height !in 300..3072)return null
+        if(!validWindowId(id)||width !in 320..4096||height !in 300..3072)return null
         return "cmd volumetric_window set size $id $width $height"
     }
 
@@ -52,6 +54,10 @@ internal object WindowTransport {
 /** Owned by one grant and serialized with its revocation. A read after dispatch is
  * verification only, even when the shell acknowledgment was lost. */
 internal class WindowPermit {
+    // Identity matters. A newer read invalidates a pending dispatch even
+    // when its filtered window list contains exactly the same text.
+    class Snapshot(val text:String)
+    private var latest:Snapshot?=null
     private val spent=WeakHashMap<AtomicBoolean,Boolean>()
     private var version=0L
     private var owner:AtomicBoolean?=null
@@ -59,22 +65,37 @@ internal class WindowPermit {
     private var observed=0L
 
     fun beginRead():Long {
+        latest=null
         owner=null
         ids=emptySet()
         return ++version
     }
-    fun finishRead(ticket:Long,request:AtomicBoolean,panels:Set<String>,now:Long){
+    fun finishRead(ticket:Long,request:AtomicBoolean,panels:Set<String>,now:Long,filtered:String?=null){
         if(ticket!=version||request.get()||request in spent)return
         owner=request
         ids=panels
+        latest=filtered?.let(::Snapshot)
         observed=now
     }
+    private fun live(request:AtomicBoolean,now:Long)=
+        owner===request&&!request.get()&&now-observed in 0L..2000L
+
     fun ticket(request:AtomicBoolean,id:String,now:Long):Long? =
-        version.takeIf{owner===request&&!request.get()&&id in ids&&now-observed in 0L..2000L}
+        version.takeIf{live(request,now)&&id in ids}
+
+    fun snapshot(request:AtomicBoolean,now:Long):Snapshot? = latest?.takeIf{live(request,now)}
 
     fun consume(ticket:Long,request:AtomicBoolean,id:String,now:Long):Boolean {
         if(ticket!=this.ticket(request,id,now))return false
+        return spend(request)
+    }
+    fun consume(snapshot:Snapshot,request:AtomicBoolean,now:Long):Boolean {
+        if(snapshot!==this.snapshot(request,now))return false
+        return spend(request)
+    }
+    private fun spend(request:AtomicBoolean):Boolean {
         spent[request]=true
+        latest=null
         owner=null
         ids=emptySet()
         return true

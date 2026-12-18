@@ -288,6 +288,7 @@ internal object AssistantSession {
         else LocalWirelessAdb.disconnect()
         allActionsPreauthorized=access.maySkipCloseApproval(allowClose)
         shellToolsAllowed=access.shellAllowed
+        if(!shellToolsAllowed)shizukuChosen=false
         changed()
         if(discoverModels&&account?.enabled==true&&models.isEmpty()&&!busy)refreshModels()
     }
@@ -340,6 +341,7 @@ internal object AssistantSession {
     private fun stopOperationalWork(){
         cancelDeviceTask()
         shizukuDisconnected=false
+        shizukuChosen=false
         stopEpisodeLookup()
         lastStremioEpisode=null
         acceptanceMediaSetup=null;mediaSettingsOpen=false
@@ -820,7 +822,9 @@ internal object AssistantSession {
     fun resetCheckEvidence(){checkEvidence=MediaEvidence.UNVERIFIED}
     private var recentStream:RecentStream?=null
     private var shizukuDisconnected=false
+    private var shizukuChosen=false
     fun shizukuConnectionWanted(wanted:Boolean){
+        shizukuChosen=wanted
         shizukuDisconnected=!wanted
         if(!wanted)cancelDeviceTask()
     }
@@ -914,7 +918,6 @@ internal object AssistantSession {
         }
     }
 
-    /** Screen and session ownership are rechecked on the UI thread. No blocking shell work there. */
     /** Foreground, room and background use the same scoped local action.
      * The window is expected to change on success, so keep the grants and
      * original conversation bound without requiring Rosie to retain focus. */
@@ -928,12 +931,14 @@ internal object AssistantSession {
         checkEvidence=MediaEvidence.UNVERIFIED
         when(command){
             is PlayerAppClose->{
-                val elevated=shellToolsAllowed&&(!shizukuDisconnected||LocalWirelessAdb.ready(epoch))
-                val preapproved=allActionsPreauthorized
+                // Primary route is this app's local Android pairing. An optional
+                // service must be explicitly selected in this Rosie session.
+                val wireless=LocalWirelessAdb.ready(epoch)
+                val elevated=shellToolsAllowed&&(wireless||shizukuChosen)
                 val title=if(command.app==MediaApp.YOUTUBE)"YouTube" else "Stremio 2D"
                 if(pausedPlayer?.target?.app==command.app)pausedPlayer=null
                 runDeviceTask("Closing $title…",allowed,requiresShell=false){_,token,check->
-                    MediaWindowClose.run(app,command.app,epoch,token,elevated,preapproved,check)
+                    MediaWindowClose.run(app,command.app,epoch,token,elevated,wireless,check)
                 }
             }
             is YouTubeSidebar->{

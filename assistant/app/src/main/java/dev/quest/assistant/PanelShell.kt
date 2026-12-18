@@ -17,26 +17,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One request, from initial observation through verification. Always use on a worker with use {}. */
-internal class PanelShell private constructor(context: Context, private val cancelled: AtomicBoolean,
-                                              private val stopService: Boolean) : Closeable {
-    constructor(context: Context, cancelled: AtomicBoolean) : this(context, cancelled, false)
-    companion object {
-        /** Reuse the restricted, independently validating service. Neither the
-         * caller nor the model can supply a package, user, or shell command. */
-        fun stopStremio(context: Context, cancelled: AtomicBoolean, revalidate: () -> Boolean): Boolean {
-            val target = CloseTarget.STREMIO
-            return PanelShell(context, cancelled, true).use { link ->
-                link.transact(QuestShellService.CHECK, {}, { it.readInt() }) == 0 && revalidate() &&
-                    link.transact(QuestShellService.FORCE_STOP, { it.writeString(target.pkg) }, { it.readInt() }) == 0
-            }
-        }
-    }
+internal class PanelShell(context: Context, private val cancelled: AtomicBoolean) : Closeable {
     private val main = Handler(Looper.getMainLooper())
-    private val args = if (stopService)
-        Shizuku.UserServiceArgs(ComponentName(context, QuestShellService::class.java))
-            .tag("quest-stop-" + UUID.randomUUID()).processNameSuffix("quest_stop").daemon(false).version(7)
-    else Shizuku.UserServiceArgs(ComponentName(context, PanelShellService::class.java))
-        .tag("quest-panel-" + UUID.randomUUID()).processNameSuffix("quest_panel").daemon(false).version(1)
+    private val args = Shizuku.UserServiceArgs(ComponentName(context, PanelShellService::class.java))
+        .tag("quest-panel-" + UUID.randomUUID()).processNameSuffix("quest_panel").daemon(false).version(2)
     private val connected = CountDownLatch(1)
     private val closed = AtomicBoolean()
     private var started = false
@@ -91,6 +75,21 @@ internal class PanelShell private constructor(context: Context, private val canc
 
     fun snapshot(): String? = transact(PanelShellService.SNAPSHOT, {}, { it.readString() })
 
+    // Reuse the service that observed this task. Never send a package or
+    // command over Binder. The transaction selects a single fixed app.
+    fun stopPlayer(task: PlayerTask): Boolean {
+        if (!started || !PlayerStopTransport.valid(task)) return false
+        val code = when (task.target) {
+            CloseTarget.YOUTUBE -> PanelShellService.STOP_YOUTUBE
+            CloseTarget.STREMIO -> PanelShellService.STOP_STREMIO
+        }
+        return transact(code, {
+            it.writeInt(task.uid)
+            it.writeString(task.id)
+            it.writeInt(task.task)
+        }, { it.readBoolean() }) == true
+    }
+
     fun resize(id: String, width: Int, height: Int): Boolean {
         if (!started || WindowTransport.resizeCommand(id, width, height) == null) return false
         return transact(PanelShellService.RESIZE, {
@@ -105,7 +104,7 @@ internal class PanelShell private constructor(context: Context, private val canc
         val reply = Parcel.obtain()
         try {
             if (!connect()) return null
-            request.writeInterfaceToken(if (stopService) QuestShellService.DESCRIPTOR else PanelShellService.DESCRIPTOR)
+            request.writeInterfaceToken(PanelShellService.DESCRIPTOR)
             write(request)
             if (closed.get() || cancelled.get() || binder?.transact(code, request, reply, 0) != true) return null
             reply.readException()
@@ -124,5 +123,17 @@ internal class PanelShell private constructor(context: Context, private val canc
         connected.countDown()
         // Serialize teardown with bind and callbacks, including a bind that timed out.
         if (started) main.post { runCatching { Shizuku.unbindUserService(args, connection, true) } }
+    }
+}
+
+/** Both transports use the exact same task binding and fixed am arguments. */
+internal object PlayerStopTransport {
+    fun valid(task: PlayerTask) = task.uid in 10000..99999 && task.task > 0 && WindowTransport.validWindowId(task.id)
+
+    fun matches(task: PlayerTask, snapshot: String?) =
+        valid(task) && PlayerTask.find(snapshot, task.target, task.uid) == task
+
+    fun arguments(target: CloseTarget): List<String> = when (target) {
+        CloseTarget.YOUTUBE, CloseTarget.STREMIO -> listOf("stop-app", "--user", "0", target.pkg)
     }
 }
