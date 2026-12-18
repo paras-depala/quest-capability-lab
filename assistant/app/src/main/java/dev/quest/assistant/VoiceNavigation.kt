@@ -232,7 +232,7 @@ internal class VoiceNavigation(private val activity:Activity,
                             session.operationToken()!=op||session.nativePermissionEpoch!=epoch||
                             session.activeThreadId()!=thread||session.mode!=mode||!session.mediaPreauthorized||
                             !session.resuming(time)||session.checkEvidence!=MediaEvidence.RESUMED||
-                            current==null||MediaNavigation.playbackTarget()!=current)false
+                            current==null||MediaNavigation.voiceTarget()!=current)false
                         else{
                             halt()
                             session.controlPlayback(PlaybackControl.PAUSE,current,::focused)

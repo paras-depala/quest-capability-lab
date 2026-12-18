@@ -33,6 +33,20 @@ import kotlin.math.sin
 
 /** Real native MR room, based on the validated Capability Lab renderer. */
 class RoomActivity : AppSystemActivity() {
+    internal companion object {
+        private var resumedRoom=java.lang.ref.WeakReference<RoomActivity>(null)
+
+        // Spatial SDK panels live on a separate display. Read the attached
+        // control tree's own ID, since accessibility can rebind mid-session.
+        fun livePanel():YouTubeWindowAccess.RoomPanel? {
+            if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())return null
+            val room=resumedRoom.get()?.takeIf{it.inputReady()&&!it.isFinishing&&!it.isDestroyed}?:return null
+            val view=room.controls?.takeIf{it.isAttachedToWindow&&it.isShown}?:return null
+            val display=view.display?.takeIf{it.isValid&&it.displayId>0}?:return null
+            val window=view.createAccessibilityNodeInfo().windowId
+            return YouTubeWindowAccess.RoomPanel(display.displayId,window)
+        }
+    }
     private lateinit var mruk: MRUKFeature
     private lateinit var roomAudio: RoomAudio
     override fun audioPauseMode() = com.meta.spatial.runtime.AudioPauseMode.MANUAL
@@ -105,11 +119,13 @@ class RoomActivity : AppSystemActivity() {
     override fun onResume(){
         super.onResume()
         active=true
+        resumedRoom=java.lang.ref.WeakReference(this)
         selection.focus(inputReady())
         voice.attach()
         scheduleCheck()
     }
     private fun detach(){
+        if(resumedRoom.get()===this)resumedRoom.clear()
         RoomPanelCheck.cancel()
         selection.focus(false)
         if(::voice.isInitialized)voice.detach()

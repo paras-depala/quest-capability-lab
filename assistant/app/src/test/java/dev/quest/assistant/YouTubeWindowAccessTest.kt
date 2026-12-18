@@ -62,4 +62,26 @@ class YouTubeWindowAccessTest {
         assertNull(select(rosie, rosie, vr.copy(id = rosie.id)))
         assertNull(select(home, home, vr.copy(active = true)))
     }
+
+    @Test fun focusedPrivateRoomDisplayCanOwnTheVisibleVrPanel() {
+        val live=YouTubeWindowAccess.RoomPanel(36,191)
+        val scene=rosie.copy(id=191,type=-1,display=36,focused=true,active=true,room=live)
+        val active=rosie.copy(id=191)
+        assertEquals(10,select(active,scene,vr))
+        assertEquals(10,select(null,scene,vr))
+        assertNull(select(active,scene,vr.copy(type=-1)))
+        assertNull(select(active,scene,vr,vr.copy(id=13)))
+        assertNull(select(active,scene,vr,home.copy(type=Window.TYPE_INPUT_METHOD)))
+    }
+
+    @Test fun undefinedTypeRequiresTheExactLiveRoomOwner() {
+        val scene=rosie.copy(type=-1,display=36,active=true,focused=true,
+            room=YouTubeWindowAccess.RoomPanel(36,rosie.id))
+        for(bad in listOf(scene.copy(room=null),scene.copy(display=0),scene.copy(display=37),
+            scene.copy(room=YouTubeWindowAccess.RoomPanel(36,15)),scene.copy(active=false,focused=false),
+            scene.copy(type=Window.TYPE_SYSTEM),scene.copy(pkg=home.pkg,system=true),
+            scene.copy(pkg=vr.pkg),scene.copy(metadata="Permission dialogue"),scene.copy(safe=false))){
+            assertNull(select(rosie,bad,vr))
+        }
+    }
 }

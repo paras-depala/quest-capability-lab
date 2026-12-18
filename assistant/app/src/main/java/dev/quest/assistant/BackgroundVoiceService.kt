@@ -579,7 +579,7 @@ class BackgroundVoiceService : Service() {
             speak("Enable playback controls.")
             return
         }
-        val target = MediaNavigation.playbackTarget()
+        val target = if(control!=null)MediaNavigation.voiceTarget() else MediaNavigation.playbackTarget()
         if (target == null || control == null && target.app != MediaApp.STREMIO) {
             speak(if (control == null) "Focus Stremio to play the next episode."
                 else "Focus the player.")

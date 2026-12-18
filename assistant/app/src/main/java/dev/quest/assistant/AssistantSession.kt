@@ -1055,7 +1055,7 @@ internal object AssistantSession {
         val epoch=nativePermissionEpoch
         val thread=activeThread
         val allowed={canFollow(step)&&nativePermissionEpoch==epoch&&thread==activeThread&&scope()}
-        val current=MediaNavigation.playbackTarget()
+        val current=if(step is MediaConversation.Control)MediaNavigation.voiceTarget() else MediaNavigation.playbackTarget()
         when(step){
             is MediaConversation.Resize->resizePanel(step.request,allowed)
             is PlayerCommand->runPlayer(step,current,allowed)
