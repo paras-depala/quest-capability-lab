@@ -148,4 +148,30 @@ class YouTubeQuestSidebarTest {
         assertNull(seek.next(6,more.copy(rows=more.rows.reversed())))
         assertNull(seek.next(6,more.copy(rows=more.rows.mapIndexed{i,r->if(i==5)r.copy(title="playing") else r})))
     }
+
+    @Test fun upAfterTheFirstScrollBelongsToTheOuterPanel() {
+        val up=YouTubeSidebar.Scroll(false)
+        val checked=mutableListOf<Int>()
+        val choice=after.sidebar(up){node,forward->
+            checked.add(node)
+            node==3&&!forward
+        } as Sidebar.Ready
+        assertEquals(listOf(4,3),checked)
+        assertEquals(3,choice.node)
+        assertEquals(SidebarAction.UP,choice.action)
+        assertTrue(before.sidebarMoved(choice))
+        assertFalse(after.sidebarMoved(choice))
+        assertEquals(4,(after.sidebar(up){_,_->true} as Sidebar.Ready).node)
+        assertNotEquals(choice,after.sidebar(up){_,_->true})
+        assertTrue(after.sidebar(up){_,_->false} is Sidebar.Missing)
+    }
+
+    @Test fun scrollFallbackNeverTargetsOtherContainersOrChangesSelection() {
+        assertEquals(3,(after.sidebar(down){node,forward->node==3&&forward} as Sidebar.Ready).node)
+        assertTrue(after.sidebar(down){node,_->node==2} is Sidebar.Missing)
+        val masked=YouTubeUi(panel(true)+Node(parent=2,labels=listOf("Ad 1 of 2")))
+        assertTrue(masked.sidebar(down){_,_->true} is Sidebar.Missing)
+        val play=YouTubeSidebar.Play(6)
+        assertEquals(after.sidebar(play),after.sidebar(play){_,_->error("not a scroll")})
+    }
 }

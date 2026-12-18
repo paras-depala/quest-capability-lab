@@ -667,7 +667,10 @@ class MediaNavigationService:AccessibilityService(){
                 return cancelTask("I couldn't track video ${request.index} across the sidebar. No video was selected.")
             }
         }else request
-        val chosen=when(val choice=view.sidebar(effective)){
+        fun plan(screen:YouTubeUi,snapshot:List<Node>)=screen.sidebar(effective){index,down->
+            scrollAction(snapshot[index].info,down)!=null
+        }
+        val chosen=when(val choice=plan(view,nodes)){
             is YouTubeUi.Sidebar.Missing->return cancelTask(choice.reason)
             is YouTubeUi.Sidebar.Ready->choice
         }
@@ -676,7 +679,7 @@ class MediaNavigationService:AccessibilityService(){
         if(root==null||root.packageName?.toString()!=vr||root.windowId!=t.request.contextWindow||!t.permitted())
             return cancelTask("YouTube lost focus before the sidebar action.",MediaEvidence.INTERRUPTED)
         val fresh=collect(root,vr)
-        if(youtubeUi(fresh).sidebar(effective)!=chosen||fresh[chosen.node].info!=nodes[chosen.node].info)
+        if(plan(youtubeUi(fresh),fresh)!=chosen||fresh[chosen.node].info!=nodes[chosen.node].info)
             return cancelTask("The YouTube sidebar changed. Please repeat the request.")
         val node=fresh[chosen.node].info
         val action=when(chosen.action){
@@ -707,7 +710,8 @@ class MediaNavigationService:AccessibilityService(){
                 300L
             }
         }
-        android.util.Log.i("QuestYouTube","sidebar_accepted="+chosen.action.name)
+        val outer=fresh[chosen.node].id.endsWith("/engagement_panel_top_level_container")
+        android.util.Log.i("QuestYouTube","sidebar_accepted="+chosen.action.name+" outer="+outer)
     }
 
     internal fun beginPlayback(control:PlaybackControl,target:PlaybackTarget,permitted:()->Boolean,complete:(MediaOutcome)->Unit):Boolean{

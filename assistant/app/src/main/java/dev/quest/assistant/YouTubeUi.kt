@@ -665,7 +665,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return Sidebar.Missing("YouTube didn't expose a unique way to close this sidebar.")
     }
 
-    fun sidebar(command:YouTubeSidebar):Sidebar {
+    fun sidebar(command:YouTubeSidebar,canScroll:((Int,Boolean)->Boolean)?=null):Sidebar {
         sidebarProblem()?.let{return Sidebar.Missing(it)}
         val panel=3
         val heading=playerHeading().orEmpty()
@@ -689,8 +689,17 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         if(!header&&rows.none{it.click!=null})
             return Sidebar.Missing("I couldn't verify a playable row in the scrolled YouTube sidebar.")
         if(command==YouTubeSidebar.Close)return sidebarClose(heading,rows)
-        if(command is YouTubeSidebar.Scroll)return Sidebar.Ready(
-            if(command.down)SidebarAction.DOWN else SidebarAction.UP,list,heading,rows)
+        if(command is YouTubeSidebar.Scroll){
+            // The list can be at its first item while the surrounding ScrollView
+            // has moved the title off screen. Only the latter then offers Up.
+            // Pick exactly one owner before dispatch. Never retry a rejected action.
+            val target=when{
+                canScroll==null||canScroll(list,command.down)->list
+                canScroll(panel,command.down)->panel
+                else->return Sidebar.Missing("YouTube doesn't offer more scrolling in that direction here.")
+            }
+            return Sidebar.Ready(if(command.down)SidebarAction.DOWN else SidebarAction.UP,target,heading,rows)
+        }
         val number=(command as YouTubeSidebar.Play).index
         if(number !in 1..rows.size)return Sidebar.Missing("Video $number isn't visible in the YouTube sidebar.")
         if(rows.any{it.bounds!=null}&&(rows.any{it.bounds==null}||
