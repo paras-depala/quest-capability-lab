@@ -23,6 +23,17 @@ class MediaRulesTest{
         assertNull(MediaRules.parse("Play Example then launch another app in Stromio 2D"))
         assertNull(MediaRules.parse("Play Example on Stromio Player"))
     }
+    @Test fun everyStremioRequestIncludingImplicitFollowUpsUsesOnly2D(){
+        for (text in listOf("Search Stremio for Overlord", "Find Overlord on Streamio",
+            "Play Wistoria on Stremio", "Play Overlord S1E1", "Play the next episode",
+            "Play next episode in Stremio", "Play Overlord S1E1 in Stremio 2D")) {
+            val request = requireNotNull(MediaRules.parse(text)) { text }
+            assertEquals(text, MediaApp.STREMIO, request.app)
+            assertTrue(text, request.stremio2DOnly)
+        }
+        assertFalse(MediaRules.parse("Search Netflix for Stremio")!!.stremio2DOnly)
+        assertFalse(MediaRules.parse("Play Stremio on YouTube")!!.stremio2DOnly)
+    }
     @Test fun rejectsUnsupportedAndCompoundRequests(){
         assertNull(MediaRules.parse("Play a game in Settings"))
         assertNull(MediaRules.parse("Play foo then buy something on YouTube"))

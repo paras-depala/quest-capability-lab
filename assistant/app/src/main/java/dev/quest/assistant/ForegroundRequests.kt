@@ -55,6 +55,11 @@ internal class ForegroundRequests(
         val valid = { session.nativePermissionEpoch == epoch && thread == session.activeThreadId() &&
             (!spoken || listening()) }
         when (route) {
+            is ForegroundRequest.Window -> {
+                quiet()
+                session.runPlayerWindow(route.command, valid)
+                return Result.HANDLED
+            }
             is ForegroundRequest.Device -> return device(route.command, spoken)
             is ForegroundRequest.Launch -> return launch(route.request)
             is ForegroundRequest.Navigate -> {

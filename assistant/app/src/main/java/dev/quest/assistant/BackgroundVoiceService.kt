@@ -316,9 +316,20 @@ class BackgroundVoiceService : Service() {
                         val current=if(players!=null&&!abort&&value!=null)MediaNavigation.playbackTarget() else null
                         val echo=value!=null&&(speaking||SystemClock.elapsedRealtime()<echoUntil)&&VoiceTurnRouter.echo(value.text,lastSpoken)
                         val local=if(armedTarget?.packageName=="com.stremio.twod")ContinuousVoice.localPlayer(value) else null
+                        val scroll=if(value!=null&&RoutineControls.clear(value,true)&&current!=null&&current==armedTarget)
+                            PlayerWindowRequest.scroll(value.text,current) else null
                         if(abort)acceptTurn(value,interruptOnly)
                         else if(players?.stale(value,current){session.playerAnswer(it)!=null}==true){
                             trace("ignored kind=stale_owner")
+                        }
+                        else if(scroll!=null){
+                            if(!echo&&!session.busy&&!interruptOnly&&(!barge||cut)&&
+                                window.awake(SystemClock.elapsedRealtime())&&session.mediaPreauthorized&&
+                                MediaNavigation.playbackTarget()==current){
+                                if(barge)stopSpeech()
+                                ContinuousChecks.stop()
+                                session.runPlayerWindow(scroll,::canListen)
+                            }
                         }
                         else if(local!=null&&value!=null){
                             val text=ContinuousVoice.clean(value.text)
@@ -359,6 +370,7 @@ class BackgroundVoiceService : Service() {
                                 runPlaybackAction(PlaybackControl.RESUME,current)
                             }else trace("ignored media=false kind=resume_scope")
                         }else if(!echo&&(!barge||cut&&(value?.usableForControl()==true||
+                            RoutineControls.retain(value,true)||
                             QuestControl.spoken(value,media=true)!=null||QuestControl.settingsPrompt(value,media=true)))){
                             acceptTurn(value,interruptOnly,if(cut)mediaPlaying() else null)
                         }else trace(if(echo)"ignored kind=echo" else "ignored kind=barge_gate")
@@ -455,19 +467,27 @@ class BackgroundVoiceService : Service() {
                     ContinuousChecks.stop()
                     trace("headset_command kind="+(if(local is QuestCommand.Open)local.name else local.javaClass.simpleName))
                     session.runQuestCommand(local,scope=::canListen)
-                }else if(!headset)route(ContinuousVoice.clean(value.text),value.usableForControl())
+                }else if(!headset)route(ContinuousVoice.clean(value.text),value.usableForControl(),
+                    explicitMedia=RoutineControls.retain(value,nearby))
             }else trace("ignored media="+nearby+" kind="+ContinuousVoice.kind(value)+" reason="+rejection.name)
         }
     }
 
-    private fun route(text:String,confident:Boolean,synthetic:Boolean=false){
+    private fun route(text:String,confident:Boolean,synthetic:Boolean=false,explicitMedia:Boolean=false){
         if(text.isBlank()||!canListen()||session.busy)return
         if(!synthetic)ContinuousChecks.stop()
         // The typed local path above owns headset commands. Synthetic media
         // jobs and conversational fallback may never promote one.
         if(QuestCommand.parse(text)!=null)return
+        PlayerWindowRequest.parse(text)?.let { command ->
+            if(synthetic||!explicitMedia)return
+            trace("local_window="+command.javaClass.simpleName)
+            session.runPlayerWindow(command) { permitted() && window.awake(SystemClock.elapsedRealtime()) &&
+                !VisionCapture.capturing() && !session.mediaSettingsOpen }
+            return
+        }
         MediaLaunch.parse(text)?.let { launch ->
-            if(synthetic||!confident)return
+            if(synthetic||!explicitMedia)return
             if(session.appsPreauthorized)session.reportLocalReply(InstalledApps(this).openMedia(launch).detail)
             else session.reportLocalReply("App access is off in Custom access.")
             return

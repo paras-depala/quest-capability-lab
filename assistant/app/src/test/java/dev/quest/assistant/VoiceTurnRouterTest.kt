@@ -20,7 +20,7 @@ class VoiceTurnRouterTest {
         val phrase="Open Acceptance Checks"
         assertEquals(VoiceTurn.Control(UiSpeech("click",HeadsetAcceptance.TITLE)),
             VoiceTurnRouter.route(heard(phrase),false,false,false))
-        assertTrue(VoiceTurnRouter.route(heard(phrase,.65f),false,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard(phrase,.65f),false,false,true) is VoiceTurn.Control)
         assertTrue(VoiceTurnRouter.route(heard(phrase),false,false,true,true) is VoiceTurn.Ignored)
     }
     @Test fun conversationalSpeechDoesNotNeedWakeWord(){
@@ -31,7 +31,7 @@ class VoiceTurnRouterTest {
     @Test fun onlyClearLocalCommandsCanDispatch(){
         assertEquals(VoiceTurn.Control(UiSpeech("click","Permissions")),VoiceTurnRouter.route(heard("Open permissions"),false,false,true))
         assertEquals(VoiceTurn.Control(UiSpeech("check","Installed apps")),VoiceTurnRouter.route(heard("Assistant check Installed apps"),true,false,true))
-        assertTrue(VoiceTurnRouter.route(heard("Open permissions",.65f),false,false,true) is VoiceTurn.Ignored)
+        assertTrue(VoiceTurnRouter.route(heard("Open permissions",.65f),false,false,true) is VoiceTurn.Control)
         assertTrue(VoiceTurnRouter.route(heard("Approve"),false,false,true) is VoiceTurn.Ignored)
         assertEquals(VoiceTurn.Control(UiSpeech("open media","YOUTUBE")),
             VoiceTurnRouter.route(heard("Open YouTube"),false,false,false))

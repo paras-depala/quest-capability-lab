@@ -94,6 +94,38 @@ internal fun questScenarios() {
         check(ForegroundRequest.resolve("Open YouTube", review = true) == ForegroundRequest.Unclear)
         check(effects.isEmpty())
     }
+    scenario("close during playback survives short capture and stays local") {
+        for ((phrase, app) in listOf("Close the YouTube app" to MediaApp.YOUTUBE,
+            "Close Stremio" to MediaApp.STREMIO, "Close Stremio 2D" to MediaApp.STREMIO)) {
+            val v = QuietTranscript(phrase, .45f, .10f)
+            check(QuietDecoder.retain(v, 32_000, false, false, true, true))
+            check(ContinuousVoice.briefAllowed(v, false))
+            check(ContinuousVoice.accept(v, true, false, ""))
+            check(VoiceTurnRouter.route(v, false, false, false, media = true) == VoiceTurn.Prompt(phrase))
+            check(ForegroundRequest.resolve(phrase) == ForegroundRequest.Window(PlayerAppClose(app)))
+            check(!ContinuousVoice.accept(v, true, false, "You can say $phrase"))
+            check(!ContinuousVoice.accept(v.copy(confidence = .44f), true, false, ""))
+        }
+        check(effects.isEmpty())
+    }
+    scenario("sidebar selection cannot cross a window or become a search result") {
+        val player = PlaybackTarget(MediaApp.YOUTUBE, MediaApp.YOUTUBE.packages.first(), 101)
+        for ((phrase, action) in listOf("Close the sidebar" to YouTubeSidebar.Close,
+            "Play the first video in the sidebar" to YouTubeSidebar.Play(1),
+            "Play the 3rd video in the sidebar" to YouTubeSidebar.Play(3),
+            "Scroll down in the YouTube sidebar" to YouTubeSidebar.Scroll(true))) {
+            val turn = ContinuousVoice.TurnPlayers(player)
+            val v = QuietTranscript(phrase, .62f, .08f)
+            turn.queue(1, player)
+            turn.select(1)
+            check(!turn.stale(v, player))
+            check(turn.stale(v, player.copy(windowId = 103)))
+            check(ContinuousVoice.accept(v, true, false, ""))
+            check(ForegroundRequest.resolve(phrase) == ForegroundRequest.Window(action))
+            check(VoiceTurnRouter.route(v, false, true, false) is VoiceTurn.Ignored)
+        }
+        check(effects.isEmpty())
+    }
     scenario("room low confidence player command stays bound to one window") {
         val target = PlaybackTarget(MediaApp.STREMIO, "com.stremio.twod", 31)
         val spoken = QuietTranscript("Open subtitles",.45f,.02f)

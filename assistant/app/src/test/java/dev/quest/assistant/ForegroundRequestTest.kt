@@ -23,7 +23,8 @@ class ForegroundRequestTest {
             assertTrue(text, action is ForegroundRequest.Navigate)
             val turn = VoiceTurnRouter.route(QuietTranscript(text, .96f, .04f), false, false, true)
             assertEquals(text, VoiceTurn.Control((action as ForegroundRequest.Navigate).command), turn)
-            assertTrue(VoiceTurnRouter.route(QuietTranscript(text, .65f, .04f), false, false, true) is VoiceTurn.Ignored)
+            assertEquals(turn, VoiceTurnRouter.route(QuietTranscript(text, .65f, .04f), false, false, true))
+            assertTrue(VoiceTurnRouter.route(QuietTranscript(text, .44f, .04f), false, false, true) is VoiceTurn.Ignored)
         }
     }
 

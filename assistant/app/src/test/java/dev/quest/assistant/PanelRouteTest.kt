@@ -30,7 +30,7 @@ class PanelRouteTest {
         }
     }
 
-    @Test fun noArbitraryClickOrActionAndNoNavigationFromAnUncertainTranscript() {
+    @Test fun noArbitraryClickOrActionAndNoNavigationBelowTheLocalFloor() {
         for (text in listOf("History", "Tell me how to open tools", "Please don't open history",
             "Open history and send", "Open history\nopen tools", "Open settings://voice", "Open ChatGPT",
             "Open new chat", "Open delete local chat", "Open approve", "Open buy now", "Open billing",
@@ -43,7 +43,8 @@ class PanelRouteTest {
         assertNull(PanelRoute.from(UiSpeech("click", "Menu", "approve")))
         assertNull(VoiceUiWords.natural("bring up history", true))
         val low = QuietTranscript("Open tools", .55f, .08f)
-        assertTrue(VoiceTurnRouter.route(low, false, false, true) is VoiceTurn.Ignored)
+        assertEquals(VoiceTurn.Control(UiSpeech("click", "Tools")), VoiceTurnRouter.route(low, false, false, true))
+        assertTrue(VoiceTurnRouter.route(low.copy(confidence = .44f), false, false, true) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(QuietTranscript("Open tools", .94f, .08f), false, true, true) is VoiceTurn.Ignored)
     }
 

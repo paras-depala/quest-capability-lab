@@ -77,7 +77,7 @@ internal object DeviceTools {
             .put(tool("stop_avatar_motion","Set the local avatar movement preference to Stationary.",schema()))
         if(includeApps){
             if(includeMedia)functions.put(EpisodeTool.definition()).put(MovieTool.definition()).put(YouTubeTool.definition())
-            functions.put(tool("find_installed_apps","Search the headset's OS-visible installed app launcher entries by specific app name, such as YouTube or StreamYard, or exact package ID. Do not search unrelated applications. Does not reveal running apps, screen or browser tabs. Returns selectable:true only for a unique match.",schema("query")))
+            functions.put(tool("find_installed_apps","Search the headset's OS-visible installed app launcher entries by specific app name, such as YouTube or StreamYard, or exact package ID. Stremio and Stremio 2D both require com.stremio.twod. Never substitute a different package. Do not search unrelated applications. Does not reveal running apps, screen or browser tabs. Returns selectable:true only for a unique match.",schema("query")))
                 .put(tool("launch_installed_app","Launch a real installed app using the exact package identifier of a selectable:true match returned by find_installed_apps earlier in THIS request. Never guess a package, choose an ambiguous match, substitute a website or open an app store. Success confirms only that the OS accepted the launcher request.",schema("package")))
                 .put(tool("open_app_settings","Open the system app details/settings for a selectable:true package discovered earlier in THIS request, only when the user explicitly wants app settings or agrees to a manual app-management step. Does NOT close, force stop or change settings.",schema("package")))
         }
@@ -180,6 +180,16 @@ internal object NativeAgent {
             executor:NativeExecutor,episodeScope:EpisodeTool.Scope?=null,mediaChoice:String?=null,
             settingsPages:List<String> = emptyList(),onStatus:(String)->Unit={}):AgentAnswer {
         val input=JSONArray(initial.toString())
+        // A literal launch or close has a known destination. Model-proposed
+        // discovery and effects must stay bound to that app in every round.
+        val userText=initial.optJSONObject(initial.length()-1)?.takeIf{it.optString("role")=="user"}
+            ?.opt("content") as? String
+        val stremioAction=when {
+            userText==null -> null
+            MediaLaunch.parse(userText)?.app==MediaApp.STREMIO -> "launch_installed_app"
+            DirectClose.target(userText)==MediaApp.STREMIO_2D_PACKAGE -> "force_stop_app"
+            else -> null
+        }
         val usedIds=mutableSetOf<String>()
         val audit=mutableListOf<String>()
         fun result(text:String):AgentAnswer {
@@ -250,6 +260,13 @@ internal object NativeAgent {
                 val action=DeviceTools.parse(call)
                 if(!validId.matches(id)||!usedIds.add(id)||action==null)
                     return result("Stopped: a device call was invalid or repeated. No action from that call was run.")
+                if(stremioAction!=null&&when(action.name){
+                    "find_installed_apps" -> InstalledAppSearch.fixedPackage(action.value)==null
+                    "launch_installed_app","open_app_settings","force_stop_app" ->
+                        action.name!=stremioAction||action.value!=MediaApp.STREMIO_2D_PACKAGE
+                    "open_website" -> true
+                    else -> false
+                })return result("The proposed action did not match your Stremio 2D request. I stopped.")
                 onStatus("Local device action: "+action.name)
                 val actual=executor.execute(action,cancelled)
                 audit.add(actual.audit(action))

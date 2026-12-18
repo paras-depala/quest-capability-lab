@@ -7,6 +7,30 @@ internal sealed class VoiceTurn {
     data class Prompt(val text:String):VoiceTurn()
     data class Ignored(val reason:String):VoiceTurn()
 }
+/** The lower score is scoped to a fixed, local grammar. It cannot authorize a generic click,
+ * permission change, approval, payment, prompt or model tool. */
+internal object RoutineControls {
+    fun clear(value: QuietTranscript, media: Boolean) =
+        value.confidence in .45f..1f && value.noSpeech in 0f..(if (media) .35f else .45f) &&
+            value.recoveredTrack == null
+
+    fun mediaAction(text: String) = PlayerWindowRequest.parse(text) != null || MediaLaunch.parse(text) != null
+
+    fun retain(value: QuietTranscript?, media: Boolean) =
+        value != null && clear(value, media) && mediaAction(value.text)
+
+    fun local(command: UiSpeech) = when (command.verb) {
+        "up", "down", "top", "bottom", "read", "help", "calibrate", "open media" -> true
+        "click" -> command.target in setOf("Work avatar", "Chat avatar", "Back to avatars",
+            "Room", "Room controls", "Conversation", "Bring avatars into view", "Stop avatar movement",
+            "Open room setup", HeadsetAcceptance.TITLE) || PanelRoute.from(command)?.let {
+                it !in setOf(PanelRoute.SAVE, PanelRoute.DOWNLOAD, PanelRoute.OFFICIAL,
+                    PanelRoute.GPTS, PanelRoute.IMAGES, PanelRoute.CODEX)
+            } == true
+        else -> false
+    }
+}
+
 internal object VoiceTurnRouter {
     // Reject fragments of the spoken answer before any control or submission.
     fun echo(text:String,reply:String):Boolean {
@@ -26,11 +50,16 @@ internal object VoiceTurnRouter {
         if(value==null)return VoiceTurn.Ignored("No clear speech recognized.")
         if(AbortWords.command(value.text)!=null)return VoiceTurn.Ignored("Stop command unclear; please repeat.")
         val text=value.text.trim()
+        val clear=RoutineControls.clear(value,media)
+        val weak=VoiceTurn.Ignored(if(value.noSpeech>(if(media).35f else .45f))
+            "Too little speech detected. Try again closer to the microphone."
+            else "I couldn't make out the command. Please repeat it.")
+        if(!modal&&PlayerWindowRequest.parse(text)!=null)
+            return if(clear)VoiceTurn.Prompt(text) else weak
         // Exact app labels (e.g. "Headset controls") precede the broader
         // system-settings grammar. An active dialog keeps its own controls.
         if(!modal)PanelRoute.spoken(text)?.let {
-            return if(value.usableForControl()&&value.confidence<=1f&&value.noSpeech>=0f)
-                VoiceTurn.Control(it) else VoiceTurn.Ignored("Control recognition uncertain; please repeat.")
+            return if(clear)VoiceTurn.Control(it) else weak
         }
         // The panel reparses this exact text before any conversation fallback.
         // Keep a failed headset request out of every other command path.
@@ -38,6 +67,9 @@ internal object VoiceTurnRouter {
             return if(QuestControl.spoken(value,media)!=null)VoiceTurn.Prompt(text)
                 else VoiceTurn.Ignored("Too little speech detected.")
         }
+        val control=VoiceUiWords.natural(text,modal)
+        if(control!=null&&!modal&&RoutineControls.local(control))
+            return if(clear)VoiceTurn.Control(control) else weak
         if(!value.usableForPrompt())return VoiceTurn.Ignored(
             if(value.noSpeech>.70f)"Too little speech detected. Wait for Listening, then speak."
             else "I couldn't make out the words. Please try again.")
@@ -50,12 +82,9 @@ internal object VoiceTurnRouter {
             return if(QuestControl.settingsPrompt(value,media))VoiceTurn.Prompt(text)
                 else VoiceTurn.Ignored("I couldn’t tell which page you wanted.")
         }
-        val control=VoiceUiWords.natural(text,modal)
         if(control!=null){
-            val unsafeLaunch = control.verb=="open media" &&
-                (value.confidence !in 0f..1f || value.noSpeech !in 0f..1f || media && value.noSpeech>.35f)
-            if(!value.usableForControl() || unsafeLaunch)
-                return VoiceTurn.Ignored("Control recognition uncertain; please repeat.")
+            if(!value.usableForControl()||value.confidence>1f||value.noSpeech<0f)
+                return VoiceTurn.Ignored("I need clearer speech for this control. Please repeat it.")
             return VoiceTurn.Control(control)
         }
         if(modal)return VoiceTurn.Ignored("A menu is open. Say a control label, or say Assistant help.")

@@ -246,7 +246,10 @@ internal class VoiceNavigation(private val activity:Activity,
                     return@QuietSpeechCapture
                 }
                 val scoped=(decision as? ForegroundMedia.Local)?.step
-                val route=if(decision==ForegroundMedia.Status)VoiceTurn.Control(UiSpeech("local status"))
+                val scroll=if(!modal&&!busy()&&!stopOnly&&current!=null&&binding?.target==current&&
+                    value!=null&&RoutineControls.clear(value,true))PlayerWindowRequest.scroll(value.text,current) else null
+                val route=if(scroll!=null)VoiceTurn.Prompt(if(scroll.down)"Scroll down in the YouTube sidebar" else "Scroll up in the YouTube sidebar")
+                    else if(decision==ForegroundMedia.Status)VoiceTurn.Control(UiSpeech("local status"))
                     else VoiceTurnRouter.route(value,modal,busy(),canConverse(),stopOnly||playing&&!talkOver,media=mediaNow||talkOver)
                 val cut=talkOver&&(holding||abort)&&(scoped!=null||route !is VoiceTurn.Ignored)
                 if(cut)holding=false // Do not restart audio just before cancelling it.

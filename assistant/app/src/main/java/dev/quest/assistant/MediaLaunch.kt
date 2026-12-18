@@ -3,8 +3,8 @@ package dev.quest.assistant
 import java.util.Locale
 
 /** Only a whole request to open a supported app. Never parse a query or title as a launcher. */
-internal data class MediaLaunch(val app: MediaApp, val stremio2DOnly: Boolean = false) {
-    fun command() = UiSpeech("open media", app.name, if (stremio2DOnly) "2d" else "")
+internal data class MediaLaunch(val app: MediaApp, val stremio2DOnly: Boolean = app == MediaApp.STREMIO) {
+    fun command() = UiSpeech("open media", app.name, if (app == MediaApp.STREMIO) "2d" else "")
 
     companion object {
         private val spaces = Regex(" +")
@@ -37,7 +37,7 @@ internal data class MediaLaunch(val app: MediaApp, val stremio2DOnly: Boolean = 
             val base = target.replace(twoD, "")
             val explicit2D = base != target
             if (stremio.matches(base) || explicit2D && base in setOf("strem u", "stream u", "stremu", "streamu"))
-                return MediaLaunch(MediaApp.STREMIO, explicit2D)
+                return MediaLaunch(MediaApp.STREMIO)
             return null
         }
     }

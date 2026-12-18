@@ -1182,7 +1182,7 @@ class PanelActivity : Activity() {
         if(!foreground||!session.voiceModeActive||!session.microphoneAllowed||session.busy||
             !window.decorView.hasWindowFocus()||submitDialog!=null||bridge.hasPendingApproval()||
             voiceApprovals.isActive()||replySpeaking||session.policy==null)return
-        if(composer.text.toString().isNotBlank()){
+        if(composer.text.toString().isNotBlank()&&PlayerWindowRequest.parse(text)==null){
             voiceDetail="An unsent draft is present. Say Assistant clear draft first."
             updateVoiceLine();return
         }

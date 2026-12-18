@@ -3,6 +3,7 @@ package dev.quest.assistant
 /** One routing order for explicit submissions from either foreground surface.
  * Context lookups may consume a pending answer, so evaluate each at most once. */
 internal sealed interface ForegroundRequest {
+    data class Window(val command: PlayerWindowRequest) : ForegroundRequest
     data class Device(val command: QuestCommand) : ForegroundRequest
     data class Launch(val request: MediaLaunch) : ForegroundRequest
     data class Navigate(val command: UiSpeech) : ForegroundRequest
@@ -16,6 +17,7 @@ internal sealed interface ForegroundRequest {
                     player: (String) -> PlayerCommand? = { null },
                     movie: (String) -> MediaRequest? = { null }): ForegroundRequest {
             if (review || recognized?.confirmAppName == true) return Unclear
+            PlayerWindowRequest.parse(text)?.let { return Window(it) }
             PanelRoute.spoken(text)?.let { return Navigate(it) }
             QuestCommand.parse(text)?.let { return Device(it) }
             MediaLaunch.parse(text)?.let { return Launch(it) }

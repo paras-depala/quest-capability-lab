@@ -14,7 +14,7 @@ A standalone assistant for Quest 3 and Quest 3S. The Android package is `dev.que
 
 **Start listening** in the room lets you talk to either avatar without a wake word. The room shows listening, local transcription, processing and reply status. Say **Stop** to interrupt, **Stop listening** to turn off the mic, or **Repeat** to hear the last answer. Switching between Chat and Work keeps the same conversation. Speaking leaves the text in the message box alone.
 
-Say or type **Bring up Stremio**, **Open Stremio 2D**, **Can you open YouTube?** or **Launch Netflix**. A clear launch request uses an installed native app directly. It needs app access, with no ChatGPT request or accessibility step. Explicit 2D requests stay on Stremio 2D. Horizon OS decides whether and where the window appears. For media search, playback and subtitles, leave media accessibility enabled.
+Say or type **Bring up Stremio**, **Open Stremio 2D**, **Can you open YouTube?** or **Launch Netflix**. A clear launch request uses an installed native app directly. It needs app access, with no ChatGPT request or accessibility step. Both **Stremio** and **Stremio 2D** mean the installed 2D app (`com.stremio.twod`) for opening, playback and closing. Horizon OS decides whether and where the window appears. For media search, playback and subtitles, leave media accessibility enabled.
 
 Start listening from either the room or the main window. Both use the same microphone setup, speech recognition, interruption controls and request handler. With background listening enabled in **Custom access**, the service takes over when you leave Rosie for another app. If background access is off or Android declines the service, voice stays in the focused Rosie surface. Starting the room alone never turns the microphone on.
 
@@ -88,6 +88,14 @@ The named developer job `assistant/scripts/check-panel-resize.py --job stremio-p
 **Start Rosie** turns on the microphone. By default Rosie listens across apps while the headset is awake and speaks replies. Nearby speech can trigger requests. Recognition runs locally. Requests and relevant conversation context can go to ChatGPT. **Stop listening** releases the mic. **Stop** interrupts the reply or task. **Menu → End session** returns to typing.
 
 **Menu → Custom access** saves individual choices for the mic, background use, spoken replies with and without voice, spoken approvals, app and media control, room geometry, device tools and local history. Clear requests run directly. Upgrading removes the earlier per-request confirmation settings and keeps individual capability choices. If the app name or speech is unclear, Rosie may ask you to repeat it. Android, Meta, accessibility, account, device pairing and screen capture still use their own permission flows. Remote actions still need approval. Force-stopping an app can discard unsaved work and requires approval unless explicitly allowed for this session. Payments and chargeable transactions are unavailable.
+
+## Voice controls during video playback
+
+Say **Close YouTube**, **Close the YouTube app**, **Close Stremio** or **Close Stremio 2D**. These are local requests from the room, main window or background listener. Rosie looks for a close action belonging to the named window. If the OS exposes no safe close action, Rosie can try to pause the same player and explain how to use the window X. A pause or a window disappearing from the accessibility list alone does not confirm closure. A connected and preauthorised device-control service can also stop an eligible Stremio 2D panel.
+
+With the YouTube VR sidebar visible, say **Close the sidebar**, **Play the second video in the sidebar**, **Play the 3rd video in the sidebar** or **Scroll down in the YouTube sidebar**. Counting starts at one in the currently visible list. Try **Scroll up** or **Scroll down** while YouTube has focus. Rosie checks the list again after scrolling and looks for the matching video in the player after selection.
+
+Exact routine commands use the 45% local recognition floor with silence, echo, ownership and cancellation checks. This does not weaken approval, payment or destructive-action controls.
 
 ## Stremio 2D player controls
 

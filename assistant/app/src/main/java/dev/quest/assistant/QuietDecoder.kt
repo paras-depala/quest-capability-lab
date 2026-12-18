@@ -81,6 +81,7 @@ internal object QuietDecoder {
 
     fun retain(value:QuietTranscript?,samples:Int,paused:Boolean,stremio:Boolean,barge:Boolean,
                media:Boolean=false):Boolean {
+        if(RoutineControls.retain(value,media||barge))return true
         if(stremio&&AbortWords.recognized(value)!=null)return true
         if(QuestControl.spoken(value,media||barge)!=null||QuestControl.settingsPrompt(value,media||barge))return true
         if(barge)return stremio&&samples in 32_000..64_000&&ContinuousVoice.localPlayer(value)!=null

@@ -20,7 +20,8 @@ class MediaLaunchTest {
         )
         for ((app, requests) in phrases) for (text in requests) {
             assertEquals(text, MediaLaunch(app), MediaLaunch.parse(text))
-            assertEquals(text, VoiceTurn.Control(UiSpeech("open media", app.name)), route(text))
+            val variant = if (app == MediaApp.STREMIO) "2d" else ""
+            assertEquals(text, VoiceTurn.Control(UiSpeech("open media", app.name, variant)), route(text))
         }
     }
 
@@ -30,7 +31,9 @@ class MediaLaunchTest {
             val clear = QuietTranscript(text, .90f, .10f)
             for (media in listOf(true, false)) {
                 assertTrue(text, ContinuousVoice.accept(clear, media, false, ""))
-                assertFalse(text, ContinuousVoice.accept(clear.copy(confidence = .79f), media, false, ""))
+                assertTrue(text, ContinuousVoice.accept(clear.copy(confidence = .79f), media, false, ""))
+                assertTrue(text, ContinuousVoice.accept(clear.copy(confidence = .45f), media, false, ""))
+                assertFalse(text, ContinuousVoice.accept(clear.copy(confidence = .44f), media, false, ""))
                 assertFalse(text, ContinuousVoice.accept(clear, media, false, "I heard $text."))
                 assertEquals(MediaLaunch.parse(text)!!.command(), VoiceUiWords.natural(ContinuousVoice.clean(text), false))
             }
@@ -45,8 +48,8 @@ class MediaLaunchTest {
         assertNotEquals("virtual desktop", MediaLaunch.requestedName("Launch Virtual Desktop and buy a game"))
     }
 
-    @Test fun explicit2DIsNeverBroadenedToAnotherLauncher() {
-        for (text in listOf("Bring up Stremio 2D", "Please open Stream IO two D",
+    @Test fun bareAndExplicitStremioAlwaysChooseTheSame2DLauncher() {
+        for (text in listOf("Open Stremio", "Bring up Stremio 2D", "Please open Stream IO two D",
             "Open Stremio2D", "Start Strem U2D", "Launch the Stromio-2D application.")) {
             assertEquals(text, MediaLaunch(MediaApp.STREMIO, true), MediaLaunch.parse(text))
             assertEquals(text, VoiceTurn.Control(UiSpeech("open media", "STREMIO", "2d")), route(text))
@@ -55,8 +58,9 @@ class MediaLaunchTest {
 
     @Test fun aLaunchRequiresClearSpeechAndTheRightContext() {
         val text = "Bring up Stremio"
-        assertTrue(route(text, .45f) is VoiceTurn.Ignored)
-        assertTrue(route(text, .79f) is VoiceTurn.Ignored)
+        assertTrue(route(text, .44f) is VoiceTurn.Ignored)
+        assertEquals(route(text), route(text, .45f))
+        assertEquals(route(text), route(text, .79f))
         assertTrue(route(text, 1.1f) is VoiceTurn.Ignored)
         assertTrue(route(text, silence = -.1f) is VoiceTurn.Ignored)
         assertTrue(VoiceTurnRouter.route(QuietTranscript(text, .9f, .40f),

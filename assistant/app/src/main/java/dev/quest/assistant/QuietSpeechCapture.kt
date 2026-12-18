@@ -139,7 +139,8 @@ internal class QuietSpeechCapture(private val context:Context,
         continuous||shortPreview->({v,n->QuietDecoder.retain(v,n,pausedPlayer,stremioPicker,!continuous,mediaNearby)})
         // Panel and other barge-in captures do not inherit continuous media
         // recovery. A scoped settings question must still meet the prompt threshold.
-        else->({v,_->QuestControl.spoken(v,mediaNearby||onHold!=null)!=null||
+        else->({v,_->RoutineControls.retain(v,mediaNearby||onHold!=null)||
+            QuestControl.spoken(v,mediaNearby||onHold!=null)!=null||
             QuestControl.settingsPrompt(v,mediaNearby||onHold!=null)})
     }
 

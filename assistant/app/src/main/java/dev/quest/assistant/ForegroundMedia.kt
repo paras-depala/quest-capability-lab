@@ -21,6 +21,10 @@ internal object ForegroundMedia {
         val armed = players?.target
         val bound = authorized && armed != null && armed == current
         val text = ContinuousVoice.clean(value.text)
+        // Let the shared router validate local actions and explain any failure.
+        // A weak player parser or pending track answer must never consume them.
+        if (!resuming && value.recoveredTrack == null && (RoutineControls.mediaAction(value.text) ||
+            bound && PlayerWindowRequest.scroll(value.text, current) != null)) return Ordinary
         val clarification = answer(text)
         val weak = ContinuousVoice.localPlayer(value)
         val scoped = if (weak != null && bound) ForegroundTurns.player(value, armed, current) { clarification } else null
@@ -43,6 +47,8 @@ internal object ForegroundMedia {
                 Local(MediaConversation.Control(PlaybackControl.RESUME)) else Ignore
         }
         if (weak != null) return scoped?.let { Local(it) } ?: Ignore
+        if (value.recoveredTrack == null && (PanelRoute.spoken(value.text) != null ||
+            VoiceUiWords.natural(value.text, false)?.let(RoutineControls::local) == true)) return Ordinary
         // Even without audible media a low-scoring player phrase must not
         // be reinterpreted as a prompt and reparsed by the foreground tools.
         if (!value.usableForControl() && (clarification != null || MediaConversation.control(text) != null ||

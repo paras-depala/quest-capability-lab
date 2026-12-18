@@ -49,6 +49,37 @@ class NativeAgentTest {
         assertNull(DeviceTools.bridgeAction("get_status",""))
         assertNotNull(DeviceTools.bridgeAction("open_website","youtube"))
     }
+    @Test fun literalStremioRequestsRejectModelSubstitutionsBeforeDispatch(){
+        for(prompt in listOf("Open Stremio","Close Stremio 2D")){
+            val input=start()
+            input.getJSONObject(0).put("content",prompt)
+            for(proposal in listOf(call("find_installed_apps","""{"query":"Stremio VR"}"""),
+                call("launch_installed_app","""{"package":"com.stremio.one"}"""),
+                call("force_stop_app","""{"package":"com.stremio.vrone"}"""),
+                call(if(prompt.startsWith("Open"))"force_stop_app" else "launch_installed_app",
+                    """{"package":"com.stremio.twod"}"""),
+                call("open_website","""{"site":"youtube"}"""))){
+                val answer=NativeAgent.run(input,AtomicBoolean(false),{turn(proposal)},
+                    NativeExecutor{_,_->error("Unexpected substitute")})
+                assertFalse(answer.hasToolResults)
+                assertTrue(answer.text.contains("Stremio 2D"))
+            }
+        }
+    }
+    @Test fun verified2DTargetStillRequiresNormalDiscoveryAndExecution(){
+        val input=start()
+        input.getJSONObject(0).put("content","Open Stremio")
+        val actions=mutableListOf<DeviceAction>()
+        NativeAgent.run(input,AtomicBoolean(false),{
+            when(actions.size){
+                0->turn(call("find_installed_apps","""{"query":"Stremio"}"""))
+                1->turn(call("launch_installed_app","""{"package":"com.stremio.twod"}""",id="call_b"))
+                else->ModelTurn("Done",JSONArray())
+            }
+        },NativeExecutor{action,_->actions.add(action);ok()})
+        assertEquals(listOf(DeviceAction("find_installed_apps","Stremio"),
+            DeviceAction("launch_installed_app","com.stremio.twod")),actions)
+    }
     @Test fun resultAndReasoningAreReplayed(){
         val reasoning=JSONObject().put("type","reasoning").put("encrypted_content","opaque")
         val first=turn(reasoning,call())

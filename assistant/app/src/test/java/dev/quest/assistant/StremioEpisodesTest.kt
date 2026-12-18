@@ -28,7 +28,7 @@ class StremioEpisodesTest {
         assertEquals("Breaking Bad",request.query)
         assertEquals(EpisodeSelection.Exact(first.number),request.episode)
         assertTrue(request.stremio2DOnly)
-        assertFalse(MediaRules.parse("Play Breaking Bad season 1 episode 1 on Stremio")!!.stremio2DOnly)
+        assertTrue(MediaRules.parse("Play Breaking Bad season 1 episode 1 on Stremio")!!.stremio2DOnly)
         assertNull(MediaRules.parse("Don't play Breaking Bad season 1 episode 1 in Stremio 2D"))
     }
 

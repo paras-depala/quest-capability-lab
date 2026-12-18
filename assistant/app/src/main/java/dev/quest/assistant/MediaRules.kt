@@ -5,9 +5,13 @@ import java.util.Locale
 internal enum class MediaApp(val title:String,val packages:List<String>,private val launcherLabels:Set<String>){
     YOUTUBE("YouTube",listOf("com.google.android.apps.youtube.vr.oculus","com.google.android.youtube.vr",
         "com.google.android.youtube","com.google.android.youtube.tv"),setOf("youtube","youtubevr")),
-    STREMIO("Stremio",listOf("com.stremio.twod","com.stremio.one","com.stremio.one.tv","com.stremio.vrone"),
-        setOf("stremio","stremio2d","stremiovr")),
+    STREMIO("Stremio",listOf("com.stremio.twod"),setOf("stremio","stremio2d")),
     NETFLIX("Netflix",listOf("com.netflix.mediaclient","com.netflix.ninja"),setOf("netflix"));
+
+    companion object {
+        // The same exact package gates launcher selection, deep links and player binding.
+        val STREMIO_2D_PACKAGE: String get() = STREMIO.packages.single()
+    }
 
     fun recognizableLabel(label:String)=InstalledAppSearch.normalized(label) in launcherLabels
 
@@ -17,7 +21,7 @@ internal enum class MediaApp(val title:String,val packages:List<String>,private 
 }
 internal data class PlayerIdentity(val series:StremioSeries,val episode:StremioEpisode?)
 internal data class MediaRequest(val app:MediaApp,val query:String,val play:Boolean,val topic:Boolean,
-                                 val episode:EpisodeSelection?=null,val stremio2DOnly:Boolean=false,
+                                 val episode:EpisodeSelection?=null,val stremio2DOnly:Boolean=app==MediaApp.STREMIO,
                                  val confirmAppName:Boolean=false,val youtube:YouTubeTool.Target?=null,
                                  val pick:MediaConversation.Pick?=null,val recovery:StreamRecovery?=null,
                                  val seekSeconds:Int?=null,val contextWindow:Int?=null,
@@ -75,7 +79,6 @@ internal object MediaRules{
             else -> MediaApp.STREMIO
         }
         val confirmAppName=app==MediaApp.STREMIO&&!stremioName.matches(appName)
-        val stremio2D=app==MediaApp.STREMIO&&appName.endsWith("d",ignoreCase=true)
         val raw=(first?.groupValues?.get(2)?:second!!.groupValues[2]).trim()
         val about=if(app==MediaApp.YOUTUBE)topic.matchEntire(raw) else null
         // A channel or unfinished reference needs interpretation before search.
@@ -88,7 +91,7 @@ internal object MediaRules{
         if(unsafe(query)||confirmAppName&&verb!="play")return null
         if(app==MediaApp.STREMIO&&verb=="play"){
             if(!confirmAppName&&normalized(query) in setOf("next episode","the next episode"))
-                return MediaRequest(app,"",true,false,EpisodeSelection.Next,stremio2D)
+                return MediaRequest(app,"",true,false,EpisodeSelection.Next)
             val (title,parsed)=StremioEpisodeRules.parseTitle(query.trimEnd(',', '.', ';', ' '))
             // Preserve exact local commands. A destination suffix can otherwise
             // turn a complete episode-first request into a missing-number reply.
@@ -96,10 +99,10 @@ internal object MediaRules{
             val episode=if(parsed==EpisodeSelection.EarliestUnwatched && EpisodeTool.hasOrdinal(query))
                 EpisodeSelection.Incomplete else parsed
             if(unsafe(title)||normalized(title).isBlank()||confirmAppName&&episode !is EpisodeSelection.Exact)return null
-            return MediaRequest(app,title,play=true,topic=false,episode=episode,stremio2DOnly=stremio2D,
+            return MediaRequest(app,title,play=true,topic=false,episode=episode,
                 confirmAppName=confirmAppName)
         }
-        return MediaRequest(app,query,verb=="play",about!=null,stremio2DOnly=stremio2D)
+        return MediaRequest(app,query,verb=="play",about!=null)
     }
     private val sensitive=Regex("""\b(?:password|passcode|pin|sign in|log in|login|sign up|register|account settings|payments?|billing|credit card|debit card|purchases?|buy|rent|rental|subscribe|subscriptions?|upgrade|free trial|start trial|checkout|check out now|donate|donation|join membership|pay|paid plan|place order|renew membership|add funds|send money|transfer funds|top up|in app purchases?|sponsored|advertisement|ad choices)\b""")
     private val price=Regex("""(?:\p{Sc}\s*\d|\d\s*\p{Sc})""")

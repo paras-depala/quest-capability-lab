@@ -915,12 +915,60 @@ internal object AssistantSession {
     }
 
     /** Screen and session ownership are rechecked on the UI thread. No blocking shell work there. */
-    private fun runDeviceTask(label:String,allowed:()->Boolean,
+    /** Foreground, room and background use the same scoped local action.
+     * The window is expected to change on success, so keep the grants and
+     * original conversation bound without requiring Rosie to retain focus. */
+    fun runPlayerWindow(command:PlayerWindowRequest,scope:()->Boolean){
+        if(busy||!scope())return
+        if(!appsPreauthorized){reportLocalReply("App access is off in Custom access.");return}
+        if(!mediaPreauthorized){reportLocalReply("Media control is off in Custom access.");return}
+        val epoch=nativePermissionEpoch
+        val thread=activeThread
+        val allowed={nativePermissionEpoch==epoch&&thread==activeThread&&mediaPreauthorized&&scope()}
+        checkEvidence=MediaEvidence.UNVERIFIED
+        when(command){
+            is PlayerAppClose->{
+                val elevated=shellToolsAllowed&&(!shizukuDisconnected||LocalWirelessAdb.ready(epoch))
+                val preapproved=allActionsPreauthorized
+                val title=if(command.app==MediaApp.YOUTUBE)"YouTube" else "Stremio 2D"
+                if(pausedPlayer?.target?.app==command.app)pausedPlayer=null
+                runDeviceTask("Closing $title…",allowed,requiresShell=false){_,token,check->
+                    MediaWindowClose.run(app,command.app,epoch,token,elevated,preapproved,check)
+                }
+            }
+            is YouTubeSidebar->{
+                if(!MediaNavigation.available()){
+                    reportLocalReply("Enable media accessibility to use the YouTube sidebar.");return
+                }
+                val target=MediaNavigation.playbackTarget()?.takeIf{it.app==MediaApp.YOUTUBE}
+                if(target==null){reportLocalReply("Bring YouTube to the front so I can see its sidebar.");return}
+                val op=++operation
+                if(command is YouTubeSidebar.Play){mediaRevision++;pausedPlayer=null}
+                busy=true
+                notice("Checking the YouTube sidebar…")
+                val valid={operation==op&&busy&&allowed()}
+                if(!MediaNavigation.sidebar(target,command,valid){ result ->
+                    if(operation!=op)return@sidebar
+                    busy=false
+                    if(!allowed()){notice("Sidebar request ended. Change unconfirmed.");return@sidebar}
+                    checkEvidence=result.evidence
+                    if(result.episodePlaying)rememberMediaApp(MediaApp.YOUTUBE)
+                    publishReply(result.detail,episodePlaying=result.episodePlaying)
+                    notice(result.detail)
+                }&&operation==op&&busy){
+                    busy=false
+                    reportLocalReply("YouTube’s sidebar is unavailable. Check that the video is in front.")
+                }
+            }
+        }
+    }
+
+    private fun runDeviceTask(label:String,allowed:()->Boolean,requiresShell:Boolean=true,
                               task:(Boolean,AtomicBoolean,()->Boolean)->String){
-        if(busy||!allowed()||!shellToolsAllowed)return
+        if(busy||!allowed()||requiresShell&&!shellToolsAllowed)return
         val epoch=nativePermissionEpoch
         val wireless=LocalWirelessAdb.ready(epoch)
-        if(!wireless&&shizukuDisconnected){
+        if(requiresShell&&!wireless&&shizukuDisconnected){
             reportLocalReply("Connect device control in Rosie’s menu first.");return
         }
         val token=AtomicBoolean(false)
@@ -929,10 +977,11 @@ internal object AssistantSession {
         val op=++operation
         busy=true
         notice(label)
-        fun inScope()=operation==op&&deviceTaskToken===token&&!token.get()&&shellToolsAllowed&&
+        fun inScope()=operation==op&&deviceTaskToken===token&&!token.get()&&(!requiresShell||shellToolsAllowed)&&
             epoch==nativePermissionEpoch&&app.getSystemService(PowerManager::class.java)?.isInteractive==true&&allowed()
         fun checkOnUi():Boolean{
             if(token.get()||epoch!=nativePermissionEpoch||SystemClock.elapsedRealtime()>=deadline)return false
+            if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())return inScope()
             val check=java.util.concurrent.FutureTask<Boolean>{inScope()}
             if(!ui.post(check))return false
             return check.get(650,java.util.concurrent.TimeUnit.MILLISECONDS)&&!token.get()

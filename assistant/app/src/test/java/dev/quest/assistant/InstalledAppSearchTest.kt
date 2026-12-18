@@ -55,14 +55,33 @@ class InstalledAppSearchTest {
     }
     @Test fun diagnosticNamesMatchOnlyThePublishedMediaAppLabels(){
         assertTrue(MediaApp.STREMIO.recognizableLabel("Stremio 2D"))
-        assertTrue(MediaApp.STREMIO.recognizableLabel("Stremio VR"))
+        assertFalse(MediaApp.STREMIO.recognizableLabel("Stremio VR"))
         assertFalse(MediaApp.STREMIO.recognizableLabel("Stremio companion"))
         assertFalse(MediaApp.YOUTUBE.recognizableLabel("YouTube Music"))
         assertTrue(MediaApp.NETFLIX.missingLauncherDetail.contains("Meta Quest Browser"))
     }
-    @Test fun stremioQuestStoreVariantsAreScopedToTheirExactPackages(){
-        assertEquals("com.stremio.twod",MediaApp.STREMIO.packages.first())
-        assertTrue("com.stremio.vrone" in MediaApp.STREMIO.packages)
-        assertFalse("com.stremio.unrelated" in MediaApp.STREMIO.packages)
+    @Test fun bareAndExplicit2DNamesSelectOnlyTheVerified2DPackage(){
+        assertEquals(listOf("com.stremio.twod"),MediaApp.STREMIO.packages)
+        val twoD=AppTarget("Stremio 2D","com.stremio.twod","Main",launcher)
+        val others=listOf(
+            AppTarget("Stremio","com.stremio.one","Main",home),
+            AppTarget("Stremio VR","com.stremio.vrone","Main",home),
+            AppTarget("Stremio 2D","com.stremio.one.tv","Main",launcher),
+            AppTarget("Stremio 2D","com.stremio.twod.beta","Main",launcher),
+            AppTarget("com.stremio.twod","com.example.fake","Main",launcher))
+        for(name in listOf("Stremio","STREMIO 2D","Stremio-2D","Stremio two D","com.stremio.twod")){
+            val matches=InstalledAppSearch.select(others+twoD,name)
+            assertEquals(name,listOf(twoD),matches.entries)
+            assertEquals(name,twoD,matches.unique)
+            val scope=AppActionScope()
+            scope.remember(matches)
+            assertEquals(twoD,scope.get(twoD.packageName))
+            for(other in others)assertNull(scope.get(other.packageName))
+            val absent=InstalledAppSearch.select(others,name)
+            assertNull(name,absent.unique)
+            assertTrue(name,absent.entries.isEmpty())
+        }
+        assertEquals(others[1],InstalledAppSearch.select(others+twoD,"Stremio VR").unique)
+        assertEquals(others[0],InstalledAppSearch.select(others+twoD,"com.stremio.one").unique)
     }
 }

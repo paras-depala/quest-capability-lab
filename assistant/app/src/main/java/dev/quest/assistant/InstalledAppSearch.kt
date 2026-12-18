@@ -17,11 +17,22 @@ internal object InstalledAppSearch {
     fun normalized(value:String)=value.lowercase(Locale.ROOT).filter{it.isLetterOrDigit()}
     fun validQuery(value:String)=value.length in 2..100&&normalized(value).length>=2&&value.none{it.isISOControl()}
     fun safeLabel(value:String)=value.filterNot{it.isISOControl()||Character.getType(it)==Character.FORMAT.toInt()}.trim().take(100)
+    // These exact names denote one package, including when it is absent.
+    // Never use a similar label or a partial package match as a substitute.
+    private val stremio = Regex("""stremio(?:[ -]*(?:2|two)[ -]*d)?""", RegexOption.IGNORE_CASE)
+    fun fixedPackage(query: String): String? {
+        if (!validQuery(query)) return null
+        val name = query.trim()
+        return MediaApp.STREMIO_2D_PACKAGE.takeIf { name.equals(it, true) || stremio.matches(name) }
+    }
+
     fun select(all:List<AppTarget>,query:String):AppMatches {
         if(!validQuery(query))return AppMatches(emptyList(),null,false)
         val q=normalized(query)
-        fun exact(a:AppTarget)=a.packageName.equals(query.trim(),true)||normalized(a.label)==q
-        fun match(a:AppTarget)=exact(a)||normalized(a.label).contains(q)||normalized(a.packageName).contains(q)
+        val fixed=fixedPackage(query)
+        fun exact(a:AppTarget)=if(fixed!=null)a.packageName==fixed
+            else a.packageName.equals(query.trim(),true)||normalized(a.label)==q
+        fun match(a:AppTarget)=exact(a)||fixed==null&&(normalized(a.label).contains(q)||normalized(a.packageName).contains(q))
         val results=all.filter{validPackage(it.packageName)&&it.category in categories&&match(it)}
             .groupBy{it.packageName}.values.map{variants->
                 variants.sortedWith(compareBy<AppTarget>{categories.indexOf(it.category)}

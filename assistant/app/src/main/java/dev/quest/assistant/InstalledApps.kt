@@ -47,15 +47,15 @@ internal class InstalledApps(private val context:Context){
         eligibleLauncher(info,category)
     }.getOrNull()
 
-    fun mediaLauncher(app:MediaApp,stremio2DOnly:Boolean=false):MediaLauncher {
+    fun mediaLauncher(app:MediaApp,stremio2DOnly:Boolean=app==MediaApp.STREMIO):MediaLauncher {
         // The app family and package priority are fixed, not supplied by a model.
-        val eligiblePackages=if(app==MediaApp.STREMIO&&stremio2DOnly)listOf("com.stremio.twod") else app.packages
+        val eligiblePackages=if(app==MediaApp.STREMIO&&stremio2DOnly)listOf(MediaApp.STREMIO_2D_PACKAGE) else app.packages
         for(pkg in eligiblePackages){
             val targets=visibleTargets(pkg).filter{it.packageName==pkg}
             val match=InstalledAppSearch.select(targets,pkg).unique?:androidMediaLauncher(pkg)
             if(match!=null)return MediaLauncher(match)
         }
-        if(app==MediaApp.STREMIO&&stremio2DOnly)
+        if(app==MediaApp.STREMIO)
             return MediaLauncher(null,"Stremio 2D has no eligible native launcher on this headset.")
         val visibleKnown=app.packages.filter{pkg->
             runCatching{pm.getApplicationInfo(pkg,PackageManager.ApplicationInfoFlags.of(0L))}.isSuccess
@@ -75,9 +75,8 @@ internal class InstalledApps(private val context:Context){
 
     /** Exact public launcher label or the package that was focused at request time. */
     fun panelOwner(name:String?,focused:String?):Pair<String,Int>?{
-        val pkg=when(name){
+        val pkg=name?.let(InstalledAppSearch::fixedPackage)?:when(name){
             null->focused?:return null
-            "stremio"->"com.stremio.twod"
             "youtube"->"com.google.android.apps.youtube.vr.oculus"
             else->visibleTargets().filter{it.label.equals(name,true)}
                 .map{it.packageName}.distinct().singleOrNull()?:return null
@@ -91,7 +90,15 @@ internal class InstalledApps(private val context:Context){
     }
 
     fun find(query:String,scope:AppActionScope):ActionResult{
-        val matches=InstalledAppSearch.select(visibleTargets(),query)
+        val fixed=InstalledAppSearch.fixedPackage(query)
+        val matches=if(fixed!=null){
+            // Share the Android launcher fallback and visibility checks used by
+            // direct playback. A missing 2D entry terminates the tool request.
+            val launcher=mediaLauncher(MediaApp.STREMIO)
+            val target=launcher.target?.takeIf{it.packageName==fixed}
+                ?:return ActionResult("unavailable",launcher.detail)
+            AppMatches(listOf(target),target,false)
+        }else InstalledAppSearch.select(visibleTargets(),query)
         scope.remember(matches)
         val list=JSONArray()
         for(app in matches.entries){
