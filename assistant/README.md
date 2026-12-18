@@ -16,7 +16,9 @@ A standalone assistant for Quest 3 and Quest 3S. The Android package is `dev.que
 
 Say or type **Bring up Stremio**, **Open Stremio 2D**, **Can you open YouTube?** or **Launch Netflix**. A clear launch request uses an installed native app directly. It needs app access, with no ChatGPT request or accessibility step. Explicit 2D requests stay on Stremio 2D. Horizon OS decides whether and where the window appears. For media search, playback and subtitles, leave media accessibility enabled.
 
-For listening in other apps, use **Start Rosie** in the main window before entering the room. Rosie keeps that listener while the room is open. If you start listening in the room alone, foreground voice pauses when you leave Assistant. **Open full window** gives you settings, account setup, tools and review controls. Use **Back to avatars** to return.
+Start listening from either the room or the main window. Both use the same microphone setup, speech recognition, interruption controls and request handler. With background listening enabled in **Custom access**, the service takes over when you leave Rosie for another app. If background access is off or Android declines the service, voice stays in the focused Rosie surface. Starting the room alone never turns the microphone on.
+
+Say **Open history**, **Open tools**, **Open device control** or **Open custom access** in the room to go directly to that feature. Controls that need an Android window open in the main panel. Use **Back to avatars** to return. **Open full window** is also available. Screen sharing and Android permission prompts still use their regular consent screens.
 
 Choose **Room controls** for **Bring avatars into view**, **Load room geometry**, **Open room setup**, **Stop avatar movement** or **Switch to windowed mode**. Picking an avatar needs no room scan. Room geometry is enabled by default. If you disabled it, choose **Menu → Custom access → Room geometry → Apply** in the main window. Choose **Load room geometry** in the room and respond to the system permission prompt if shown.
 

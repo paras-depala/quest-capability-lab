@@ -32,29 +32,8 @@ class BackgroundVoiceService : Service() {
         private var activeGrant = 0L
         private var running: BackgroundVoiceService? = null
         private var panelGone=false
-        // Installed only while the immersive scene has XR focus. The same
-        // continuous microphone keeps handling chat, media and interruption.
-        private var roomControl:((UiSpeech)->Boolean)?=null
-        private var roomHeard:((String)->Unit)?=null
-        private var roomContext: String? = null
-        private var roomMedia: (() -> Boolean)? = null
-
-        // Keep the service as owner, but retire audio from an earlier XR interval,
-        // persona or thread. A queued utterance cannot cross into the new room.
-        internal fun bindRoom(control:(UiSpeech)->Boolean, heard:(String)->Unit, playing:()->Boolean, context:String?) {
-            if(context==null && roomControl!==control)return
-            if(roomControl===control && roomContext==context)return
-            roomControl=control.takeIf { context!=null }
-            roomHeard=heard.takeIf { context!=null }
-            roomMedia=playing.takeIf { context!=null }
-            roomContext=context
-            running?.mediaWindow?.clear()
-            running?.stopCapture()
-        }
-
-        internal fun playbackFrame()=running?.takeIf { it.speaking }?.speech?.playbackFrame()
-        internal fun repeatInRoom(text:String){running?.takeIf { it.canListen() }?.speak(text)}
-
+        // Both focused surfaces use VoiceNavigation. This service runs turns
+        // only after the foreground listener has released the microphone.
         internal fun panelResumed(){panelGone=false}
         internal fun releaseSpeechMute():Boolean{
             val mute=running?.speechMute?:return true
@@ -78,18 +57,19 @@ class BackgroundVoiceService : Service() {
         private fun refreshPanels(){observers.toList().forEach{it()}}
         internal fun panelDetail()=running?.takeIf{it.foreground&&it.grant==activeGrant}?.notificationState
 
-        internal fun enable(activity: Activity) {
-            if (enabled() || !activity.hasWindowFocus() || activity.isFinishing ||
+        internal fun enable(activity: Activity, focused: () -> Boolean) {
+            if (enabled() || !focused() || activity.isFinishing || activity.isDestroyed ||
                 !AssistantSession.backgroundAllowed || !AssistantSession.voiceModeActive || !AssistantSession.microphoneAllowed ||
                 activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
             ) return
             activeGrant = ++nextGrant
-            try {
+            val component = try {
                 activity.startForegroundService(Intent(activity, BackgroundVoiceService::class.java)
                     .setAction(START).putExtra(GRANT, activeGrant))
-            } catch (_: RuntimeException) {
+            } catch (_: RuntimeException) { null }
+            if (component == null) {
                 activeGrant = 0L
-                AssistantSession.report("Android declined background voice. Voice Mode is available in the panel.")
+                AssistantSession.report("Android declined background voice. Voice Mode is available while Rosie is open.")
             }
         }
 
@@ -188,7 +168,7 @@ class BackgroundVoiceService : Service() {
         },300L)
         ui.postDelayed({if(focus===request)releaseFocus()},3500L)
     }
-    private fun mediaPlaying()=roomMedia?.invoke() ?: ContinuousVoice.playing(this)
+    private fun mediaPlaying()=ContinuousVoice.playing(this)
     private fun trace(event:String)=android.util.Log.i("QuestContinuous",event)
     private var nextCapture = 0L
     private var observedReply = 0L
@@ -256,7 +236,7 @@ class BackgroundVoiceService : Service() {
             ui.removeCallbacks(tick)
             ui.post(tick)
         } catch (_: RuntimeException) {
-            finish("Android declined background voice. Voice Mode is available in the panel.")
+            finish("Android declined background voice. Voice Mode is available while Rosie is open.")
         }
         return START_NOT_STICKY
     }
@@ -470,7 +450,6 @@ class BackgroundVoiceService : Service() {
                     session.mediaPreauthorized&&MediaRules.normalized(value.text)=="subtitles"&&MediaNavigation.playbackTarget()?.packageName=="com.stremio.twod")
             if(rejection==null){
                 if(mediaWhileHeld!=null)stopSpeech()
-                roomHeard?.invoke(value.text)
                 val local=QuestControl.spoken(value,nearby)
                 if(local!=null){
                     ContinuousChecks.stop()
@@ -489,17 +468,9 @@ class BackgroundVoiceService : Service() {
         if(QuestCommand.parse(text)!=null)return
         MediaLaunch.parse(text)?.let { launch ->
             if(synthetic||!confident)return
-            val room=roomControl
-            // A bound room dispatches through the focused activity. Never
-            // replay a rejected room command through a different owner.
-            if(room!=null)room(launch.command())
-            else if(session.appsPreauthorized)session.reportLocalReply(InstalledApps(this).openMedia(launch).detail)
+            if(session.appsPreauthorized)session.reportLocalReply(InstalledApps(this).openMedia(launch).detail)
             else session.reportLocalReply("App access is off in Custom access.")
             return
-        }
-        if(!synthetic&&confident){
-            val control=roomControl
-            if(control!=null&&VoiceUiWords.natural(text,false)?.let(control)==true)return
         }
         val settings=QuestSettingsTool.pages(text).isNotEmpty()
         val step=if(settings)null else session.playerAnswer(text)?:MediaConversation.parse(text)
@@ -589,7 +560,7 @@ class BackgroundVoiceService : Service() {
     }
 
     private fun select(mode: String) {
-        if(roomControl?.invoke(UiSpeech("click",mode))!=true)session.selectMode(mode)
+        session.selectMode(mode)
         speak("${session.mode} selected.")
     }
 

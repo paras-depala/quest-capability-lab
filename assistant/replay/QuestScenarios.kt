@@ -52,7 +52,7 @@ internal fun questScenarios() {
         check(messages == listOf("Tell me about the moon", "And its gravity"))
         check(effects.isEmpty())
     }
-    scenario("room XR loss, silence, service handoff, interruption and revocation") {
+    scenario("room XR loss, silence, panel handoff, interruption and revocation") {
         val room = RoomVoiceState()
         val replies = ReplySpeech()
         room.update(true,false,"thread",0)
@@ -75,14 +75,33 @@ internal fun questScenarios() {
         }
         check(effects.isEmpty())
     }
+    scenario("foreground routing across room and window") {
+        for (phrase in listOf("Bring up Stremio 2D", "Open YouTube", "Launch Netflix", "Open history", "Open tools")) {
+            val voice = VoiceTurnRouter.route(QuietTranscript(phrase, .95f, .02f), false, false, true)
+            val expected = when (val request = ForegroundRequest.resolve(phrase)) {
+                is ForegroundRequest.Launch -> request.request.command()
+                is ForegroundRequest.Navigate -> request.command
+                else -> error("Missed local launch")
+            }
+            check(voice == VoiceTurn.Control(expected))
+        }
+        check(ForegroundRequest.resolve("Pause") == ForegroundRequest.Follow(MediaConversation.Control(PlaybackControl.PAUSE)))
+        // This replay intentionally fails on unmocked catalogue access. A
+        // pending choice must resolve before the general media-title lookup.
+        val selected = MediaRequest(MediaApp.STREMIO, "Sample", true, false)
+        check(ForegroundRequest.resolve("The newer one", movie = { selected }) ==
+            ForegroundRequest.Media(selected))
+        check(ForegroundRequest.resolve("Open YouTube", review = true) == ForegroundRequest.Unclear)
+        check(effects.isEmpty())
+    }
     scenario("room low confidence player command stays bound to one window") {
         val target = PlaybackTarget(MediaApp.STREMIO, "com.stremio.twod", 31)
         val spoken = QuietTranscript("Open subtitles",.45f,.02f)
-        check(RoomTurns.player(spoken,target,target){ null } != null)
-        check(RoomTurns.player(spoken.copy(confidence=.449f),target,target){ null } == null)
-        check(RoomTurns.player(spoken,target,target.copy(windowId=32)){ null } == null)
-        check(RoomTurns.player(spoken,null,null){ null } == null)
-        check(RoomTurns.player(spoken.copy(text="Write a poem"),target,target){ null } == null)
+        check(ForegroundTurns.player(spoken,target,target){ null } != null)
+        check(ForegroundTurns.player(spoken.copy(confidence=.449f),target,target){ null } == null)
+        check(ForegroundTurns.player(spoken,target,target.copy(windowId=32)){ null } == null)
+        check(ForegroundTurns.player(spoken,null,null){ null } == null)
+        check(ForegroundTurns.player(spoken.copy(text="Write a poem"),target,target){ null } == null)
         check(effects.isEmpty())
     }
     val routes = listOf(
@@ -124,6 +143,7 @@ internal fun questScenarios() {
     for ((phrase, expected) in phrases) scenario("headset command $phrase") {
         val v = QuietTranscript(phrase, .97f, .01f)
         check(QuestCommand.parse(phrase) == expected)
+        check(ForegroundRequest.resolve(phrase) == ForegroundRequest.Device(expected))
         check(VoiceTurnRouter.route(v, false, false, true) == VoiceTurn.Prompt(phrase))
         check(VoiceTurnRouter.route(v, false, true, true) is VoiceTurn.Ignored)
         val window = BackgroundVoiceWindow(0L, continuous = true)

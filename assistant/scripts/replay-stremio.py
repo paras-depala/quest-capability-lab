@@ -12,7 +12,7 @@ MAIN = ROOT / "app/src/main/java/dev/quest/assistant"
 SOURCES = """StremioRunner PlayerPlan PlayerView PlayerWords StremioPlayer StremioEpisodes
 QuestCommand QuestControl QuestSettingsTool QuestVolume QuestBrightness RoomSelection RoomVoiceState ReplySpeech SpeechFrame
 MediaRules MediaLaunch MediaConversation PanelResizeRequest StreamRecovery QuietTranscript ContinuousVoice BackgroundVoiceWindow
-VoiceTurnRouter VoiceUiWords ApprovalWords AbortWords QuietEndpoint QuietDecoder SpeechMuteGate SpeechMediaMute""".split()
+ForegroundRequest PanelRoute VoiceTurnRouter VoiceUiWords ApprovalWords AbortWords QuietEndpoint QuietDecoder SpeechMuteGate SpeechMediaMute""".split()
 
 
 def tools():

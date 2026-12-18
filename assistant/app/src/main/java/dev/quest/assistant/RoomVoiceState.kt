@@ -2,7 +2,7 @@ package dev.quest.assistant
 
 /** Main thread. A new XR interval starts at the current reply, never at history. */
 internal class RoomVoiceState {
-    enum class Owner { NONE, ROOM, SERVICE }
+    enum class Owner { NONE, ROOM }
     var owner = Owner.NONE
         private set
     private var seen = 0L
@@ -10,12 +10,9 @@ internal class RoomVoiceState {
     var generation = 0L
         private set
 
-    fun update(focused: Boolean, service: Boolean, context: String, serial: Long) {
-        val next = when {
-            !focused -> Owner.NONE
-            service -> Owner.SERVICE
-            else -> Owner.ROOM
-        }
+    fun update(focused: Boolean, panelInFront: Boolean, context: String, serial: Long) {
+        // Background access does not select the recorder. Only focus does.
+        val next = if (focused && !panelInFront) Owner.ROOM else Owner.NONE
         if (next != owner || scope != context) {
             generation++
             seen = serial
@@ -47,7 +44,7 @@ internal class RoomDraft {
     }
 }
 
-internal object RoomTurns {
+internal object ForegroundTurns {
     // A weak local command must never fall through to conversational tools.
     fun player(value: QuietTranscript?, armed: PlaybackTarget?, current: PlaybackTarget?,
                answer: (String) -> PlayerCommand?): MediaConversation.Step? {

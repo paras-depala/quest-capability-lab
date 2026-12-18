@@ -37,13 +37,21 @@ class PanelActivity : Activity() {
         stopReplySpeech()
         if(session.busy&&token>=0L){
             if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
-            lastSubmittedPrompt="";spokenDraft=null
+            lastSubmittedPrompt=""
             session.interruptNarration(token)
         }
     }
     private var replySpeaking=false
     private var replyWords=""
-    private var spokenDraft:String?=null
+    private var echoUntil=0L
+    private val requests by lazy {
+        ForegroundRequests(this,localActions,shellControl,
+            focused={foreground&&hasWindowFocus()},
+            blocked={voicePractice!=null||submitDialog!=null||voiceApprovals.isActive()||bridge.hasPendingApproval()},
+            quiet={voiceNav.suspendAudio();stopReplySpeech()},
+            navigate={handleVoiceCommand(it,false)},
+            prepareOpening={speech.prepareOpening(it)})
+    }
     private var replyTicket=0L
     private var replyInPlayback=0L
     private lateinit var shellControl:PrivilegedAppControl
@@ -61,8 +69,6 @@ class PanelActivity : Activity() {
     private var voiceState="Off"
     private var voiceMeter=""
     private var voiceDetail=""
-    private var pendingBackgroundVoice=false
-    private var voicePermissionPromptOpen=false
     private lateinit var messages:LinearLayout
     private var navDialog:AlertDialog?=null
     private var navList:LinearLayout?=null
@@ -76,6 +82,8 @@ class PanelActivity : Activity() {
     private var voicePractice:PracticeSession?=null
     private val speech by lazy { OfflineSpeech(this) }
     private var foreground=false
+    private val voiceStart=VoiceStartController(this,23,{ foreground&&hasWindowFocus() },
+        { voiceNav.enable() },session::report,::updateVoiceLine)
     private var observedReply=0L
     private var exportText:String?=null
     private var sessionDialog:AlertDialog?=null
@@ -133,7 +141,6 @@ class PanelActivity : Activity() {
         }
     }
     private fun endSession(){
-        pendingBackgroundVoice=false
         stopEverything()
         shellControl.disconnect()
         voiceDetail="";voiceState="Off";voiceMeter=""
@@ -318,8 +325,8 @@ class PanelActivity : Activity() {
         voiceNav=VoiceNavigation(this,{session.voiceModeActive&&session.microphoneAllowed},{false},
             {voicePractice!=null||(::voiceApprovals.isInitialized&&voiceApprovals.isActive())},
             {message->voiceDetail=message;updateVoiceLine()},::handleVoiceCommand,
-            conversation=::submitVoicePrompt,canConverse={session.policy!=null&&session.canChat()},
-            media={text,request,review->requestMedia(text,request,review,spoken=true)},
+            conversation=::submitVoicePrompt,canConverse={session.policy!=null},
+            media={text,request,review->requests.submit(text,true,request,review)},
             busy={session.busy&&!streamingStory()},contextKey={voiceContextKey()},
             state={message->
                 if(message=="Hearing speech…")voiceDetail=""
@@ -327,7 +334,7 @@ class PanelActivity : Activity() {
             },
             audioLevel={rms,threshold->voiceMeter=" · mic "+rms+" / threshold "+threshold;updateVoiceLine()},
             interruptOnly={restrictedTurn()},playback={replySpeaking},
-            spokenText={replyWords},holdReply={speech.hold(it)},cutReply={interruptReply()})
+            spokenText={if(replySpeaking||android.os.SystemClock.elapsedRealtime()<echoUntil)replyWords else ""},holdReply={speech.hold(it)},cutReply={interruptReply()})
         voiceApprovals=VoiceApprovals(this,{foreground},{session.voiceModeActive&&session.voiceApprovalAllowed&&session.microphoneAllowed},{false},
             {voiceNav.suspendAudio();stopReplySpeech()},{message->voiceDetail=message;updateVoiceLine()},
             {message->voiceState=message;voiceMeter="";updateVoiceLine()},
@@ -340,7 +347,8 @@ class PanelActivity : Activity() {
         home.history.setOnClickListener{navigationDialog()}
         home.menu.setOnClickListener{panelMenu()}
         home.tools.setOnClickListener{panelMenu(tools=true)}
-        home.backToRoom.visibility=if(intent.action==FROM_ROOM)View.VISIBLE else View.GONE
+        home.backToRoom.visibility=View.GONE
+        receiveRoomRequest(intent)
         home.backToRoom.setOnClickListener{enterRoom()}
         home.newChat.setOnClickListener{session.newConversation()}
         home.chat.setOnClickListener{session.selectMode("Chat")}
@@ -454,20 +462,24 @@ class PanelActivity : Activity() {
         super.onResume();BackgroundVoiceService.panelResumed();foreground=true;if(::localActions.isInitialized)localActions.onResume();session.subscribe(watcher);voiceNav.resume()
         if(::shellControl.isInitialized)shellControl.onResume()
         session.ensurePanelDefaults()
-        maybeStartBackgroundVoice()
+        voiceStart.sync()
         refreshShellStatus()
         onMediaSetupFocusReturned()
+        runRoomRequest()
     }
     override fun onPause(){
+        discardRoomRequest()
         voicePractice?.close()
         visionDialog?.dismiss()
         pendingPanelAction=null
         foreground=false;speech.discardOpening();if(::voiceNav.isInitialized)voiceNav.pause();if(::voiceApprovals.isInitialized)voiceApprovals.stopAll();submitDialog?.dismiss();submitDialog=null;if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.onPause();session.unsubscribe(watcher);stopReplySpeech();super.onPause()
     }
     override fun onDestroy(){
+        voiceStart.destroy()
         clearVision()
         if(::voiceNav.isInitialized)voiceNav.destroy();if(::voiceApprovals.isInitialized)voiceApprovals.destroy();if(::localActions.isInitialized)localActions.onPause();if(::shellControl.isInitialized)shellControl.destroy();if(::headsetActions.isInitialized)headsetActions.dismissMessage();if(::bridge.isInitialized)bridge.onDestroy();session.unsubscribe(watcher);speech.shutdown()
-        if(isFinishing&&!enteringRoom&&!BackgroundVoiceService.panelRemoved())session.endOperationalSession()
+        if(isFinishing&&!enteringRoom&&home.backToRoom.visibility!=View.VISIBLE&&
+            !BackgroundVoiceService.panelRemoved())session.endOperationalSession()
         QuestRouteCheck.stop()
         super.onDestroy()
     }
@@ -477,18 +489,21 @@ class PanelActivity : Activity() {
         if(hasFocus&&::voiceNav.isInitialized){
             voiceNav.focusChanged()
             runPanelAction()
-            maybeStartBackgroundVoice()
+            voiceStart.sync()
             onMediaSetupFocusReturned()
             maybeShowAcceptanceResults()
+            runRoomRequest()
         }
         if(!hasFocus&&::voiceNav.isInitialized){
+            discardRoomRequest()
             if(!VoiceNavigation.panelInFront())stopReplySpeech()
             voiceNav.focusChanged()
         }
     }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
-        if(intent.action==FROM_ROOM)home.backToRoom.visibility=View.VISIBLE
+        receiveRoomRequest(intent)
+        runRoomRequest()
         if(intent.action==SHOW_ACCEPTANCE_RESULTS&&HeadsetAcceptance.consumeResultsDisplay()){
             pendingAcceptanceResults=true
             maybeShowAcceptanceResults()
@@ -551,7 +566,6 @@ class PanelActivity : Activity() {
             observedReply=session.replySerial
             if(lastSubmittedPrompt.isNotBlank()&&composer.text.toString().trim()==lastSubmittedPrompt)composer.setText("")
             lastSubmittedPrompt=""
-            spokenDraft=null
             if(canRead&&session.claimSpokenReply(observedReply)){
                 if(streamingStory()&&!session.busy&&session.lastReply.startsWith(replyWords)){
                     replyInPlayback=observedReply;replyWords=session.lastReply
@@ -700,48 +714,25 @@ class PanelActivity : Activity() {
         session.report(detail)
         if(session.voiceModeActive&&session.shouldSpeakReplies)speak(detail)
     }
-    private fun requestMediaLaunch(app:MediaApp,stremio2DOnly:Boolean,typed:String?=null){
-        if(!hasWindowFocus()||voiceApprovals.isActive())return
-        val (apps,target)=mediaTarget(app,stremio2DOnly)?:return
-        if(!session.appsPreauthorized)return
-        if(typed!=null&&composer.text.toString().trim()!=typed)return
-        voiceNav.suspendAudio();stopReplySpeech()
-        val result=apps.launch(target)
-        if(result.successful&&typed!=null&&composer.text.toString().trim()==typed){
-            composer.setText("");spokenDraft=null;lastSubmittedPrompt=""
-        }
-        session.reportLocalReply(result.detail)
+    private fun requestMediaLaunch(app:MediaApp,stremio2DOnly:Boolean){
+        requests.launch(MediaLaunch(app,stremio2DOnly))
     }
-    private fun requestMedia(text:String,request:MediaRequest,reviewFirst:Boolean=false,spoken:Boolean=false){
-        if(request.confirmAppName || reviewFirst && spoken){
-            session.reportLocalReply("Please repeat the app name and what to play.")
-            return
-        }
+    // Only the diagnostics button previews and confirms this fixed sample.
+    private fun sampleEpisode(text:String,request:MediaRequest){
+        val episode=request.episode as? EpisodeSelection.Exact ?: return
         val (apps,target)=mediaTarget(request.app,request.stremio2DOnly)?:return
         if(!session.mediaPreauthorized){session.report("Enable media actions in Custom access.");sessionSettings();return}
         if(!MediaNavigation.available()){showMediaSetup();return}
         val submit={spokenDecision:Boolean->
             voiceNav.suspendAudio();stopReplySpeech()
             lastSubmittedPrompt=text.takeIf{it==composer.text.toString().trim()}.orEmpty()
-            if(!session.startMedia(text,request,target,spokenRequest=spoken,spokenApproval=spokenDecision){apps.launch(target)})lastSubmittedPrompt=""
+            if(!session.startMedia(text,request,target,spokenApproval=spokenDecision){apps.launch(target)})lastSubmittedPrompt=""
         }
-        val summary=when(val episode=request.episode){
-            is EpisodeSelection.Movie -> "Play the movie "+request.query+(episode.year?.let{" ($it)"}?:"")+" in Stremio?"
-            is EpisodeSelection.Exact -> "Play "+request.query+" "+episode.number.label+" in Stremio?"
-            EpisodeSelection.Next -> "Play the next episode for the last identified Stremio series?"
-            EpisodeSelection.EarliestUnwatched -> "Play the earliest unwatched episode of "+request.query+" in Stremio?"
-            EpisodeSelection.Incomplete -> {
-                session.reportLocalReply("Say both the season and episode, for example Play Breaking Bad season one episode one on Stremio.")
-                return
-            }
-            null -> "Open "+request.app.title+" and "+(if(request.play)"search and play " else "search for ")+request.query+"?"
-        }
-        if(!reviewFirst){submit(false);return}
-        // Only the explicit diagnostics button previews a fixed sample episode.
+        val summary="Play "+request.query+" "+episode.number.label+" in Stremio?"
         val epoch=session.nativePermissionEpoch
         val thread=session.activeThreadId()
         val allowed={foreground&&!session.busy&&session.mediaPreauthorized&&session.nativePermissionEpoch==epoch&&
-            session.activeThreadId()==thread&&!bridge.hasPendingApproval()&&(!spoken||session.voiceModeActive)}
+            session.activeThreadId()==thread&&!bridge.hasPendingApproval()}
         var spokenDecision=false
         val decisionStatus=label("Use the buttons to decide.",16f).apply{
             setPadding(dp(22),dp(8),dp(22),dp(8))
@@ -763,7 +754,7 @@ class PanelActivity : Activity() {
         val dialog=AlertDialog.Builder(this).setTitle("Headset controls")
             .setView(ScrollView(this).apply{addView(content)}).setNegativeButton("Close",null).create()
         fun button(title:String,command:QuestCommand)=action(title){
-            pendingPanelAction={requestQuest(command,title,fromComposer=false)}
+            pendingPanelAction={requests.device(command)}
             dialog.dismiss()
             home.post{runPanelAction()}
         }
@@ -787,20 +778,6 @@ class PanelActivity : Activity() {
         owned(dialog)
     }
 
-    private fun requestQuest(command:QuestCommand,text:String,fromComposer:Boolean){
-        if(session.busy||submitDialog!=null||voiceApprovals.isActive()||bridge.hasPendingApproval())return
-        val epoch=session.nativePermissionEpoch
-        val thread=session.activeThreadId()
-        val spoken=fromComposer&&spokenDraft==text
-        val valid={foreground&&session.policy!=null&&session.nativePermissionEpoch==epoch&&
-            session.activeThreadId()==thread&&!bridge.hasPendingApproval()&&(!spoken||session.voiceModeActive)}
-        if(!valid()||!hasWindowFocus())return
-        if(fromComposer&&composer.text.toString().trim()!=text)return
-        stopReplySpeech();voiceNav.suspendAudio()
-        if(fromComposer){composer.setText("");spokenDraft=null;lastSubmittedPrompt=""}
-        session.runQuestCommand(command,this){valid()&&hasWindowFocus()}
-    }
-
     private fun requestSend(){
         val text=composer.text.toString().trim()
         if(text.isBlank())return
@@ -812,14 +789,14 @@ class PanelActivity : Activity() {
         }
         if(session.policy==null){session.ensurePanelDefaults();if(session.policy==null||session.busy)return}
         if(text==RoomPanelCheck.REQUEST){
-            if(spokenDraft==null&&foreground&&!voiceApprovals.isActive()&&RoomPanelCheck.arm(this)){
+            if(foreground&&!voiceApprovals.isActive()&&RoomPanelCheck.arm(this)){
                 composer.setText("")
                 enterRoom()
             }else session.report("Room check needs an idle session with stationary avatars.")
             return
         }
         if(text==QuestRouteCheck.REQUEST){
-            if(spokenDraft==null&&foreground&&hasWindowFocus()&&!session.voiceModeActive){
+            if(foreground&&hasWindowFocus()&&!session.voiceModeActive){
                 composer.setText("")
                 QuestRouteCheck.start(this){
                     !bridge.hasPendingApproval()&&submitDialog==null&&!voiceApprovals.isActive()
@@ -827,55 +804,17 @@ class PanelActivity : Activity() {
             }
             return
         }
-        QuestCommand.parse(text)?.let{command->
-            requestQuest(command,text,fromComposer=true)
-            return
-        }
-        MediaLaunch.parse(text)?.let{launch->
-            requestMediaLaunch(launch.app,launch.stremio2DOnly,text)
-            return
-        }
-        val settings=QuestSettingsTool.pages(text).isNotEmpty()
-        val step=if(settings)null else session.playerAnswer(text)?:MediaConversation.parse(text)
-        if(step is MediaConversation.Resize&&!session.canFollow(step)){
-            session.report("Check device and app access in Custom access before resizing.")
-            return
-        }
-        if(step!=null&&session.canFollow(step)){
-            stopReplySpeech()
-            voiceNav.suspendAudio()
-            val spoken=spokenDraft==text
-            composer.setText("")
-            session.followMedia(text,step,spoken){
-                step !is MediaConversation.Resize||foreground&&hasWindowFocus()&&(!spoken||session.voiceModeActive)
+        when(requests.submit(text,false)){
+            ForegroundRequests.Result.HANDLED -> {
+                if(composer.text.toString().trim()==text)composer.setText("")
+                lastSubmittedPrompt=""
             }
-            return
+            ForegroundRequests.Result.PENDING -> {
+                if(session.busy)lastSubmittedPrompt=text
+                else if(composer.text.toString().trim()==text)composer.setText("")
+            }
+            ForegroundRequests.Result.DECLINED -> lastSubmittedPrompt=""
         }
-        if(!settings){
-            session.movieChoice(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
-            MediaRules.parse(text)?.let{requestMedia(text,it,spoken=spokenDraft==text);return}
-        }
-        if(!session.canChat()){
-            session.report("To send, use the setup button above: "+session.connectionStep()+". Your draft is still here.")
-            return
-        }
-        voiceNav.suspendAudio();stopReplySpeech()
-        val epoch=session.nativePermissionEpoch
-        val elevated=session.shellToolsAllowed&&shellControl.ready()
-        val exec=if(session.nativeToolsAllowed)localActions.bind(
-            false,session.installedAppsAllowed,elevated,session.allActionsPreauthorized
-        ){
-            session.nativeToolsAllowed&&session.nativePermissionEpoch==epoch&&session.creditsVerified
-        }else null
-        if(session.nativeToolsAllowed&&exec==null){
-            session.report("Native tools require the active, permitted assistant panel.")
-            return
-        }
-        lastSubmittedPrompt=text
-        if(!session.send(text,exec,elevated,spokenRequest=spokenDraft==text,onOpening={part->
-            if(foreground&&session.nativePermissionEpoch==epoch&&!voiceApprovals.isActive()&&
-                voicePractice==null&&session.shouldSpeakReplies)speech.prepareOpening(part)
-        }))lastSubmittedPrompt=""
     }
     private fun accounts(){
         val content=column()
@@ -1009,14 +948,14 @@ class PanelActivity : Activity() {
                     speak=speak.isChecked,voiceApproval=approvals.isChecked,nativeTools=native.isChecked,
                     appTools=apps.isChecked,media=media.isChecked,room=room.isChecked,shellTools=shell.isChecked,
                     remember=remember.isChecked)
-                pendingBackgroundVoice=session.voiceModeActive&&next.voice&&next.background&&
+                val enableBackground=session.voiceModeActive&&next.voice&&next.background&&
                     !access.background&&!BackgroundVoiceService.enabled()
                 voiceApprovals.useManual();localActions.cancelPending("Permissions changed.")
                 if(!next.voice)voiceNav.suspendAudio()
                 session.saveAccess(next,close.isChecked)
                 if(!session.shouldSpeakReplies)stopReplySpeech()
                 if(!session.shellToolsAllowed)shellControl.disconnect()
-                if(pendingBackgroundVoice)enableVoiceAfterPermissions()
+                if(enableBackground)voiceStart.enableBackground()
             }
         builder.setNegativeButton("Cancel",null)
         val d=builder.create()
@@ -1111,7 +1050,7 @@ class PanelActivity : Activity() {
                 submitDialog==null&&!voiceApprovals.isActive()&&!bridge.hasPendingApproval()){
                 dialog.dismiss()
                 val phrase="Play Breaking Bad season 1 episode 1 in Stremio 2D"
-                MediaRules.parse(phrase)?.let{requestMedia(phrase,it,reviewFirst=true)}
+                MediaRules.parse(phrase)?.let{sampleEpisode(phrase,it)}
             }
         }
         val exportEpisode=action("Export Stremio playback check"){
@@ -1193,7 +1132,7 @@ class PanelActivity : Activity() {
             else -> detail
         }
         home.voice(active,feedback,session.backgroundAllowed,session.voiceEnabled)
-        home.talk.isEnabled=active||(!session.busy&&!voicePermissionPromptOpen)
+        home.talk.isEnabled=active||(!session.busy&&!voiceStart.promptOpen)
         home.talk.alpha=if(home.talk.isEnabled)1f else .55f
         home.stop.visibility=if(session.busy||session.waitingForAcceptanceMedia||replySpeaking||
             voiceApprovals.isActive()||voicePractice!=null||VisionCapture.capturing())View.VISIBLE else View.GONE
@@ -1218,7 +1157,7 @@ class PanelActivity : Activity() {
     }
     private fun stopListening(){
         voicePractice?.close()
-        pendingBackgroundVoice=false
+        voiceStart.cancel()
         voiceApprovals.useManual()
         session.setVoiceMode(false)
         voiceNav.suspendAudio()
@@ -1230,53 +1169,14 @@ class PanelActivity : Activity() {
         if(session.voiceModeActive&&!voiceNav.needsRestart()){
             stopListening();return
         }
-        if(voicePermissionPromptOpen||bridge.hasPendingApproval())return
+        if(voiceStart.promptOpen||bridge.hasPendingApproval())return
         if(!session.voiceEnabled){sessionSettings();return}
-        if(!session.startRosieSession())return
-        pendingBackgroundVoice=session.backgroundAllowed&&!BackgroundVoiceService.enabled()
-        voiceDetail="";voiceState="Opening microphone…";render()
-        enableVoiceAfterPermissions()
-    }
-    private fun enableVoiceAfterPermissions(){
-        val missing=buildList {
-            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
-                add(Manifest.permission.RECORD_AUDIO)
-            if(pendingBackgroundVoice&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
-                add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if(missing.isNotEmpty()){
-            voicePermissionPromptOpen=true
-            requestPermissions(missing.toTypedArray(),23)
-        }else{
-            voiceNav.enable()
-            window.decorView.post{maybeStartBackgroundVoice()}
-        }
+        voiceDetail="";voiceState="Opening microphone…"
+        voiceStart.start()
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
-        if(code==23){
-            voicePermissionPromptOpen=false
-            if(!session.voiceModeActive){pendingBackgroundVoice=false;updateVoiceLine();return}
-            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
-                pendingBackgroundVoice=false
-                session.setVoiceMode(false)
-                session.report("Microphone access is off. You can still type.")
-                updateVoiceLine()
-            }else{
-                // Android may report the grant before onResume. Clear any prior
-                // restart state now, leaving capture and service startup focus-gated.
-                voiceNav.enable()
-                maybeStartBackgroundVoice()
-            }
-        }
-    }
-    private fun maybeStartBackgroundVoice(){
-        if(!session.voiceModeActive||!session.microphoneAllowed||!session.backgroundAllowed){pendingBackgroundVoice=false;return}
-        if(!pendingBackgroundVoice||voicePermissionPromptOpen||!foreground||!hasWindowFocus()||isFinishing||
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return
-        pendingBackgroundVoice=false
-        BackgroundVoiceService.enable(this)
-        updateVoiceLine()
+        if(code==23)voiceStart.permissionResult()
     }
     private fun submitVoicePrompt(text:String){
         if(!foreground||!session.voiceModeActive||!session.microphoneAllowed||session.busy||
@@ -1286,16 +1186,19 @@ class PanelActivity : Activity() {
             voiceDetail="An unsent draft is present. Say Assistant clear draft first."
             updateVoiceLine();return
         }
-        spokenDraft=text
-        composer.setText(text);composer.setSelection(composer.text.length)
-        voiceState="Submitting spoken prompt…";updateVoiceLine();requestSend()
+        // Speech and the typed editor are independent. A failed voice turn can
+        // never become a draft or activate a typed-only diagnostic command.
+        voiceState="Submitting spoken prompt…";updateVoiceLine()
+        requests.submit(text,true)
     }
     private fun stopReplySpeech(){
         replyInPlayback=0L
         narration=null;readingToken=-1L
-        replyTicket++;replySpeaking=false;replyWords="";speech.stop()
+        if(replySpeaking)echoUntil=android.os.SystemClock.elapsedRealtime()+1800L
+        replyTicket++;replySpeaking=false;speech.stop()
     }
     private fun stopEverything(){
+        voiceStart.cancel()
         voicePractice?.close()
         stremioSetup.stop()
         clearVision()
@@ -1303,17 +1206,68 @@ class PanelActivity : Activity() {
         voiceNav.suspendAudio();speech.discardOpening();stopReplySpeech();session.cancel();localActions.cancelPending()
         session.setMotion("Stationary")
         if(::bridge.isInitialized)bridge.abortPending()
-        spokenDraft?.let{if(composer.text.toString()==it)composer.setText("")};spokenDraft=null
         voiceDetail="Stopped. Voice Mode remains available.";updateVoiceLine()
     }
+    private var roomRequest:String?=null
+    private fun discardRoomRequest(){
+        roomRequest?.let{RoomPanelHandoff.cancel(it)}
+        roomRequest=null
+    }
+    private fun receiveRoomRequest(intent:Intent){
+        val id=RoomPanelHandoff.claim(intent)?:return
+        home.backToRoom.visibility=View.VISIBLE
+        roomRequest=id
+        if(roomRequestBlocked())discardRoomRequest()
+    }
+    private fun roomRequestBlocked()=isFinishing||isDestroyed||session.policy==null||session.busy||
+        restrictedTurn()||voiceApprovals.isActive()||voicePractice!=null||voiceStart.promptOpen||
+        voiceNav.hasDialog()||replySpeaking||pendingPanelAction!=null||pendingAcceptanceResults||
+        visionTicket>=0||VisionCapture.capturing()||visionDialog?.isShowing==true||exportText!=null
+    private fun runRoomRequest(){
+        val id=roomRequest?:return
+        if(roomRequestBlocked()){discardRoomRequest();return}
+        if(!foreground||!hasWindowFocus())return
+        roomRequest=null
+        RoomPanelHandoff.take(id)?.let(::openPanelRoute)
+    }
+    private fun openPanelRoute(route:PanelRoute){
+        when(route){
+            PanelRoute.HOME->Unit
+            PanelRoute.MENU->panelMenu()
+            PanelRoute.TOOLS->panelMenu(tools=true)
+            PanelRoute.HEADSET->headsetMenu()
+            PanelRoute.HISTORY->navigationDialog()
+            PanelRoute.VISION->openVision()
+            PanelRoute.MICROPHONE->calibrateVoice(levels=true)
+            PanelRoute.VOICE->calibrateVoice()
+            PanelRoute.PREVIEW->previewVoice()
+            PanelRoute.DETAILS->details()
+            PanelRoute.BRIDGE->bridge.showSetup()
+            PanelRoute.SETTINGS->settings()
+            PanelRoute.PERMISSIONS->sessionSettings()
+            PanelRoute.MEDIA->showMediaSetup()
+            PanelRoute.CHECKS->showAcceptance()
+            PanelRoute.ACCOUNT->accounts()
+            PanelRoute.DEVICE->showShellControl()
+            PanelRoute.SAVE->saveAnswer()
+            PanelRoute.DOWNLOAD->saveToDownloads()
+            PanelRoute.OFFICIAL->official()
+            PanelRoute.GPTS,PanelRoute.IMAGES,PanelRoute.CODEX->
+                openBrowser(Uri.parse("https://chatgpt.com/"+VoiceUiWords.key(route.label)))
+        }
+    }
     private fun handleVoiceCommand(c:UiSpeech,modal:Boolean):Boolean{
-        if(c.verb=="calibrate"&&!modal){calibrateVoice();return true}
         if(c.verb=="mute"){
             stopListening();return true
         }
         if(c.verb=="stop"){stopEverything();return true}
         if(modal)return false
         if(session.policy==null){session.report("Open the Assistant panel first.");return true}
+        PanelRoute.from(c)?.let{
+            if(!foreground||!hasWindowFocus()||roomRequestBlocked())return false
+            openPanelRoute(it)
+            return true
+        }
         if(c.verb in setOf("ask","dictate","draft","speak","send","clear")&&session.busy){session.report("Agent busy. Say Stop.");return true}
         when(c.verb){
             "open media"->{MediaApp.entries.firstOrNull{it.name==c.target}?.let{requestMediaLaunch(it,c.value=="2d")};return true}
@@ -1328,34 +1282,22 @@ class PanelActivity : Activity() {
             }
             "speak"->{if(!session.voiceModeActive)toggleVoiceMode() else {voiceDetail="Listening. Speak your prompt naturally.";updateVoiceLine()};return true}
             "ask","dictate"->{submitVoicePrompt(c.target);return true}
-            "draft"->{if(session.microphoneAllowed){composer.setText(c.target);composer.setSelection(composer.text.length)};return true}
+            "draft"->{
+                if(session.microphoneAllowed){
+                    if(composer.text.isNotBlank())composer.append(" ")
+                    composer.append(c.target)
+                    composer.setSelection(composer.text.length)
+                }
+                return true
+            }
             "send"->{requestSend();return true}
             "clear"->{composer.setText("");return true}
             "read"->{if(session.lastReply.isNotBlank())speak(session.lastReply,true);return true}
             "click"->when(VoiceUiWords.key(c.target)){
-                "menu"->{panelMenu();return true}
-                "tools"->{panelMenu(tools=true);return true}
-                "headset controls","quest controls"->{if(!session.busy)headsetMenu();return true}
-                "navigation","history","chat history"->{navigationDialog();return true}
-                "vision","capture"->{openVision();return true}
-                "mic test"->{calibrateVoice(levels=true);return true}
-                "voice setup"->{calibrateVoice();return true}
-                "hear rosie"->{previewVoice();return true}
-                "save reply"->{saveAnswer();return true}
-                "save reply to downloads"->{saveToDownloads();return true}
-                "quest bridge"->{bridge.showSetup();return true}
-                "official chatgpt","open official chatgpt"->{official();return true}
-                "gpts","images","codex"->{openBrowser(Uri.parse("https://chatgpt.com/"+VoiceUiWords.key(c.target)));return true}
-                "settings","avatar settings"->{if(!session.busy)settings();return true}
-                "permissions","session permissions","custom access","native tools"->{if(!session.busy)sessionSettings();return true}
-                "media","media navigation","media setup"->{if(!session.busy)showMediaSetup();return true}
-                "checks","acceptance checks"->{showAcceptance();return true}
                 "new chat","new conversation"->{session.newConversation();return true}
                 "chat","chat avatar"->{session.selectMode("Chat");localVoiceResult("Chat selected.");return true}
                 "work","work avatar"->{session.selectMode("Work");localVoiceResult("Work selected.");return true}
-                "account","account model","account and model"->{accounts();return true}
                 "room","enter room","back to avatars","return to avatars"->{if(!session.busy)enterRoom();return true}
-                "shizuku","shizuku connection","shell app control","device control","wireless adb"->{if(!session.busy)showShellControl();return true}
                 "close assistant"->{if(!session.busy)finishAndRemoveTask();return true}
             }
         }
@@ -1367,7 +1309,7 @@ class PanelActivity : Activity() {
         if(feed!=null){readingToken=session.operationToken();narration=feed}
         replyInPlayback=serial;replySpeaking=true;replyWords=text;voiceState=if(session.voiceModeActive)"Speaking — interrupt at any time" else "Speaking";updateVoiceLine()
         val ticket=++replyTicket
-        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replyInPlayback=0L;replySpeaking=false;replyWords="";narration=null;readingToken=-1L;render()}}
+        fun done(){if(ticket==replyTicket){voiceNav.suspendAudio();replyInPlayback=0L;replySpeaking=false;echoUntil=android.os.SystemClock.elapsedRealtime()+1800L;narration=null;readingToken=-1L;render()}}
         speech.say(text,feed){ok->
             if(ticket==replyTicket){
                 done()

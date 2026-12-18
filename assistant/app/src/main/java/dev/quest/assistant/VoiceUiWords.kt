@@ -40,6 +40,7 @@ internal object VoiceUiWords{
             if(modal)return null
             return it.command()
         }
+        if(!modal)PanelRoute.spoken(s)?.let{return it}
         parse(s)?.let{return it}
         val k=key(s)
         if(modal&&k in setOf("discover stremio actions","export stremio actions"))return UiSpeech("click",k)
@@ -68,7 +69,15 @@ internal object VoiceUiWords{
             "switch to chat" to UiSpeech("click","Chat avatar"),
             "back to avatars" to UiSpeech("click","Back to avatars"),
             "return to avatars" to UiSpeech("click","Back to avatars"),
-            "open room" to UiSpeech("click","Room"))
+            "open room" to UiSpeech("click","Room"),
+            "show room controls" to UiSpeech("click","Room controls"),
+            "open room controls" to UiSpeech("click","Room controls"),
+            "open conversation" to UiSpeech("click","Conversation"),
+            "show conversation" to UiSpeech("click","Conversation"),
+            "bring avatars into view" to UiSpeech("click","Bring avatars into view"),
+            "stop avatar movement" to UiSpeech("click","Stop avatar movement"),
+            "open room setup" to UiSpeech("click","Open room setup"),
+            "load room geometry" to UiSpeech("click","Load room geometry"))
         fixed[k]?.let{return it}
         // In app-owned menus, natural label commands are local, not AI prompts.
         if(modal)return parse("Assistant "+s)

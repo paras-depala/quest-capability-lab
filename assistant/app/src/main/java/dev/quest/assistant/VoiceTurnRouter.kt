@@ -26,6 +26,12 @@ internal object VoiceTurnRouter {
         if(value==null)return VoiceTurn.Ignored("No clear speech recognized.")
         if(AbortWords.command(value.text)!=null)return VoiceTurn.Ignored("Stop command unclear; please repeat.")
         val text=value.text.trim()
+        // Exact app labels (e.g. "Headset controls") precede the broader
+        // system-settings grammar. An active dialog keeps its own controls.
+        if(!modal)PanelRoute.spoken(text)?.let {
+            return if(value.usableForControl()&&value.confidence<=1f&&value.noSpeech>=0f)
+                VoiceTurn.Control(it) else VoiceTurn.Ignored("Control recognition uncertain; please repeat.")
+        }
         // The panel reparses this exact text before any conversation fallback.
         // Keep a failed headset request out of every other command path.
         if(!modal&&QuestCommand.parse(text)!=null){

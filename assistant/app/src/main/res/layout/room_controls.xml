@@ -215,6 +215,18 @@
                 android:textSize="16sp" />
 
             <Button
+                android:id="@+id/room_menu"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:background="@drawable/room_button"
+                android:minHeight="48dp"
+                android:text="Menu"
+                android:textAllCaps="false"
+                android:textColor="#E0DBFF"
+                android:textSize="16sp" />
+
+            <Button
                 android:id="@+id/return_panel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

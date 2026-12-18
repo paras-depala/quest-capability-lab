@@ -1,11 +1,9 @@
 package dev.quest.assistant
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.view.View
 
-/** The XR surface owns foreground audio only while no continuous service or focused panel does. */
+/** The same foreground listener as the window, gated by the XR focus interval. */
 internal class RoomVoice(
     private val room: RoomActivity,
     root: () -> View?,
@@ -28,24 +26,22 @@ internal class RoomVoice(
     private var state = ""
     private var detail = ""
     private var attached = false
-    private var permissionRequest = false
     private var voiceTurn = false
     private var before = 0L
     private var resultSeen = session.replySerial
-    private val service get() = BackgroundVoiceService.enabled()
     private fun foreground() = attached && focused() && !VoiceNavigation.panelInFront()
-    private fun granted() = room.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    private fun local() = listening && foreground() && !service && session.voiceModeActive && session.microphoneAllowed
+    private fun granted() = voiceStart.granted()
+    private fun local() = listening && foreground() && session.voiceModeActive && session.microphoneAllowed
     private fun context() = listOf(focusTicket(), session.account?.id, session.activeThreadId(), session.nativePermissionEpoch).joinToString("|")
-    private fun captureKey() = listOf(owners.generation, context(), session.mode, session.operationToken(), session.replySerial, ticket).joinToString("|")
-    private val spatial: (UiSpeech) -> Boolean = { foreground() && it.verb in setOf("click", "read", "open media") && control(it, false) }
+    private fun captureKey() = listOf(owners.generation, context(), session.mode, session.operationToken(), session.replySerial, ticket, room.draftRevision()).joinToString("|")
     private val refresh: () -> Unit = { sync(); changed() }
     private val nav: VoiceNavigation = VoiceNavigation(
         room, ::local, { false }, { !foreground() || voiceApproval() || VisionCapture.capturing() || session.mediaSettingsOpen },
         ::report, control, rootOverride = root,
         conversation = { submit(it, true) }, canConverse = ::canConverse,
         media = { text, request, review -> submit(text, true, request, review) },
-        busy = { session.busy }, contextKey = ::captureKey,
+        busy = { session.busy && !streamingStory() }, contextKey = ::captureKey,
+        interruptOnly = ::restrictedTurn,
         state = {
             state = it
             if (it == "Hearing speech…" || it.startsWith("Listening") && MicrophoneIssue.retryable(detail)) detail = ""
@@ -53,8 +49,9 @@ internal class RoomVoice(
         },
         playback = { speaking },
         spokenText = { if (speaking || SystemClock.elapsedRealtime() < echoUntil) words else "" },
-        holdReply = ::holdReply, cutReply = ::silence, mediaPlaying = room::mediaPlaying
+        holdReply = ::holdReply, cutReply = ::interruptReply, mediaPlaying = room::mediaPlaying
     )
+    private val voiceStart = VoiceStartController(room, 34, ::foreground, nav::enable, ::report, changed)
     private val approvals: VoiceApprovals = VoiceApprovals(room, ::foreground,
         { local() && session.voiceApprovalAllowed }, { false },
         { nav.suspendAudio(); silence() }, ::report, ::report, nav::register, ::stop)
@@ -62,24 +59,38 @@ internal class RoomVoice(
     private val shell = PrivilegedAppControl(room, { foreground() && session.shellToolsAllowed }, ::report)
     private val actions = HeadsetActions(room, nav::register)
     private val tools = LocalActionController(room, actions, approvals, shell)
+    private val requests = ForegroundRequests(room, tools, shell, ::foreground,
+        blocked = { voiceApproval() || VisionCapture.capturing() || session.mediaSettingsOpen },
+        quiet = { nav.suspendAudio(); silence() }, navigate = { control(it, false) },
+        prepareOpening = { speech.prepareOpening(it) })
+    private var narration: Narration? = null
+    private var readingToken = -1L
+    private var storyCompleted = false
+    private fun streamingStory() = narration != null && readingToken == session.operationToken() &&
+        readingToken == session.narrationToken
+    private fun restrictedTurn() = session.busy && !streamingStory() || tools.hasPendingAction()
+    private fun interruptReply() {
+        val token = readingToken
+        silence()
+        if (token >= 0L && session.busy) session.interruptNarration(token)
+    }
 
     fun attach() {
         attached = true
         VoiceNavigation.roomRefresh = refresh
         session.subscribe(refresh)
-        BackgroundVoiceService.observePanel(refresh)
     }
 
     fun detach() {
         if (!attached) return
         attached = false
         if (VoiceNavigation.roomRefresh === refresh) VoiceNavigation.roomRefresh = null
-        BackgroundVoiceService.forgetPanel(refresh)
         session.unsubscribe(refresh)
         sync()
     }
 
     fun destroy() {
+        voiceStart.destroy()
         detach()
         nav.destroy()
         approvals.destroy()
@@ -88,11 +99,12 @@ internal class RoomVoice(
     }
 
     fun sync() {
+        voiceStart.sync()
         val active = foreground()
         val serial = session.replySerial
         val old = owners.generation
         val identity = context()
-        owners.update(active, service, identity, serial)
+        owners.update(attached && focused(), VoiceNavigation.panelInFront(), identity, serial)
         if (old != owners.generation) {
             voiceTurn = false
             resultSeen = serial
@@ -108,12 +120,10 @@ internal class RoomVoice(
             if (active) {
                 tools.onResume()
                 shell.onResume()
-                if (!service && session.shouldSpeakReplies) speech.warmUp()
+                if (session.shouldSpeakReplies) speech.warmUp()
             }
         }
         val enabled = session.voiceModeActive && session.microphoneAllowed
-        BackgroundVoiceService.bindRoom(spatial, ::heard, room::mediaPlaying,
-            if (active && service && enabled) identity + "|" + session.mode else null)
         val next = owners.localMic(enabled, granted())
         if (listening != next) {
             listening = next
@@ -126,37 +136,43 @@ internal class RoomVoice(
             voiceTurn = false
             if (before == serial) report(session.status.removeSuffix(" Draft retained in the composer."))
         }
+        val canRead = session.shouldSpeakReplies && !voiceApproval()
+        if (narration != null && (!canRead || !streamingStory() ||
+                session.busy && session.draftAnswer.isBlank() ||
+                !session.busy && serial == resultSeen && !storyCompleted)) silence()
+        if (canRead && session.busy && session.narrationToken == session.operationToken() &&
+            session.draftAnswer.isNotBlank()) {
+            val text = session.draftAnswer
+            if (narration == null && Narration.boundary(text, true, false) > 0) {
+                say(text, feed = Narration().apply { update(text) })
+            } else if (streamingStory()) {
+                words = text
+                narration?.update(text)
+            }
+        }
         if (serial != resultSeen) {
             resultSeen = serial
             if (session.lastReply.isNotBlank()) detail = session.lastReply.take(140)
         }
-        if (owners.claim(serial, session.shouldSpeakReplies && !voiceApproval(), session::claimSpokenReply)) {
-            say(session.spokenReply)
+        if (owners.claim(serial, canRead, session::claimSpokenReply)) {
+            if (streamingStory() && !session.busy && session.lastReply.startsWith(words)) {
+                storyCompleted = true
+                words = session.lastReply
+                narration?.update(words, complete = true)
+            } else say(session.spokenReply)
         }
         if (!session.busy) speech.discardOpening()
     }
 
-    val canStop get() = session.voiceModeActive && (service || granted() && !nav.needsRestart())
+    val canStop get() = session.voiceModeActive && !voiceStart.promptOpen && granted() && !nav.needsRestart()
     fun toggle() {
-        if (!foreground() || permissionRequest) return
+        if (!foreground() || voiceStart.promptOpen) return
         if (canStop) { stopListening(); return }
         if (!session.voiceEnabled) { report("Enable Voice Mode in Custom access in the full window."); return }
-        if (session.busy || !session.startRosieSession()) return
-        if (!granted()) {
-            permissionRequest = true
-            room.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 34)
-        } else nav.enable()
-        changed()
+        voiceStart.start()
     }
 
-    fun permissionResult(allowed: Boolean) {
-        if (!permissionRequest) return
-        permissionRequest = false
-        if (!allowed || !granted()) {
-            session.setVoiceMode(false)
-            report("Microphone permission needed. You can still type.")
-        } else if (session.voiceModeActive) { sync(); nav.enable() }
-    }
+    fun permissionResult() = voiceStart.permissionResult()
 
     fun stopListening() {
         stop()
@@ -165,6 +181,7 @@ internal class RoomVoice(
     }
 
     fun stop() {
+        voiceStart.cancel()
         voiceTurn = false
         speech.discardOpening()
         nav.suspendAudio()
@@ -178,6 +195,9 @@ internal class RoomVoice(
     }
 
     private fun silence() {
+        narration = null
+        readingToken = -1L
+        storyCompleted = false
         ticket++
         if (speaking) echoUntil = SystemClock.elapsedRealtime() + 1800L
         speaking = false
@@ -186,21 +206,25 @@ internal class RoomVoice(
 
     fun repeat() {
         if (!foreground() || session.busy || session.lastReply.isBlank()) return
-        if (service) BackgroundVoiceService.repeatInRoom(session.lastReply) else say(session.lastReply, explicit = true)
+        say(session.lastReply, explicit = true)
     }
 
     private var explicitRead = false
-    private fun say(text: String, explicit: Boolean = false) {
-        if (text.isBlank() || !foreground() || service) return
+    private fun say(text: String, explicit: Boolean = false, feed: Narration? = null) {
+        if (text.isBlank() || !foreground()) return
         nav.suspendAudio()
         silence()
+        if (feed != null) {
+            narration = feed
+            readingToken = session.operationToken()
+        }
         explicitRead = explicit
         words = text
         speaking = true
         playbackCompleted = null
         val id = ticket
         changed()
-        speech.say(text) { ok ->
+        speech.say(text, feed) { ok ->
             if (ticket == id) {
                 playbackCompleted = ok
                 silence()
@@ -212,11 +236,11 @@ internal class RoomVoice(
     }
 
     internal fun holdReply(hold: Boolean) {
-        if (speaking && foreground() && !service) speech.hold(hold)
+        if (speaking && foreground()) speech.hold(hold)
     }
 
     fun canConverse() = foreground() && session.policy != null
-    fun playbackFrame() = if (service) BackgroundVoiceService.playbackFrame() else speech.playbackFrame()
+    fun playbackFrame() = speech.playbackFrame()
     private fun report(message: String) {
         detail = message.take(180)
         changed()
@@ -233,9 +257,8 @@ internal class RoomVoice(
             !foreground() -> "Room paused"
             speaking -> "Speaking"
             session.busy && session.pendingPrompt.isNotBlank() -> if (session.voiceModeActive) "Thinking… Say Stop to cancel" else "Thinking…"
-            permissionRequest -> "Waiting for microphone permission"
+            voiceStart.promptOpen -> "Waiting for Android permission"
             session.voiceModeActive && !granted() -> "Microphone permission needed"
-            service -> BackgroundVoiceService.panelDetail() ?: "Starting voice…"
             session.voiceModeActive -> state.ifBlank { "Starting voice…" }
             else -> "Microphone off"
         }
@@ -249,78 +272,18 @@ internal class RoomVoice(
         return if (task.isEmpty() || task == status) status else "$status\n$task"
     }
 
-    fun launch(request: MediaLaunch): Boolean {
-        if (!foreground() || session.busy || voiceApproval()) return false
-        if (!session.appsPreauthorized) return unavailable("App access is off in Custom access.")
-        val result = InstalledApps(room).openMedia(request)
-        session.reportLocalReply(result.detail)
-        return result.successful
-    }
+    fun launch(request: MediaLaunch) = requests.launch(request) == ForegroundRequests.Result.HANDLED
 
-    private fun unavailable(message: String): Boolean {
-        session.reportLocalReply(message)
-        return false
-    }
-
-    // Never put recognized words in the editor. A typed draft remains private even
-    // when a simultaneous spoken turn creates the first conversation thread.
+    // Recognized speech never goes through the editor, even when it holds a draft.
     fun submit(text: String, spoken: Boolean, media: MediaRequest? = null, reviewFirst: Boolean = false): Boolean {
         if (!foreground() || session.busy || text.isBlank() || voiceApproval() ||
             spoken && (!local() || !granted())) return false
         if (spoken) heard(text) else detail = ""
-        if (reviewFirst) return unavailable("Please repeat the app name and what to play.")
-        val generation = owners.generation
-        val epoch = session.nativePermissionEpoch
-        val scope = { foreground() && generation == owners.generation && epoch == session.nativePermissionEpoch &&
-            (!spoken || local() && granted()) }
-        nav.suspendAudio()
-        silence()
-        if (service) BackgroundVoiceService.yieldAudio()
-        QuestCommand.parse(text)?.let {
-            session.runQuestCommand(it, room, scope = scope)
-            return true
-        }
-        MediaLaunch.parse(text)?.let { return launch(it) }
-        if (QuestSettingsTool.pages(text).isEmpty()) {
-            val step = session.playerAnswer(text) ?: MediaConversation.parse(text)
-            if (step != null) {
-                if (!session.canFollow(step)) return unavailable("Check app and media access in Custom access.")
-                session.followMedia(text, step, spoken) {
-                    if (step is MediaConversation.Resize) scope()
-                    else session.nativePermissionEpoch == epoch && (!spoken || session.voiceModeActive)
-                }
-                return true
-            }
-            val request = media ?: session.movieChoice(text) ?: MediaRules.parse(text)
-            if (request != null) {
-                if (request.confirmAppName) return unavailable("Which app should I use? Please repeat the request with its name.")
-                if (!session.mediaPreauthorized) return unavailable("Check app and media access in Custom access.")
-                val apps = InstalledApps(room)
-                val launcher = apps.mediaLauncher(request.app, request.stremio2DOnly)
-                val target = launcher.target ?: run { report(launcher.detail); return false }
-                if (!MediaNavigation.available()) { report("Enable media accessibility in the full window."); return false }
-                return session.startMedia(text, request, target, spokenRequest = spoken) { apps.launch(target) }
-            }
-        }
-        if (!session.canChat()) { report("Open the full window to finish ChatGPT setup."); return false }
-        val elevated = session.shellToolsAllowed && shell.ready()
-        val executor = if (session.nativeToolsAllowed) tools.bind(false,
-            session.installedAppsAllowed, elevated, session.allActionsPreauthorized) {
-            // LocalActionController checks the focused owner until dispatch. The
-            // requested media window may then take XR focus during verification.
-            session.nativePermissionEpoch == epoch && session.nativeToolsAllowed && session.creditsVerified &&
-                (!spoken || session.voiceModeActive && granted())
-        } ?: return unavailable("The room is no longer active. Please try again.") else null
         before = session.replySerial
-        voiceTurn = true
-        // Prepare audio silently while the answer streams. Only an exact opening
-        // of a completed, claimed reply may play, and only for this room owner.
-        val started = session.send(text, executor, elevated, spokenRequest = spoken, onOpening = { part ->
-            if (scope() && !service && !voiceApproval() && session.shouldSpeakReplies)
-                speech.prepareOpening(part)
-        })
-        if (!started) { voiceTurn = false; report(session.status) }
-        else android.util.Log.i("QuestRoom", if (spoken) "request=voice" else "request=typed")
-        return started
+        val outcome = requests.submit(text, spoken, media, reviewFirst)
+        voiceTurn = outcome == ForegroundRequests.Result.PENDING && session.busy
+        if (voiceTurn) android.util.Log.i("QuestRoom", if (spoken) "request=voice" else "request=typed")
+        if (outcome == ForegroundRequests.Result.DECLINED && session.replySerial == before) report(session.status)
+        return outcome != ForegroundRequests.Result.DECLINED
     }
 }

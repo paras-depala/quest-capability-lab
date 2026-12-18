@@ -34,12 +34,22 @@ internal class RoomConversation(
     private var rendered = ""
     private var previousBusy = false
     private val draft = RoomDraft()
+    // Stay local to this room and account. Opening History must not discard
+    // unsent text or load a previous thread's draft into the selected one.
+    private val unsent = mutableMapOf<String, String>()
+    var revision = 0L
+        private set
 
     init {
         chat.setOnClickListener { pick("Chat") }
         work.setOnClickListener { pick("Work") }
         toggle.setOnClickListener { showControls(options.visibility != View.VISIBLE) }
         send.setOnClickListener { submit() }
+        prompt.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { revision++ }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
         prompt.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_SEND) { submit(); true } else false
         }
@@ -63,12 +73,32 @@ internal class RoomConversation(
         if (!show) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
-    private fun submit() {
+    private fun editable() = available() && !draft.pending && !session.busy &&
+        owner == session.account?.id && thread == session.activeThreadId()
+
+    fun hasDraft() = prompt.text.isNotBlank()
+    fun visible() = conversation.visibility == View.VISIBLE
+    fun edit(text: String) {
+        if (!editable()) return
+        showControls(false)
+        if (text.isEmpty()) prompt.setText("")
+        else {
+            if (hasDraft()) prompt.append(" ")
+            prompt.append(text)
+            prompt.setSelection(prompt.text.length)
+        }
+    }
+
+    fun submit() {
         val text = prompt.text.toString().trim()
-        if (text.isEmpty() || draft.pending || session.busy || !available()) return
+        if (text.isEmpty() || !editable()) return
         val serial = session.replySerial
         if (sendTyped(text)) {
             dismissKeyboard()
+            if (PanelRoute.spoken(text) != null) {
+                if (prompt.text.toString().trim() == text) prompt.setText("")
+                return
+            }
             draft.typed(text, serial)
             // A local result can be published synchronously, before sendTyped returns.
             if (!session.busy && draft.completed(prompt.text.toString().trim(), session.replySerial)) prompt.setText("")
@@ -79,10 +109,16 @@ internal class RoomConversation(
         // Completing the first turn can create the initial thread.
         if (thread.isBlank() && owner == session.account?.id) thread = session.activeThreadId()
         if (owner != session.account?.id || thread != session.activeThreadId()) {
+            if (owner != session.account?.id) unsent.clear()
+            else {
+                if (hasDraft() && !draft.pending) unsent[thread] = prompt.text.toString()
+                unsent.keys.retainAll(session.recentThreads().map { it.id }.toSet())
+            }
             thread = session.activeThreadId()
             owner = session.account?.id
             draft.reset()
-            prompt.setText("")
+            prompt.setText(unsent.remove(thread).orEmpty())
+            prompt.setSelection(prompt.text.length)
             showControls(true)
         }
         if (displayedMode != session.mode) {

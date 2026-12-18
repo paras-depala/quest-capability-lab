@@ -245,7 +245,7 @@ internal object AssistantSession {
         val access=accessPreferences.panelDefaults(policy,busy) ?: return
         applyRosieAccess(access,discoverModels=true)
     }
-    /** Explicit foreground Start. Only the standard panel can request background listening. */
+    /** Either focused surface can start Rosie after the user requests listening. */
     internal fun startRosieSession():Boolean{
         val access=accessPreferences.start(busy) ?: run{
             if(!voiceEnabled)notice("Voice Mode is off. Enable it in Custom access.")
@@ -331,10 +331,10 @@ internal object AssistantSession {
     }
     fun setVoiceMode(active:Boolean){
         if(active){startRosieSession();return}
-        BackgroundVoiceService.disable(app)
-        if(cancelDeviceTask())status="Device request ended. Change unconfirmed."
         voiceModeActive=false
         microphoneAllowed=false
+        BackgroundVoiceService.disable(app)
+        if(cancelDeviceTask())status="Device request ended. Change unconfirmed."
         changed()
     }
     private fun stopOperationalWork(){
@@ -810,8 +810,8 @@ internal object AssistantSession {
      * is scoped to one selected package and one approved, bounded task. */
     fun startMedia(prompt:String,request:MediaRequest,target:AppTarget,
                    probe:AcceptanceMediaChecks.Probe?=null,spokenRequest:Boolean=false,spokenApproval:Boolean=false,
-                   launch:()->ActionResult):Boolean =
-        startMediaRequest(prompt,request,target,probe,{true},{true},spokenRequest,spokenApproval,launch=launch)
+                   scope:()->Boolean={true},launch:()->ActionResult):Boolean =
+        startMediaRequest(prompt,request,target,probe,scope,{true},spokenRequest,spokenApproval,launch=launch)
 
     private class RecentStream(val destination:StremioDestination,val player:PlaybackTarget,
         val tried:Set<String>,val epoch:Long,val thread:String,val revision:Long)
@@ -1571,6 +1571,7 @@ internal object AssistantSession {
         return true
     }
     fun cancel(stopReplyOnly:Boolean=false){
+        RoomPanelHandoff.cancel()
         QuestRouteCheck.stop()
         RoomPanelCheck.cancel()
         ContinuousChecks.stop()

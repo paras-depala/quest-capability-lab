@@ -28,12 +28,12 @@ internal class VoiceNavigation(private val activity:Activity,
     private val mediaPlaying:()->Boolean={ContinuousVoice.playing(activity)}){
     private var holding=false
     private var failures=0
-    private val roomMute by lazy { androidSpeechMute(activity){android.util.Log.i("QuestRoom","speech_mute="+it)} }
+    private val foregroundMute by lazy { androidSpeechMute(activity){android.util.Log.i("QuestRoom","speech_mute="+it)} }
     private var mutedHere=false
     private fun releaseMute(){
         if(!mutedHere)return
-        repeat(3){if(roomMute.active)roomMute.release()}
-        mutedHere=roomMute.active
+        repeat(3){if(foregroundMute.active)foregroundMute.release()}
+        mutedHere=foregroundMute.active
     }
     private fun hold(value:Boolean){
         if(value==holding)return
@@ -61,6 +61,10 @@ internal class VoiceNavigation(private val activity:Activity,
     private var lastContext=""
     private var lastInterrupt=false
     private var lastPlayback=false
+    private var lastNearby=false
+    private val mediaWindow=PlaybackAudioWindow()
+    private var pendingPause:(()->Boolean)?=null
+    private fun interactive()=activity.getSystemService(android.os.PowerManager::class.java)?.isInteractive==true
     private var voiceState="Off"
     private fun status(message:String){if(voiceState!=message){voiceState=message;state(message)}}
     private val tick=object:Runnable{
@@ -71,19 +75,32 @@ internal class VoiceNavigation(private val activity:Activity,
             val interrupt=interruptOnly()
             val playing=playback()
             val expired=timedOut()
-            val allowed=owner===this@VoiceNavigation&&permitted()&&(!expired||interrupt)&&root!=null&&!blocked()
-            if(!allowed||root!==lastRoot||ctx!=lastContext||interrupt!=lastInterrupt||playing!=lastPlayback){
-                halt();lastRoot=root;lastContext=ctx;lastInterrupt=interrupt;lastPlayback=playing
+            val allowed=owner===this@VoiceNavigation&&permitted()&&(!expired||interrupt)&&root!=null&&!blocked()&&interactive()
+            if(allowed&&!interrupt&&!playing&&!AssistantSession.busy&&pendingPause?.invoke()==true){
+                ui.postDelayed(this,100L)
+                return
             }
-            if(mutedHere)roomMute.check(SystemClock.elapsedRealtime(),MediaNavigation.playbackTarget(),allowed)
+            val now=SystemClock.elapsedRealtime()
+            if(!allowed||root!==lastRoot||hasDialog())mediaWindow.clear()
+            val nearby=allowed&&!playing&&!hasDialog()&&(!interrupt||AssistantSession.resuming(now))&&
+                mediaWindow.nearby(now,mutedHere||AssistantSession.resuming(now)||mediaPlaying(),
+                    {AssistantSession.pausedTarget(now)},{MediaNavigation.playbackTarget()})
+            if(!allowed||root!==lastRoot||ctx!=lastContext||interrupt!=lastInterrupt||playing!=lastPlayback||nearby!=lastNearby){
+                halt();lastRoot=root;lastContext=ctx;lastInterrupt=interrupt;lastPlayback=playing;lastNearby=nearby
+            }
+            if(mutedHere){
+                foregroundMute.check(now,MediaNavigation.playbackTarget(),allowed)
+                mutedHere=foregroundMute.active
+            }
             if(!permitted())status("Off")
             else if(expired&&!interrupt)status("Session ended — restart Voice Mode")
             else if(!allowed)status("Paused")
-            else if(allowed&&!unavailable&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(requireNotNull(root))
+            else if(allowed&&!unavailable&&recognizer==null&&SystemClock.elapsedRealtime()>=nextAt)listen(requireNotNull(root),nearby)
             ui.postDelayed(this,200L)
         }
     }
     fun register(d:AlertDialog){dialogs.removeAll{!it.isShowing};if(d.isShowing){dialogs.remove(d);dialogs.add(d)};suspendAudio()}
+    fun hasDialog()=dialogs.any{it.isShowing}
     fun resume(){
         if(destroyed)return
         resumed=true
@@ -117,7 +134,7 @@ internal class VoiceNavigation(private val activity:Activity,
     private fun timedOut()=!BackgroundVoiceService.enabled()&&deadline!=0L&&SystemClock.elapsedRealtime()>=deadline
     fun needsRestart()=unavailable||timedOut()
     fun pause(){
-        resumed=false;ui.removeCallbacks(tick);halt();status("Paused")
+        resumed=false;ui.removeCallbacks(tick);halt();mediaWindow.clear();status("Paused")
         if(owner===this)owner=null
         if(panel===this){panel=null;roomRefresh?.invoke()}
     }
@@ -130,75 +147,133 @@ internal class VoiceNavigation(private val activity:Activity,
     }
     private fun reservesMicrophoneHere()=resumed&&(rootOverride!=null||localRoot()!=null||
         dialogs.isNotEmpty()||blocked())
-    private fun halt(){generation++;val old=recognizer;recognizer=null;old?.stop();releaseMute();hold(false)}
-    private fun listen(root:View){
+    private fun halt(){
+        generation++
+        pendingPause=null
+        val old=recognizer
+        recognizer=null
+        old?.stop()
+        releaseMute()
+        hold(false)
+    }
+    private fun listen(root:View,nearby:Boolean){
         if(activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             unavailable=true;status("Microphone permission needed");return
         }
         val ticket=++generation
         val ctx=contextKey()
-        val modal=dialogs.lastOrNull()!=null
+        val modal=hasDialog()
         val stopOnly=interruptOnly()
         val playing=playback()
         val talkOver=playing&&!stopOnly&&!modal
-        val room=rootOverride!=null
-        val nearby=!playing&&!modal&&(room||BackgroundVoiceService.enabled())&&mediaPlaying()
-        val player=if(room&&!stopOnly)MediaNavigation.playbackTarget() else null
-        val binding=if(room&&!stopOnly)ContinuousVoice.TurnPlayers(player) else null
+        val now=SystemClock.elapsedRealtime()
+        val session=AssistantSession
+        val op=session.operationToken()
+        val epoch=session.nativePermissionEpoch
+        val thread=session.activeThreadId()
+        val mode=session.mode
+        val verifying=stopOnly&&session.busy&&session.resuming(now)&&!playing
+        val trackPlayer=!modal&&(!stopOnly||verifying)&&session.mediaPreauthorized
+        val player=if(trackPlayer)MediaNavigation.playbackTarget() else null
+        val binding=if(trackPlayer)ContinuousVoice.TurnPlayers(player) else null
+        val resuming=verifying&&player!=null
+        val paused=if(!nearby&&!playing&&!stopOnly&&player!=null)
+            session.pausedTarget(now)?.takeIf{it==MediaNavigation.parentPlayer(player)} else null
+        val stremio=player?.packageName=="com.stremio.twod"&&player.app==MediaApp.STREMIO
+        // Use the bounded decoder and its recovery passes only for an actual
+        // player. Ordinary conversation, menus, approvals and barge-in stay single-turn.
+        val continuous=player!=null&&!playing&&(nearby||paused!=null||stremio)
         BackgroundVoiceService.yieldAudio()
-        fun valid()=generation==ticket&&resumed&&owner===this@VoiceNavigation&&permitted()&&
-            (!timedOut()||stopOnly)&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing
+        fun focused()=resumed&&owner===this@VoiceNavigation&&permitted()&&!blocked()&&interactive()&&
+            localRoot()===root&&activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED
+        fun contextCurrent()=focused()&&(!timedOut()||stopOnly)&&contextKey()==ctx&&
+            interruptOnly()==stopOnly&&playback()==playing
+        fun valid()=generation==ticket&&contextCurrent()
+        fun listening()=status(when{
+            resuming->"Listening for Pause, Stop or Abort"
+            stopOnly->"Listening for Stop or Abort"
+            talkOver->"Speaking — interrupt at any time"
+            modal->"Listening for menu controls"
+            else->"Listening — speak naturally"
+        })
         status("Starting local microphone…")
         val capture=QuietSpeechCapture(activity.applicationContext,
             ready={if(valid()){
                 failures=0
                 HeadsetAcceptance.note(HeadsetAcceptance.Signal.PANEL_MIC)
-                status(if(stopOnly)"Listening for Stop or Abort" else if(talkOver)"Speaking — interrupt at any time" else if(modal)"Listening for menu controls" else "Listening — speak naturally")
+                listening()
             }},
             result={value->
-                if(valid()){
-                    val abort=AbortWords.recognized(value)!=null
-                    val previous=spokenText()
-                    val echo=(talkOver||room)&&previous.isNotBlank()&&value!=null&&!abort&&VoiceTurnRouter.echo(value.text,previous)
-                    val current=if(binding!=null)MediaNavigation.playbackTarget() else null
-                    val stale=binding?.stale(value,current){AssistantSession.playerAnswer(it)!=null}==true
-                    val scoped=if(room&&!busy()&&!modal&&!stopOnly&&!echo&&!stale&&AssistantSession.mediaPreauthorized)
-                        RoomTurns.player(value,player,current,AssistantSession::playerAnswer) else null
-                    val mediaNow=nearby||room&&(!playing||holding)&&mediaPlaying()
-                    val localStatus=mediaNow&&!stopOnly&&!busy()&&ContinuousVoice.statusRequest(value)&&
-                        value!=null&&QuestCommand.parse(value.text)==null
-                    val filtered=echo||stale||scoped==null&&mediaNow&&!localStatus&&value!=null&&!abort&&
-                        !ContinuousVoice.accept(value,true,AssistantSession.awaitingPlaybackDetail(value.text),"")
-                    val route=if(localStatus)VoiceTurn.Control(UiSpeech("local status"))
-                        else VoiceTurnRouter.route(if(echo||filtered)null else value,modal,busy(),canConverse(),stopOnly||playing&&!talkOver,media=mediaNow||talkOver)
-                    val cut=talkOver&&(holding||abort)&&(scoped!=null||route !is VoiceTurn.Ignored)
-                    if(cut)holding=false // Do not restart audio just before cancelling it.
-                    halt();nextAt=SystemClock.elapsedRealtime()+180L
-                    if(filtered||talkOver&&!cut)return@QuietSpeechCapture
-                    if(value!=null){
-                        val pct=(value.confidence*100).toInt().coerceIn(0,100)
-                        report("Heard: "+value.text.take(160)+" (recognition score "+pct+"%)")
-                    }
-                    if(resumed&&owner===this@VoiceNavigation&&permitted()&&!blocked()&&localRoot()===root&&contextKey()==ctx&&interruptOnly()==stopOnly&&playback()==playing){
-                        if(cut){
-                            cutReply()
-                            android.util.Log.i("QuestBarge","cut "+route.javaClass.simpleName)
-                        }
-                        if(scoped!=null&&value!=null){
-                            AssistantSession.followMedia(ContinuousVoice.clean(value.text),scoped,true){
-                                resumed&&owner===this@VoiceNavigation&&permitted()&&!blocked()
-                            }
-                            return@QuietSpeechCapture
-                        }
-                        when(route){
-                            is VoiceTurn.Control->dispatch(root,route.command)
-                            is VoiceTurn.Prompt->conversation(route.text)
-                            is VoiceTurn.Media->media?.invoke(route.text,route.request,route.reviewFirst)
-                                ?:report("Open the assistant panel for media requests.")
-                            is VoiceTurn.Ignored->{report(route.reason+(value?.let{" Heard: "+it.text.take(100)}?:""))}
+                if(!valid()){
+                    if(generation==ticket)halt()
+                    return@QuietSpeechCapture
+                }
+                val abort=AbortWords.recognized(value)!=null
+                val previous=spokenText()
+                val echo=previous.isNotBlank()&&value!=null&&!abort&&VoiceTurnRouter.echo(value.text,previous)
+                val current=if(binding!=null)MediaNavigation.playbackTarget() else null
+                val mediaNow=nearby||!modal&&(!playing||holding)&&mediaPlaying()
+                val decision=when{
+                    modal||!resuming&&(stopOnly||busy())->if(echo)ForegroundMedia.Ignore else ForegroundMedia.Ordinary
+                    value==null&&!continuous->ForegroundMedia.Ordinary
+                    else->ForegroundMedia.decide(value,echo,mediaNow,binding,current,session.mediaPreauthorized,
+                        resuming,paused,{
+                            current!=null&&!mediaPlaying()&&session.pausedTarget(SystemClock.elapsedRealtime())==paused&&
+                                MediaNavigation.parentPlayer(current)==paused
+                        },session::playerAnswer,session::awaitingPlaybackDetail)
+                }
+                if(decision==ForegroundMedia.PauseAfterResume){
+                    val until=SystemClock.elapsedRealtime()+4000L
+                    // A successful receipt changes the reply serial and busy flag.
+                    // Only this opposite action can cross that boundary, once.
+                    pendingPause={
+                        val time=SystemClock.elapsedRealtime()
+                        if(generation!=ticket||!focused()||timedOut()||hasDialog()||time>=until||
+                            session.operationToken()!=op||session.nativePermissionEpoch!=epoch||
+                            session.activeThreadId()!=thread||session.mode!=mode||!session.mediaPreauthorized||
+                            !session.resuming(time)||session.checkEvidence!=MediaEvidence.RESUMED||
+                            current==null||MediaNavigation.playbackTarget()!=current)false
+                        else{
+                            halt()
+                            session.controlPlayback(PlaybackControl.PAUSE,current,::focused)
+                            true
                         }
                     }
-                }else if(generation==ticket)halt()
+                    return@QuietSpeechCapture
+                }
+                if(decision==ForegroundMedia.Ignore){
+                    if(continuous&&player==current)listening() else halt()
+                    return@QuietSpeechCapture
+                }
+                val scoped=(decision as? ForegroundMedia.Local)?.step
+                val route=if(decision==ForegroundMedia.Status)VoiceTurn.Control(UiSpeech("local status"))
+                    else VoiceTurnRouter.route(value,modal,busy(),canConverse(),stopOnly||playing&&!talkOver,media=mediaNow||talkOver)
+                val cut=talkOver&&(holding||abort)&&(scoped!=null||route !is VoiceTurn.Ignored)
+                if(cut)holding=false // Do not restart audio just before cancelling it.
+                halt();nextAt=SystemClock.elapsedRealtime()+180L
+                if(talkOver&&!cut)return@QuietSpeechCapture
+                if(value!=null){
+                    val pct=(value.confidence*100).toInt().coerceIn(0,100)
+                    report("Heard: "+value.text.take(160)+" (recognition score "+pct+"%)")
+                }
+                if(contextCurrent()){
+                    if(cut){
+                        cutReply()
+                        android.util.Log.i("QuestBarge","cut "+route.javaClass.simpleName)
+                    }
+                    if(scoped!=null&&value!=null){
+                        if(focused()&&session.mediaPreauthorized&&current!=null&&MediaNavigation.playbackTarget()==current)
+                            session.followMedia(ContinuousVoice.clean(value.text),scoped,true,::focused)
+                        return@QuietSpeechCapture
+                    }
+                    when(route){
+                        is VoiceTurn.Control->dispatch(root,route.command)
+                        is VoiceTurn.Prompt->conversation(route.text)
+                        is VoiceTurn.Media->media?.invoke(route.text,route.request,route.reviewFirst)
+                            ?:report("Open the assistant panel for media requests.")
+                        is VoiceTurn.Ignored->{report(route.reason+(value?.let{" Heard: "+it.text.take(100)}?:""))}
+                    }
+                }
             },
             failure={message->if(generation==ticket){
                 halt()
@@ -209,12 +284,24 @@ internal class VoiceNavigation(private val activity:Activity,
                 report(message)
             }},
             stage={message->if(valid())status(message)},
-            level={rms,threshold->if(valid())audioLevel(rms,threshold)},interruptOnly=stopOnly||playing&&!talkOver,playback=playing,mediaNearby=nearby,
-            onSpeech=if(room&&nearby&&!stopOnly)({active->
+            level={rms,threshold->if(valid())audioLevel(rms,threshold)},
+            interruptOnly=stopOnly&&!resuming||playing&&!talkOver,playback=playing,mediaNearby=nearby,
+            continuous=continuous,pausedPlayer=paused!=null,stremioPicker=stremio,
+            queuedTurn={id->
+                if(continuous&&valid()&&session.mediaPreauthorized){
+                    // A missing entry makes select() reject player commands from
+                    // an utterance which started on another window.
+                    if(MediaNavigation.playbackTarget()==player)binding?.queue(id,player)
+                    status("Transcribing locally…")
+                }
+            },
+            onTurn={id,_->binding?.select(id)},
+            onDecode=if(continuous)({active->if(!active&&valid())listening()})else null,
+            onSpeech=if(trackPlayer&&nearby&&!stopOnly)({active->
                 if(!active)releaseMute()
-                else if(valid()&&AssistantSession.mediaAllowed&&player!=null&&MediaNavigation.playbackTarget()==player&&mediaPlaying()){
-                    roomMute.begin(SystemClock.elapsedRealtime(),player)
-                    mutedHere=roomMute.active
+                else if(valid()&&session.mediaAllowed&&player!=null&&MediaNavigation.playbackTarget()==player&&mediaPlaying()){
+                    foregroundMute.begin(SystemClock.elapsedRealtime(),player)
+                    mutedHere=foregroundMute.active
                 }
             })else null,
             onHold=if(talkOver)({value->if(valid())hold(value)})else null)
@@ -246,6 +333,9 @@ internal class VoiceNavigation(private val activity:Activity,
         if(localRoot()!==root)return
         val dialog=dialogs.lastOrNull()
         if(custom(c,dialog!=null))return
+        // A blocked or failed navigation must not retry through generic label
+        // matching. A focused dialog still owns its own visible controls.
+        if(dialog==null&&PanelRoute.from(c)!=null)return
         val views=all(root);val buttons=views.filter{it is Button&&it.isClickable}
         val fields=views.filterIsInstance<EditText>().filterNot(::secret);val spinners=views.filterIsInstance<Spinner>()
         fun unique(rows:List<View>,op:(View)->Unit){

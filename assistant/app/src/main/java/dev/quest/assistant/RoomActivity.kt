@@ -185,7 +185,7 @@ class RoomActivity : AppSystemActivity() {
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
         super.onRequestPermissionsResult(code,permissions,results)
         if(code==34){
-            voice.permissionResult(results.firstOrNull()==PackageManager.PERMISSION_GRANTED)
+            voice.permissionResult()
             return
         }
         if(code==31){
@@ -221,11 +221,39 @@ class RoomActivity : AppSystemActivity() {
         listenButton?.text=if(voice.canStop)"Stop listening" else "Start listening"
         listenButton?.contentDescription=listenButton?.text
     }
+    internal fun draftRevision()=conversation?.revision ?: 0L
     private fun roomVoice(c:UiSpeech,modal:Boolean):Boolean{
         when(c.verb){
             "mute"->{voice.stopListening();return true}
             "stop"->{voice.stop();return true}
+        }
+        if(modal)return false
+        if(!inputReady()||VoiceNavigation.panelInFront()||session.busy||session.policy==null)return false
+        PanelRoute.from(c)?.let{return openOverlay(it)}
+        when(c.verb){
+            "help"->{
+                session.reportLocalReply("Say Open history, Open tools, Open menu, Show conversation, or Show room controls. To compose, say Assistant draft, then your message. Review it and say Assistant send.")
+                return true
+            }
+            "speak"->{conversation?.showControls(false);return true}
             "ask","dictate"->{voice.submit(c.target,true);return true}
+            "draft"->{if(session.microphoneAllowed)conversation?.edit(c.target);return true}
+            "type"->{
+                val target=VoiceUiWords.key(c.target)
+                val avatar=if(session.mode=="Work")"work" else "rosie"
+                if(session.microphoneAllowed&&target in setOf("message","message $avatar","draft")){
+                    conversation?.edit(c.value)
+                }
+                return true
+            }
+            "send","clear"->{
+                val chat=conversation?:return true
+                if(!chat.visible()) {
+                    chat.showControls(false)
+                    session.reportLocalReply("Review your draft, then say Assistant send or Assistant clear draft.")
+                }else if(c.verb=="send")chat.submit() else chat.edit("")
+                return true
+            }
             "read"->{voice.repeat();return true}
             "local status"->{
                 session.reportLocalReply(if(session.nativeToolsAllowed)QuestStatus.read(this,QuestCommand.Info.BATTERY)
@@ -242,17 +270,41 @@ class RoomActivity : AppSystemActivity() {
             "work","work avatar"->{choose("Work");return true}
             "conversation"->{conversation?.showControls(false);return true}
             "room controls"->{conversation?.showControls(true);return true}
-            "assistant","settings","permissions","account","tools","device control","media setup","shizuku","shizuku connection","open full window","full window"->{openOverlay();return true}
-            "windowed mode","return panel"->{returnHome();return true}
+            "load room geometry"->{requestRoom();return true}
+            "room setup","open room setup"->{captureScene();return true}
+            "new chat","new conversation"->{
+                conversation?.showControls(false)
+                if(conversation?.hasDraft()==true)session.reportLocalReply("Send or clear the draft before starting a new chat.")
+                else session.newConversation()
+                return true
+            }
+            "back to avatars","return to avatars","room"->{conversation?.showControls(true);return true}
+            "windowed mode","return panel","switch to windowed mode"->{returnHome();return true}
+            "send"->return roomVoice(UiSpeech("send"),false)
+            "stop"->{voice.stop();return true}
+            "stop listening"->{voice.stopListening();return true}
+            else->{session.reportLocalReply("No matching room control. Say Help for options.");return true}
         }
         return false
     }
-    private fun openOverlay(){
-        try{startActivity(Intent(this,PanelActivity::class.java).setAction(PanelActivity.FROM_ROOM)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))}
-        catch(_:Exception){roomDescription="Assistant panel could not open";updateStatus()}
+    private fun openOverlay(route:PanelRoute=PanelRoute.HOME):Boolean{
+        if(!inputReady()||VoiceNavigation.panelInFront())return false
+        if(RoomPanelHandoff.open(this,route))return true
+        roomDescription="Assistant panel could not open"
+        updateStatus()
+        return false
+    }
+    private fun captureScene(){
+        if(!session.roomAllowed||checkSelfPermission(scenePermission)!=PackageManager.PERMISSION_GRANTED)requestRoom()
+        else mruk.requestSceneCapture().whenComplete{_,_->runOnUiThread{loadRealRoom()}}
     }
     private fun returnHome(){
+        if(conversation?.hasDraft()==true){
+            conversation?.showControls(false)
+            session.reportLocalReply("Send or clear your draft before switching to windowed mode.")
+            return
+        }
+        RoomPanelHandoff.cancel()
         val target=Intent(applicationContext,PanelActivity::class.java).apply{action=Intent.ACTION_MAIN;addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)}
         val pending=PendingIntent.getActivity(applicationContext,4,target,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("extra_launch_in_home_pending_intent",pending))
@@ -273,11 +325,8 @@ class RoomActivity : AppSystemActivity() {
                 refreshListeningButton()
                 root.findViewById<Button>(R.id.recenter).setOnClickListener{avatars.reposition=true}
                 root.findViewById<Button>(R.id.load_scene).setOnClickListener{requestRoom()}
-                root.findViewById<Button>(R.id.capture_scene).setOnClickListener{
-                    if(!session.roomAllowed){requestRoom()}
-                    else if(checkSelfPermission(scenePermission)!=PackageManager.PERMISSION_GRANTED)requestRoom()
-                    else mruk.requestSceneCapture().whenComplete{_,_->runOnUiThread{loadRealRoom()}}
-                }
+                root.findViewById<Button>(R.id.capture_scene).setOnClickListener{captureScene()}
+                root.findViewById<Button>(R.id.room_menu).setOnClickListener{openOverlay(PanelRoute.MENU)}
                 root.findViewById<Button>(R.id.overlay).setOnClickListener{openOverlay()}
                 root.findViewById<Button>(R.id.stop_motion).setOnClickListener{session.setMotion("Stationary")}
                 root.findViewById<Button>(R.id.return_panel).setOnClickListener{returnHome()}
