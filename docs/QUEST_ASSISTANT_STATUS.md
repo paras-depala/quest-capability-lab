@@ -1,6 +1,6 @@
 # Quest Assistant development checkpoint
 
-Updated 2026-12-18. Latest signed candidate **v0.12.100 (122)** at `7ab4295`. Installation pending. Last verified installation v0.12.99 (121). The completion contract in this directory defines acceptance criteria.
+Updated 2026-12-18. Latest signed candidate **v0.12.100 (122)** at `7ab4295`. Installed and verified in place on Quest 3. The completion contract in this directory defines acceptance criteria.
 
 ## YouTube beside Rosie, link selection and ad controls, v0.12.100 (122), 2026-12-18
 
@@ -12,7 +12,7 @@ Updated 2026-12-18. Latest signed candidate **v0.12.100 (122)** at `7ab4295`. In
 
 **Build.** [Workflow 50204944376](https://github.com/paras-depala/quest-capability-lab/actions/runs/50204944376) at `7ab42952f57580087a18aa99498844edd310de0e` passed 453 Android unit tests, lint (0 errors, 148 warnings), packaging and signing. APK artifact `17185899774`, reports `17185334733`. Local Kotlin tests 453/453, offline replay 188/188 and host tests 112/112. The replay includes repeated ordinal link requests and a countdown followed by the paired Skip labels. Verified the manifest, v3 signing identity and APK SHA-256 `d48b88a7b0b8939cc6050ea5d8c77c3a1c369790e031dd89cc42d610fb5d6052`.
 
-**Headset and next step.** The wearer disconnected the Quest for charging. USB was unavailable during the build, so v0.12.99 (121) remains the last verified installation. No live playback or voice tests were run. Once reconnected and idle, install the verified build in place and recheck the installed digest, UID and media accessibility binding. The wearer will test Home and results in the room and main panel, selection by link after a scroll and Skip when available. Inspect local receipts and redacted command categories promptly if a command fails. A synthetic pass does not establish that the device exposes the relevant controls.
+**Headset and next step.** Reconnected at 20% battery. Two checks confirmed Rosie was closed with no active microphone, playback or background session. The headset reported mounted, with only Quest system surfaces visible. The in-place update required no app stop or launch. Verified the v0.12.99 source and installed v0.12.100 (122). Android reported success and the installed SHA-256 matched the signed APK above. The UID was unchanged, microphone access was granted, and media accessibility was enabled and bound. Shizuku and wireless debugging were off. No live playback or voice tests were run. The wearer will test Home and results in the room and main panel, selection by link after a scroll and Skip when available. Inspect local receipts and redacted command categories promptly if a command fails. A synthetic pass does not establish that the device exposes the relevant controls.
 
 ## YouTube VR Home, visible video selections and scrolling, v0.12.99 (121), 2026-12-18
 
