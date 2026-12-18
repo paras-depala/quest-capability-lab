@@ -387,6 +387,22 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return false
     }
 
+    // An advancing counter is the one unambiguous transition between two
+    // consecutive ads without intervening content. Never use sidebar labels.
+    fun adPart():YouTubeAdGate.Part? {
+        val player=adRoot()?:return null
+        val markers=nodes.indices.filter{playerControl(it,player)}.flatMap{i->
+            nodes[i].labels.mapNotNull{label->
+                val m=partPattern.matchEntire(key(label))?:return@mapNotNull null
+                val position=m.groupValues[1].toInt()
+                val total=m.groupValues[2].toInt()
+                if(position<=total)YouTubeAdGate.Part(position,total) else null
+            }
+        }
+        return markers.distinct().singleOrNull()
+    }
+    private val partPattern=Regex("ad ([1-9]) of ([2-9])")
+
     /** Player evidence for a bounded watch. A countdown is never an action. */
     fun adPlayer():Boolean {
         if(adBlocked())return false
@@ -506,11 +522,11 @@ internal class YouTubeUi(private val nodes: List<Node>) {
     fun titleState(title:String):String{
         val labels=nodes.filter{resource(it.id)=="video_title"&&!it.password}.flatMap{it.labels}.map(::key)
         return "primary="+headings().size+" matched="+(key(title) in headings())+" field="+labels.size+" exact="+(key(title) in labels)+" ad="+
-            adVisible()
+            playerAdVisible()
     }
     fun hasSelectedTitle(title: String): Boolean {
         val expected = key(title)
-        if (expected.isEmpty() || adVisible()) return false
+        if (expected.isEmpty() || playerAdVisible()) return false
         val titles=headings()
         if(titles.isNotEmpty())return titles.singleOrNull()==expected
         return nodes.indices.any { index ->
@@ -528,7 +544,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
 
     // A direct Pause or Resume request can reveal once, only on the verified VR surface.
     fun controlReveal(target: String, requested: Boolean, sidebarDismissed: Boolean=false): Int? =
-        if (requested || target != "com.google.android.apps.youtube.vr.oculus" || adVisible()) null
+        if (requested || target != "com.google.android.apps.youtube.vr.oculus" || playerAdVisible()) null
         else hiddenPlayerReveal() ?: if(sidebarDismissed)null else engagementReveal()
 
     // After an ad, the video and the populated engagement panel can be siblings.
@@ -574,7 +590,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         fun overlaps(other:Bounds) = minOf(right,other.right)>maxOf(left,other.left) &&
             minOf(bottom,other.bottom)>maxOf(top,other.top)
     }
-    data class SidebarRow(val title:String?,val click:Int?,val bounds:Bounds?)
+    data class SidebarRow(val title:String?,val click:Int?,val bounds:Bounds?,val byline:String?=null)
     sealed interface Sidebar {
         data class Missing(val reason:String):Sidebar
         data class Ready(val action:SidebarAction,val node:Int,val heading:String,
@@ -600,7 +616,7 @@ internal class YouTubeUi(private val nodes: List<Node>) {
             id in setOf("section_title","section_header")&&
             names.all{it in setOf("watch next","up next","recommended","related videos","more videos")}
     }
-    private fun blockingSidebarAd():Boolean {
+    fun playerAdVisible():Boolean {
         if(!adVisible())return false
         // Exempt only explicit ad rows inside the one recommendation list.
         // Player labels, countdowns, Skip and unknown ad positions still block.
@@ -612,36 +628,52 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         return nodes.indices.any{i->nodes[i].labels.any{playerAdLabel(it)&&
             (i !in excluded||key(it) !in setOf("ad","advertisement"))}}
     }
-    private fun sidebarPanel():Int? {
-        if(!questSurface()||children[0]!=listOf(1,2,3)||!children[1].isNullOrEmpty()||
-            nodes.any{it.password||it.editable}||blockingSidebarAd()||prompt()!=Prompt.Absent)return null
+    private fun sidebarProblem():String? {
+        if(!questSurface())return "I couldn't verify the YouTube player beside the sidebar."
+        if(nodes.any{it.password||it.editable||dialogId.containsMatchIn(key(resource(it.id)))}||
+            prompt()!=Prompt.Absent)return "A prompt is in the way of the YouTube sidebar."
+        if(playerAdVisible())return "An ad is in the way of the YouTube sidebar."
+        if(children[0]!=listOf(1,2,3)||!children[1].isNullOrEmpty()||
+            resource(nodes[3].id)!="engagement_panel_top_level_container")
+            return "Open the YouTube video sidebar first. I couldn't verify it here."
         val panel=nodes[3]
         if(panel.viewClass!="android.widget.ScrollView"||!panel.safe||panel.clickable||!panel.collection||
-            resource(panel.id)!="engagement_panel_top_level_container")return null
-        val heading=children[3].orEmpty().singleOrNull{resource(nodes[it].id)=="video_title"}?:return null
-        return 3.takeIf{nodes[heading].labels.any{it.isNotBlank()}&&!playerHeading().isNullOrBlank()}
+            nodes.count{resource(it.id)=="engagement_panel_top_level_container"}!=1)
+            return "I couldn't verify a single usable YouTube sidebar."
+        val titles=children[3].orEmpty().filter{resource(nodes[it].id)=="video_title"}
+        if(titles.size>1||titles.size==1&&playerHeading().isNullOrBlank())
+            return "I couldn't identify the current video in the YouTube sidebar."
+        return null
+    }
+
+    private fun sidebarClose(heading:String,rows:List<SidebarRow>):Sidebar {
+        // Never press Collapse (description), Back (player) or a video's menu.
+        if(nodes[3].dismissible)return Sidebar.Ready(SidebarAction.DISMISS,3,heading,rows)
+        val close=children[3].orEmpty().filter { index ->
+            val node=nodes[index]
+            val names=node.labels.map(::key).filter(String::isNotEmpty)
+            val id=resource(node.id)
+            node.safe&&node.clickable&&!node.collection&&children[index].isNullOrEmpty()&&
+                id in setOf("","close_button","dismiss_button","engagement_panel_close_button")&&
+                names.isNotEmpty()&&names.all{it in setOf("close sidebar","dismiss sidebar","close panel",
+                    "close engagement panel")||id.isNotEmpty()&&it=="close"}
+        }
+        if(close.size==1)return Sidebar.Ready(SidebarAction.CLOSE,close.single(),heading,rows)
+        // When scrolled past Close, only the empty, verified sibling player
+        // can dismiss the panel. Never tap a player with controls over it.
+        if(close.isEmpty()&&children[2].isNullOrEmpty())return Sidebar.Ready(SidebarAction.PLAYER,2,heading,rows)
+        return Sidebar.Missing("YouTube didn't expose a unique way to close this sidebar.")
     }
 
     fun sidebar(command:YouTubeSidebar):Sidebar {
-        val panel=sidebarPanel()?:return Sidebar.Missing("Open the YouTube video sidebar first. I couldn't verify it here.")
-        val heading=requireNotNull(playerHeading())
-        if(command==YouTubeSidebar.Close){
-            // Never press Collapse (description), Back (player) or a video's menu.
-            if(nodes[panel].dismissible)return Sidebar.Ready(SidebarAction.DISMISS,panel,heading)
-            val close=children[panel].orEmpty().filter { index ->
-                val node=nodes[index]
-                val names=node.labels.map(::key).filter(String::isNotEmpty)
-                val id=resource(node.id)
-                node.safe&&node.clickable&&!node.collection&&children[index].isNullOrEmpty()&&
-                    id in setOf("","close_button","dismiss_button","engagement_panel_close_button")&&
-                    names.isNotEmpty()&&names.all{it in setOf("close sidebar","dismiss sidebar","close panel",
-                        "close engagement panel")||id.isNotEmpty()&&it=="close"}
-            }
-            if(close.size==1)return Sidebar.Ready(SidebarAction.CLOSE,close.single(),heading)
-            // Quest exposes the empty sibling player as the panel dismissal surface.
-            if(close.isEmpty())engagementReveal()?.let{return Sidebar.Ready(SidebarAction.PLAYER,it,heading)}
-            return Sidebar.Missing("YouTube didn't expose a unique way to close this sidebar.")
-        }
+        sidebarProblem()?.let{return Sidebar.Missing(it)}
+        val panel=3
+        val heading=playerHeading().orEmpty()
+        // Quest scrolls the direct video title and Close button out of the
+        // accessibility tree. Require the real recommendation list and a
+        // usable row in their absence, even when the request is to close.
+        val header=children[panel].orEmpty().any{resource(nodes[it].id)=="video_title"}
+        if(command==YouTubeSidebar.Close&&header)return sidebarClose(heading,emptyList())
         val list=nodes.indices.singleOrNull{resource(nodes[it].id)=="panel2_content_section_list"}
             ?:return Sidebar.Missing("I couldn't identify the sidebar's video list.")
         val path=ancestors(list,6).takeWhile{it!=panel}
@@ -654,6 +686,9 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         val rows=if(visible.all{it.bounds!=null})visible.sortedWith(
             compareBy<SidebarRow>{it.bounds?.top}.thenBy{it.bounds?.left}) else visible
         if(rows.isEmpty()||rows.none{it.title!=null})return Sidebar.Missing("I couldn't identify any visible sidebar videos.")
+        if(!header&&rows.none{it.click!=null})
+            return Sidebar.Missing("I couldn't verify a playable row in the scrolled YouTube sidebar.")
+        if(command==YouTubeSidebar.Close)return sidebarClose(heading,rows)
         if(command is YouTubeSidebar.Scroll)return Sidebar.Ready(
             if(command.down)SidebarAction.DOWN else SidebarAction.UP,list,heading,rows)
         val number=(command as YouTubeSidebar.Play).index
@@ -685,6 +720,9 @@ internal class YouTubeUi(private val nodes: List<Node>) {
         if(headings.size>1)return unknown
         val names=headings.mapNotNull{nodes[it].labels.firstOrNull(String::isNotBlank)}+composites
         val title=names.map(::key).distinct().singleOrNull()?.takeIf{it.isNotBlank()}?:return unknown
+        val byline=group.filter{resource(nodes[it].id)=="video_byline"}
+            .mapNotNull{nodes[it].labels.firstOrNull(String::isNotBlank)}.map(::key).distinct()
+        if(byline.size>1)return unknown
         val videoControls=videoIds+thumbnailIds+setOf("","video_item","video_container","compact_video")
         val actions=group.filter { i ->
             val node=nodes[i]
@@ -699,27 +737,31 @@ internal class YouTubeUi(private val nodes: List<Node>) {
                     questVideoTitle(it)?.first?.let(::key)==title
             }
         }
-        return SidebarRow(title,actions.singleOrNull(),bounds)
+        return SidebarRow(title,actions.singleOrNull(),bounds,byline.singleOrNull())
     }
 
     fun sidebarClosed(heading:String):Boolean {
-        if(!questSurface()||adVisible()||nodes.any{it.password||it.editable||
-                resource(it.id)=="engagement_panel_top_level_container"})return false
-        return hiddenPlayerReveal()!=null||children[0]==listOf(1,2)&&playerHeading()==heading
+        if(!questSurface()||children[0]!=listOf(1,2)||!children[1].isNullOrEmpty()||
+            adVisible()||adBlocked()||nodes.any{it.collection||it.scrollable||
+                resource(it.id) in setOf("engagement_panel_top_level_container","panel2_content_section_list")})return false
+        // A hidden heading can reappear with the controls after dismissal.
+        return !conflictsWith(heading.takeIf(String::isNotBlank))
     }
 
     fun sidebarMoved(before:Sidebar.Ready):Boolean {
         if(before.action !in setOf(SidebarAction.DOWN,SidebarAction.UP))return false
         val down=before.action==SidebarAction.DOWN
         val after=sidebar(YouTubeSidebar.Scroll(down)) as? Sidebar.Ready?:return false
-        if(before.heading!=after.heading)return false
+        if(before.heading.isNotBlank()&&after.heading.isNotBlank()&&before.heading!=after.heading)return false
         // Re-identify visible rows. Count movement in the requested direction
         // even when the same partially visible rows remain on screen.
         val movement=before.rows.mapIndexedNotNull { index, row ->
             val name=row.title?:return@mapIndexedNotNull null
             if(before.rows.count{it.title==name}!=1)return@mapIndexedNotNull null
             val other=after.rows.indices.singleOrNull{after.rows[it].title==name}?:return@mapIndexedNotNull null
-            val end=after.rows[other].bounds
+            val match=after.rows[other]
+            if(row.byline!=null&&match.byline!=null&&row.byline!=match.byline)return false
+            val end=match.bounds
             if(row.bounds!=null&&end!=null)row.bounds.top-end.top else index-other
         }
         return if(down)movement.any{it>0}&&movement.none{it<0} else movement.any{it<0}&&movement.none{it>0}

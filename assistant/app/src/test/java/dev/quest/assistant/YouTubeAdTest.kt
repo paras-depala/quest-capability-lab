@@ -113,4 +113,12 @@ class YouTubeAdTest {
         }
         assertFalse(YouTubeUi(listOf(title.copy(parent=null),counter.copy(parent=null))).adPlayer())
     }
+
+    @Test fun consecutiveAdMarkerMustBelongToPlayer(){
+        assertEquals(YouTubeAdGate.Part(1,2),YouTubeUi(player+counter).adPart())
+        assertNull(YouTubeUi(player+sidebar+list+counter.copy(parent=4)).adPart())
+        assertNull(YouTubeUi(player+counter+counter.copy(labels=listOf("Ad 2 of 2"))).adPart())
+        for(label in listOf("Ad 3 of 2","Ad 1 of 2 text","Skip ad","Skip in 5"))
+            assertNull(YouTubeUi(player+counter.copy(labels=listOf(label))).adPart())
+    }
 }

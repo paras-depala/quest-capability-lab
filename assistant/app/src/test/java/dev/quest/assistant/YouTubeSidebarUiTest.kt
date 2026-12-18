@@ -85,6 +85,8 @@ class YouTubeSidebarUiTest {
         assertEquals(12,(plan(mixed,2) as Sidebar.Ready).node)
         assertTrue(plan(mixed,3) is Sidebar.Missing)
         assertTrue(YouTubeUi(mixed).adVisible())
+        assertFalse(YouTubeUi(mixed).playerAdVisible())
+        assertTrue(YouTubeUi(mixed+Node(parent=2,labels=listOf("Ad"))).playerAdVisible())
         for (label in listOf("Ad","Ad 1 of 2","Skip ad","Advertisement"))
             assertTrue(plan(mixed+Node(parent=2,labels=listOf(label)),2) is Sidebar.Missing)
     }

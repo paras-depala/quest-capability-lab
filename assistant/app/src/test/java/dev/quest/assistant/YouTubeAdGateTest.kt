@@ -40,4 +40,35 @@ class YouTubeAdGateTest {
         gate.session(0)
         assertFalse(gate.monitoring)
     }
+
+    @Test fun selectionWithoutMicDoesNotArmPassiveWatchOrRepeatSkip(){
+        val gate=YouTubeAdGate()
+        assertTrue(gate.canAttempt(2,selection=true))
+        assertFalse(gate.monitoring)
+        assertFalse(gate.canAttempt(2))
+        gate.attempt(2)
+        assertFalse(gate.canAttempt(2,selection=true))
+        assertFalse(gate.canAttempt(2,true,YouTubeAdGate.Part(2,2)))
+        gate.content(2)
+        gate.stop()
+        assertFalse(gate.canAttempt(2,selection=true))
+        gate.resume()
+        assertTrue(gate.canAttempt(2,selection=true))
+        assertFalse(gate.monitoring)
+    }
+
+    @Test fun consecutiveAdsNeedAnAdvancingCounterInTheSameBreak(){
+        val gate=YouTubeAdGate()
+        gate.session(1)
+        val first=YouTubeAdGate.Part(1,2)
+        val second=YouTubeAdGate.Part(2,2)
+        gate.attempt(5,first)
+        assertFalse(gate.canAttempt(5,true))
+        assertFalse(gate.canAttempt(5,true,first))
+        assertFalse(gate.canAttempt(5,true,YouTubeAdGate.Part(2,3)))
+        assertTrue(gate.canAttempt(5,false,second))
+        gate.attempt(5,second)
+        assertFalse(gate.canAttempt(5,true,second))
+        assertFalse(gate.canAttempt(5,true,first))
+    }
 }
